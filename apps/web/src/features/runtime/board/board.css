@@ -1,0 +1,79 @@
+.engine-board {
+  min-width: 0;
+  max-width: 1440px;
+  margin-inline: auto;
+  padding: var(--space-4);
+  color: var(--ink);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.engine-board header, .engine-workers, .engine-card-heading, .engine-card-meta, .engine-card-tags {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+.engine-board header { margin-bottom: var(--space-4); gap: var(--space-3); }
+.engine-board header .rt-TextFieldRoot { margin-left: auto; flex: 1 0 min(100%, 210px); max-width: 360px; }
+.engine-workers, .engine-board p, .engine-board h2 { color: var(--secondary); }
+.engine-workers [role="img"] {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  line-height: 1;
+  font-size: 11px;
+  color: var(--running);
+  background: var(--running-wash);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.engine-workers [data-recent="true"] { color: var(--success); background: var(--success-wash); }
+.engine-workers [role="img"]:focus-visible { outline: 2px solid var(--focus); }
+.engine-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 256px), 1fr));
+  gap: var(--space-4);
+}
+.engine-columns section { display: grid; min-width: 0; align-content: start; gap: var(--space-3); }
+.engine-board h2 { font-size: 13px; font-weight: 500; margin: 0; }
+.engine-card {
+  border-radius: var(--round);
+  border: 1px solid var(--line);
+  box-shadow: var(--lift);
+  min-width: 0;
+}
+.engine-card:hover { border-color: var(--line-strong); }
+.engine-card .engine-card-main {
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  justify-content: stretch;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  text-align: start;
+  margin: 0;
+  width: 100%;
+  height: auto;
+  color: var(--ink);
+  white-space: normal;
+  border-radius: var(--round);
+  line-height: 1.45;
+}
+.engine-card-heading, .engine-card-meta { justify-content: space-between; }
+.engine-card-heading strong { font-size: 14px; font-weight: 550; }
+.engine-card-meta, .engine-card small, .engine-card-line { font-size: 12px; color: var(--secondary); }
+.engine-card-meta > span { display: inline-flex; align-items: center; gap: var(--space-1); }
+.runtime-task-time { font-variant-numeric: tabular-nums; }
+.engine-card[data-state="running"] .engine-card-heading small { color: var(--running); }
+.engine-card[data-state="completed"] .engine-card-heading small { color: var(--success); }
+.engine-card[data-state="failed"] .engine-card-heading small { color: var(--risk); }
+.engine-card[data-state="pending_review"] .engine-card-heading small, .engine-card-review { color: var(--attention); }
+.engine-card-line { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.engine-card-tags { padding: 0 var(--space-3) var(--space-3); gap: var(--space-1); }
+.engine-card-tags button, .engine-board header button {
+  max-width: 100%;
+  height: auto;
+  min-height: 24px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

@@ -1,0 +1,41 @@
+.runtime-settings {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px;
+  color: var(--ink);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.runtime-settings > * {
+  max-width: 720px;
+  margin-inline: auto;
+}
+.runtime-settings .runtime-fields,
+.runtime-settings section {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.runtime-settings section {
+  border-top: 1px solid var(--line);
+  padding-block: 16px;
+}
+.runtime-settings .runtime-fields > button { justify-self: start; }
+.runtime-settings .runtime-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.runtime-settings .runtime-row > * { max-width: 100%; }
+.runtime-settings .runtime-row > .form-field { flex: 1 1 180px; min-width: 0; }
+.runtime-settings small { color: var(--secondary); font-size: 12px; }
+.runtime-settings small:empty { display: none; }
+.runtime-settings pre { white-space: pre-wrap; max-height: 240px; overflow: auto; }
+.runtime-settings summary { cursor: pointer; }
+.runtime-settings nav { padding-bottom: 16px; }

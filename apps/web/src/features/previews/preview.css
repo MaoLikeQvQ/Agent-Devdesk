@@ -1,0 +1,27 @@
+.preview-frame {
+  width: 100%;
+  height: min(58vh, 680px);
+  border: 1px solid var(--line);
+  border-radius: var(--round-sm);
+  background: var(--paper);
+}
+
+.prototype-stage {
+  margin: 0 auto;
+  width: min(100%, 620px);
+  padding: clamp(18px, 4vw, 44px);
+  background: var(--sheet);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+
+.prototype-source summary { cursor: pointer; color: var(--secondary); font-size: 13px; }
+.prototype-source pre, .preview-error {
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 28vh;
+  font-size: 12px;
+}
+.preview-error { color: var(--risk); }

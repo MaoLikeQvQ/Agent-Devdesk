@@ -1,0 +1,26 @@
+.split-pane { display: grid; grid-template-columns: minmax(130px, 188px) minmax(0, 1fr); min-height: 275px; }
+.file-rail { max-height: 560px; overflow: auto; padding: 8px 7px; border-right: 1px solid var(--line); background: var(--sidebar); min-width: 0; }
+.file-button, .file-tree summary { width: 100%; min-height: 32px; display: flex; align-items: center; gap: 6px; padding: 5px 7px; border-radius: 5px; color: var(--secondary); font-size: 12px; }
+.file-button span, .file-tree summary span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.file-button:hover, .file-tree summary:hover { background: var(--selected); }
+.file-button[aria-current=true] { color: var(--accent); background: var(--accent-wash); font-weight: 650; }
+.file-tree .file-tree { padding-left: 8px; border-left: 1px solid var(--line); margin-left: 7px; }
+.proposal-body, .file-content { min-width: 0; }
+.proposal-body > .markdown { padding: 15px; }
+.file-path { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 7px; padding: 8px 11px; border-bottom: 1px solid var(--line); color: var(--secondary); font-size: 12px; }
+.editor-bar small { color: var(--attention); }
+.file-tabs, .segmented { display: flex; flex-wrap: wrap; gap: 2px; background: var(--well); border: 1px solid var(--line); border-radius: var(--round-sm); padding: 2px; }
+.file-tabs { justify-content: flex-start; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; }
+.file-tabs button, .segmented button { display: flex; gap: 5px; align-items: center; padding: 4px 7px; border-radius: 4px; font-size: 11px; color: var(--muted); }
+.file-tabs button[aria-pressed=true], .segmented button[aria-pressed=true] { color: var(--accent); background: var(--paper); font-weight: 640; }
+
+.editor-mount { min-width: 0; }
+.editor-mount .cm-editor { min-height: 230px; max-height: 61vh; font-size: 12.5px; background: var(--paper); color: var(--code-fg); }
+.editor-mount .cm-editor.cm-focused { outline: none; }
+.editor-mount .cm-scroller { font-family: var(--font-mono); line-height: 1.65; }
+.editor-mount .cm-gutters { background: transparent; border-right: 0; color: var(--code-gutter); }
+.editor-mount .cm-activeLine, .editor-mount .cm-activeLineGutter { background: var(--code-active-line); }
+.patch-added { color: var(--success); background: var(--success-wash); }
+.patch-removed { color: var(--risk); background: var(--risk-wash); }
+.patch-path { color: var(--info); font-weight: 650; background: var(--info-wash); }
+.patch-context { color: var(--aux); background: var(--aux-wash); }

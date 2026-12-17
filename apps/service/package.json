@@ -1,0 +1,42 @@
+{
+  "name": "@agent-devdesk/service",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "tsx src/server.ts",
+    "build": "tsup src/server.ts --format esm --target node24 --clean && tsx scripts/copy-skills.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test test/*.test.ts && pnpm test:engine",
+    "test:engine": "vitest run",
+    "benchmark": "node --import tsx scripts/harness-benchmark.ts"
+  },
+  "dependencies": {
+    "@agent-devdesk/contracts": "workspace:*",
+    "@earendil-works/pi-ai": "1.0.2",
+    "@earendil-works/pi-coding-agent": "1.0.2",
+    "@fission-ai/openspec": "2.0.0",
+    "better-sqlite3": "12.11.1",
+    "cross-spawn": "7.0.6",
+    "fastify": "5.12.8",
+    "fflate": "0.8.3",
+    "playwright": "1.65.0",
+    "typebox": "1.3.27",
+    "unpdf": "3.1.0",
+    "zod": "4.6.7",
+    "drizzle-orm": "0.44.7",
+    "saxes": "6.0.0",
+    "undici": "8.10.2",
+    "yaml": "2.9.0"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "7.6.13",
+    "@types/cross-spawn": "6.0.6",
+    "@types/node": "24.19.2",
+    "tsup": "8.5.1",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3",
+    "vitest": "4.1.12",
+    "commander": "14.0.3"
+  }
+}

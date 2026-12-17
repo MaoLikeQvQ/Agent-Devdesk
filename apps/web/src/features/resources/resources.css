@@ -1,0 +1,167 @@
+.resource-stack { display: grid; gap: 12px; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.resource-stack small, .resource-history code { display: block; color: var(--muted); font-size: 11.5px; }
+
+/* 记忆库 / Harness 顶部单行紧凑范围选择条（去臃肿大卡片） */
+.resource-scope-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  padding: 9px 14px;
+  border-radius: 10px;
+  background: var(--well);
+  border: 1px solid var(--line-subtle);
+}
+.resource-scope-bar .form-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.resource-scope-bar .form-field > span {
+  font-size: 12px;
+  font-weight: 540;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.resource-scope-bar .rt-SelectTrigger {
+  min-width: 126px;
+  height: 30px;
+  min-height: 30px;
+  border-radius: var(--round-sm);
+  background: var(--paper);
+  font-size: 12.5px;
+}
+
+/* 记忆库搜索与分类单行并排 */
+.resource-filter-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 136px;
+  gap: 8px;
+  align-items: center;
+}
+.resource-list-group {
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--round-sm);
+  background: var(--paper);
+  overflow: hidden;
+}
+.resource-list-group .resource-row {
+  padding: 9px 12px;
+}
+.resource-list-group .resource-row + .resource-row {
+  border-top: 1px solid var(--line-subtle);
+}
+.resource-list-group .resource-row:hover {
+  background: var(--surface-hover);
+}
+.resource-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.resource-row strong { font-size: 13px; font-weight: 560; color: var(--ink); }
+.resource-stack .rt-Button { flex-shrink: 0; }
+.resource-stack .settings-fields { min-width: 0; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.resource-stack .settings-field-grid { grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); }
+.resource-fieldset { border: 0; margin: 0; }
+.resource-fieldset > label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--secondary);
+}
+.resource-history { max-height: 320px; overflow: auto; }
+.resource-history summary { cursor: pointer; font-size: 12.5px; padding: 3px 0; color: var(--secondary); }
+.resource-history summary:hover { color: var(--ink); }
+.resource-history pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.resource-editor textarea { font-family: var(--font-mono); font-size: 12.5px; }
+.resource-file-options.rt-SelectContent { max-width: min(640px, calc(100vw - 32px)); }
+.resource-file-options .rt-SelectItem {
+  height: auto;
+  min-height: 30px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding-block: 4px;
+}
+.session-memory { width: min(100%, 760px); margin: 8px auto; overflow-wrap: anywhere; }
+.session-memory > .resource-history { color: var(--muted); }
+.session-memory .resource-history details { margin-block: 6px; }
+
+/* 角色内技能勾选列表：紧凑高密度 */
+.skill-assignments, .skill-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+  width: 100%;
+}
+.skill-assignments small, .skill-list small { display: block; font-size: 11.5px; color: var(--muted); }
+.skill-assignments .resource-row > small { flex: 1 1 200px; }
+.skill-list-items {
+  max-height: min(32vh, 280px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--round-sm);
+  background: var(--well);
+}
+.skill-choice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 10px;
+  transition: background-color 120ms ease;
+}
+.skill-choice:hover { background: color-mix(in srgb, var(--paper) 65%, transparent); }
+.skill-choice + .skill-choice { border-top: 1px solid var(--line-subtle); }
+.skill-choice label {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--secondary);
+  min-width: 0;
+  cursor: pointer;
+}
+.skill-choice label:first-child { flex: 1 1 250px; }
+.skill-choice-body {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.skill-choice-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.skill-choice strong { font-weight: 560; color: var(--ink); font-size: 12.5px; }
+.skill-source-tag {
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--paper);
+  border: 1px solid var(--line-subtle);
+  border-radius: 999px;
+  padding: 0 6px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.skill-choice .rt-CheckboxRoot { margin-top: 2px; flex-shrink: 0; }
+.skill-choice .skill-desc,
+.skill-choice .skill-path {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.skill-choice .skill-path { font-family: var(--font-mono); font-size: 11px; }
+.skill-assignments .skill-warning, .resource-stack .skill-warning { color: var(--attention); }
+
+@container (max-width: 480px) {
+  .resource-filter-row { grid-template-columns: minmax(0, 1fr); }
+}

@@ -1,0 +1,5 @@
+schema: spec-driven
+context: |
+  本仓库开发 Agent-Devdesk 工作台自身。使用简体中文描述需求和设计，保留 OpenSpec 模板要求的标题和规范关键词。
+  pnpm workspace 包含 apps/web、apps/service、apps/desktop 和 packages/contracts。
+  以根目录 AGENTS.md 和现有实现为准。区分本仓库的规格和工作台管理的目标项目数据。

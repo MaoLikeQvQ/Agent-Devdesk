@@ -1,0 +1,125 @@
+.runtime-task {
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: auto;
+  padding: 16px 20px 32px;
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.runtime-task-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0;
+}
+.runtime-task h3 {
+  font-size: 19px;
+  margin: 4px 0;
+}
+.runtime-task h4 {
+  font-size: 14px;
+  margin: 16px 0 6px;
+}
+.runtime-task small {
+  font-size: 12px;
+  color: var(--secondary);
+}
+.runtime-task p {
+  margin: 6px 0;
+  color: var(--secondary);
+  white-space: pre-wrap;
+}
+.runtime-task p:empty {
+  display: none;
+}
+.runtime-task section {
+  margin-block: 12px;
+}
+.runtime-task ul {
+  list-style: disc;
+  padding-inline-start: 18px;
+}
+.runtime-task details {
+  border-top: 1px solid var(--line);
+  padding: 8px 0;
+}
+.runtime-task summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+.runtime-task .runtime-worker-output {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: normal;
+}
+.runtime-task details[open] .runtime-worker-output { white-space: pre-wrap; }
+.runtime-task pre {
+  background: var(--well);
+  padding: 12px;
+  white-space: pre-wrap;
+  max-height: 340px;
+  overflow: auto;
+  font-size: 12px;
+}
+.runtime-task img {
+  max-width: 100%;
+}
+.runtime-task [role='alert'] {
+  color: var(--risk);
+}
+.runtime-log-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: var(--space-3);
+}
+.runtime-log-filters .form-field, .runtime-log-filters button {
+  min-width: 0;
+  max-width: 100%;
+}
+.runtime-log summary span {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-weight: 400;
+}
+.runtime-log [data-error="true"] { color: var(--risk); }
+.runtime-log small, .runtime-interval { font-size: 12px; font-variant-numeric: tabular-nums; }
+.runtime-interval { padding-inline-start: var(--space-3); }
+.runtime-interval small, .runtime-memory-history small {
+  display: block;
+  color: var(--secondary);
+  font-size: 12px;
+  font-weight: 400;
+}
+.runtime-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+  gap: var(--space-3);
+  padding: var(--space-3);
+  background: var(--well);
+  border-radius: var(--round-sm);
+}
+.runtime-metrics dt { font-size: 12px; color: var(--secondary); }
+.runtime-metrics dd { margin: 0; font-weight: 500; font-variant-numeric: tabular-nums; }
+.runtime-memory-history {
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.runtime-memory-history summary { cursor: pointer; }
+.runtime-memory-history details { border-top: 1px solid var(--line); padding-block: var(--space-2); }
+.runtime-memory-history pre {
+  padding: var(--space-3);
+  background: var(--well);
+  max-height: 36vh;
+  overflow: auto;
+  white-space: pre-wrap;
+}

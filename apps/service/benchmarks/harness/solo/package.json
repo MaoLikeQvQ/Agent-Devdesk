@@ -1,0 +1,7 @@
+{
+  "name": "@agent-devdesk/benchmark-solo",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "pi": { "extensions": ["./index.ts"] }
+}

@@ -1,0 +1,16 @@
+export const labels = {
+  permission: '授权后，本项目的所有主会话可用指定命令启动、重启、查看和停止项目。服务重启后授权失效。撤销授权不会停止已运行的服务。',
+  authorized: '已授权命令', authorize: '授权主会话使用此命令', revoke: '撤销授权',
+  project: '运行项目', task: '成果预览', prototype: '交互原型', close: '关闭', reset: '重置试用',
+  command: '启动命令', placeholder: '例如 pnpm dev --host "$HOST" --port "$PORT"',
+  hint: '请仅运行可信命令。服务需监听 HOST 和 PORT 指定的本机地址。关闭此窗口后服务继续运行。',
+  invalidOrigin: '预览必须使用独立的本机端口。',
+  allowOrigin: '允许可信项目加载自身模块并访问该来源的存储和适用的 Cookie',
+  isolated: '在该提交的临时副本中运行，必要时在命令中加入依赖安装和构建步骤。',
+  start: '启动', restart: '重启', stop: '停止', refresh: '刷新', cancel: '取消生成',
+  stopped: '未启动', starting: '启动中', running: '运行中', failed: '运行失败', stopping: '停止中',
+  adopted: '已采用', adopt: '采用此版本', clear: '取消采用', initial: '全新方案',
+  prompt: '描述要试用的页面、操作和预期结果', generate: '生成原型', iterate: '基于此版生成',
+  generating: '正在生成…', version: '原型版本', unavailable: '原型数据不可用', loading: '读取中…',
+  future: '采用的版本将用于后续讨论与提案，试用数据不会提交。', source: '查看页面结构',
+}

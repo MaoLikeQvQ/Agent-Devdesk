@@ -1,0 +1,34 @@
+import { create } from 'zustand'
+import type { AttachmentUpload } from '@agent-devdesk/contracts'
+import type { ChatReference } from '@agent-devdesk/contracts/engine/contracts.js'
+import { copy } from '../../shared/i18n/zh-CN'
+
+export type Draft = { text: string; files: File[]; references?: ChatReference[] }
+const empty: Draft = { text: '', files: [] }
+export const useDrafts = create<Record<string, Draft>>(() => ({}))
+
+export function useDraft(id: string) {
+  const draft = useDrafts(state => state[id] ?? empty)
+  const update = (patch: Partial<Draft>) => useDrafts.setState(state => ({ [id]: { ...(state[id] ?? empty), ...patch } }))
+  return {
+    draft,
+    edit: (text: string) => update({ text }),
+    setFiles: (files: File[]) => update({ files }),
+    clear: (sent: Draft) => {
+      if (useDrafts.getState()[id] === sent) update(empty)
+    },
+  }
+}
+
+function upload(file: File): Promise<AttachmentUpload> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve({ name: file.name, data: String(reader.result).split(',')[1] })
+    reader.onerror = () => reject(new Error(copy.attachmentError(file.name)))
+    reader.readAsDataURL(file)
+  })
+}
+
+export async function messageBody(draft: Draft) {
+  return { text: draft.text.trim(), attachments: await Promise.all(draft.files.map(upload)) }
+}

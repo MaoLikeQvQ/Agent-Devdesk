@@ -1,0 +1,16 @@
+node_modules/
+dist/
+target/
+.DS_Store
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+data/
+*.sqlite
+*.sqlite-*
+test-results/
+playwright-report/
+apps/desktop/src-tauri/binaries/
+apps/desktop/src-tauri/resources/sidecar/
+apps/desktop/src-tauri/resources/*.tar.gz

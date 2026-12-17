@@ -1,0 +1,230 @@
+.runtime-shell .runtime-setup { margin: var(--space-2) auto; }
+.runtime-shell .sidebar-row small { color: var(--attention); white-space: nowrap; }
+.runtime-board { max-width: 840px; padding: var(--space-5); margin-inline: auto; }
+.runtime-board h2, .runtime-board p {
+  margin-block: var(--space-5) var(--space-2);
+  color: var(--secondary);
+  font-size: var(--font-size-2);
+}
+.runtime-board section > button {
+  justify-content: space-between;
+  width: 100%;
+  margin: 0;
+  min-height: 42px;
+  height: auto;
+  padding: var(--space-2);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.runtime-board small { color: var(--muted); white-space: nowrap; }
+
+.runtime-shell .sidebar-session-list .sidebar-row > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.runtime-shell .sidebar-session-list > button { width: 100%; }
+.runtime-shell .sidebar-session-list > button > svg { flex: none; }
+
+.project-panes { display:grid; height:100%; min-height:0; }
+.project-pane { min-width:0; min-height:0; overflow:auto; container: workspace / inline-size; }
+.project-grip { cursor: col-resize; touch-action:none; background:linear-gradient(to right,transparent 3px,var(--line) 3px 4px,transparent 4px); }
+.project-grip:is(:hover,:focus-visible,:active) { background:var(--selected); outline:1px solid var(--focus); }
+.runtime-shell .workspace-title strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.runtime-shell .workspace-title { overflow:hidden; }
+.runtime-shell .sidebar-projects { min-height:120px; }
+.runtime-shell .project-sidebar-content { overflow:auto; }
+.project-browser { display:grid; grid-template-columns: minmax(170px,27%) minmax(0,1fr); height:100%; font-size:13px; }
+.project-browser aside { display:flex; flex-direction:column; gap:12px; padding:12px; border-right:1px solid var(--line); min-height:0; }
+.project-browser aside > div { overflow:auto; }
+.project-browser aside .file-button { justify-content:start; margin:0; color:var(--secondary); line-height:1.4; overflow-wrap:anywhere; text-align:left; height:auto; }
+.project-browser .file-button svg { flex:none; }
+.project-browser .file-button[data-ignored=true] { color:var(--muted); }
+.project-browser .file-button[aria-current=true] { color:var(--ink); background:var(--selected); }
+.project-browser section { display:flex; flex-direction:column; min-height:0; }
+.project-browser section > p { margin:auto; color:var(--muted); }
+.project-browser .editor-mount { flex:1; min-height:0; height:100%; overflow:hidden; }
+.project-browser .editor-mount .cm-editor { height:100%; min-height:0; max-height:none; }
+.project-browser .editor-mount .cm-scroller { overflow:auto; }
+.project-browser .file-path { padding:12px 16px; }
+.project-browser .file-path span { min-width:0; overflow-wrap:anywhere; flex:1; }
+.project-browser .file-path button:first-child { display:none; }
+@container workspace (max-width: 570px) {
+  .project-browser { grid-template-columns:minmax(0,1fr); }
+  .project-browser[data-reading=true] aside, .project-browser[data-reading=false] section { display:none; }
+  .project-browser .file-path button:first-child { display:flex; }
+}
+.project-graph { height:100%; display:flex; flex-direction:column; }
+.project-graph header { display:flex; align-items:center; flex-wrap:wrap; gap:16px; padding:12px 20px; color:var(--secondary); font-size:12px; }
+.project-graph header span::before { content:''; display:inline-block; border-top:2px solid; width:16px; margin:0 6px 3px 0; }
+.project-graph header span + span::before { border-top:dashed 2px var(--running); }
+.project-graph > div[tabindex] { flex:1; overflow:auto; cursor:grab; background:radial-gradient(var(--line) 1px, transparent 1px) 0 0 / 20px 20px; }
+.project-graph > div[tabindex] button { position:absolute; display:grid; grid-template-columns:minmax(0,1fr); padding:4px 10px; background:var(--paper); border-left:3px solid; text-align:left; gap:0; box-shadow:var(--card-shadow); }
+.project-graph > div[tabindex] button:hover { background:var(--well); }
+.project-graph button :is(strong,small) { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.project-graph button small { color:var(--secondary); font-size:11px; }
+.radix-themes .modal.project-manager-modal { width: min(94vw, 600px); max-width: 600px; }
+.runtime-project-manager {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 14px 18px 16px;
+}
+.project-manager-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.project-manager-toolbar .rt-TextFieldRoot { flex: 1; min-width: 0; }
+.project-manager-list {
+  display: grid;
+  gap: 8px;
+  max-height: min(56dvh, 440px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.project-manager-empty {
+  margin: 0;
+  padding: 20px 12px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 13px;
+  border: 1px dashed var(--line);
+  border-radius: var(--round-sm);
+}
+.project-manager-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--round-sm);
+  background: var(--well);
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+.project-manager-item:hover {
+  border-color: var(--line-strong);
+  background: var(--surface-hover);
+}
+.project-manager-item[data-running="true"] {
+  background: var(--paper);
+}
+.project-item-main {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+.project-item-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.project-item-icon {
+  color: var(--muted);
+  flex: none;
+}
+.project-item-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.project-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 520;
+  color: var(--secondary);
+  background: var(--well-inset);
+}
+.project-status-pill.status-running {
+  color: var(--success);
+  background: var(--success-wash);
+}
+.project-status-pill.status-starting,
+.project-status-pill.status-stopping {
+  color: var(--running);
+  background: var(--running-wash);
+}
+.project-status-pill.status-failed {
+  color: var(--risk);
+  background: var(--risk-wash);
+}
+.project-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+.project-item-path {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.project-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.project-remove-btn {
+  color: var(--muted);
+}
+.project-remove-btn:hover {
+  color: var(--risk);
+}
+.project-confirm-card {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--round-sm);
+  background: var(--well);
+}
+.project-confirm-body {
+  display: grid;
+  gap: 4px;
+}
+.project-confirm-body strong {
+  font-size: 14px;
+  color: var(--ink);
+}
+.project-confirm-body p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--secondary);
+}
+@media (max-width: 560px) {
+  .project-manager-item {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .project-item-actions {
+    justify-content: flex-end;
+  }
+}
+.runtime-tabs { display:flex; flex:none; gap:6px; padding:5px 12px; overflow:auto; border-bottom:1px solid var(--line); }
+.runtime-tabs > div { display:flex; flex:none; align-items:center; gap:8px; padding:4px 10px; border-radius:var(--round-sm); }
+.runtime-tabs > div[data-active=true] { background:var(--selected); }
+.runtime-tabs button { white-space:nowrap; }
+.runtime-skill-guide { display:flex; justify-content:center; align-items:center; gap:12px; flex-wrap:wrap; padding:8px 16px; color:var(--secondary); background:var(--well); }
+.project-browser aside .rt-TextFieldRoot { overflow:visible; flex:none; }
+.project-browser aside .file-button { padding-inline:6px; white-space:normal; }
+.project-browser aside > div:not(.rt-TextFieldRoot) { padding-inline:3px; min-height:0; }
+.project-browser aside .file-button span { text-align:left; }

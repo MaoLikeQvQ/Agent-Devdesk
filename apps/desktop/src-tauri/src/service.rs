@@ -1,0 +1,274 @@
+use serde::{Deserialize, Serialize};
+use std::{
+    env, fs,
+    io::{BufRead, BufReader},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{mpsc, Arc, Condvar, Mutex},
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+use tauri::{AppHandle, Manager};
+
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(25);
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+#[derive(Clone, Serialize)]
+pub struct Connection {
+    url: String,
+    token: String,
+}
+
+#[derive(Deserialize)]
+struct Ready {
+    ready: bool,
+    port: u16,
+}
+
+pub struct ServicePaths {
+    data: PathBuf,
+    resources: Option<PathBuf>,
+}
+
+impl ServicePaths {
+    pub fn from_app(app: &AppHandle) -> Result<Self, String> {
+        let data = match env::var_os("AGENT_DEVDESK_DATA_DIR") {
+            Some(path) if !path.is_empty() => PathBuf::from(path),
+            _ => app
+                .path()
+                .app_local_data_dir()
+                .map_err(|error| format!("无法定位应用数据目录（{error}）"))?,
+        };
+        let resources = if tauri::is_dev() {
+            None
+        } else {
+            Some(
+                app.path()
+                    .resource_dir()
+                    .map_err(|error| format!("无法定位应用资源目录（{error}）"))?
+                    .join("runtime"),
+            )
+        };
+        Ok(Self { data, resources })
+    }
+}
+
+type ServiceStatus = (Mutex<Option<Result<Connection, String>>>, Condvar);
+
+pub struct Service {
+    status: Arc<ServiceStatus>,
+    stop: mpsc::Sender<()>,
+    supervisor: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Service {
+    pub fn start(paths: Result<ServicePaths, String>) -> Self {
+        let status = Arc::new((Mutex::new(None), Condvar::new()));
+        let (stop, stop_requests) = mpsc::channel();
+        let worker_status = status.clone();
+        let supervisor = thread::spawn(move || {
+            let result = paths.and_then(|paths| supervise(paths, &worker_status, stop_requests));
+            let reason = result.err().unwrap_or_else(|| "本地服务已停止".to_owned());
+            update(&worker_status, Err(reason));
+        });
+
+        Self {
+            status,
+            stop,
+            supervisor: Mutex::new(Some(supervisor)),
+        }
+    }
+
+    pub fn connection(&self) -> Result<Connection, String> {
+        let response = self
+            .status
+            .1
+            .wait_timeout_while(self.status.0.lock().unwrap(), STARTUP_TIMEOUT, |state| {
+                state.is_none()
+            })
+            .unwrap()
+            .0;
+        response
+            .clone()
+            .unwrap_or_else(|| Err("等待本地服务启动超时".to_owned()))
+    }
+
+    pub fn stop(&self) {
+        if let Some(supervisor) = self.supervisor.lock().unwrap().take() {
+            let _ = self.stop.send(());
+            let _ = supervisor.join();
+        }
+    }
+}
+
+fn update(status: &ServiceStatus, result: Result<Connection, String>) {
+    *status.0.lock().unwrap() = Some(result);
+    status.1.notify_all();
+}
+
+fn supervise(
+    paths: ServicePaths,
+    status: &ServiceStatus,
+    stop: mpsc::Receiver<()>,
+) -> Result<(), String> {
+    let mut data_directory = fs::DirBuilder::new();
+    data_directory.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut data_directory, 0o700);
+    data_directory
+        .create(&paths.data)
+        .map_err(|error| format!("无法创建应用数据目录（{error}）"))?;
+    let data = fs::canonicalize(&paths.data)
+        .map_err(|error| format!("无法定位应用数据目录（{error}）"))?;
+
+    let mut unpacked = None;
+    let (node, entry) = if let Some(runtime) = paths.resources {
+        let directory =
+            tempfile::tempdir().map_err(|error| format!("无法创建本地服务运行目录（{error}）"))?;
+        let result = Command::new("/usr/bin/tar")
+            .arg("-xzf")
+            .arg(runtime.join("service.tar.gz"))
+            .arg("-C")
+            .arg(directory.path())
+            .status()
+            .map_err(|error| format!("无法解包本地服务（{error}）"))?;
+        if !result.success() {
+            return Err(format!("解包本地服务失败（{result}）"));
+        }
+        let entry = directory.path().join("dist/server.js");
+        unpacked = Some(directory);
+        (runtime.join("node"), entry)
+    } else {
+        (
+            env::var_os("AGENT_DEVDESK_NODE")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("node")),
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../service/dist/server.js"),
+        )
+    };
+    if !entry.is_file() {
+        return Err("缺少本地服务入口 dist/server.js".to_owned());
+    }
+    if stop.try_recv().is_ok() {
+        return Ok(());
+    }
+
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|error| format!("无法生成本地访问令牌（{error}）"))?;
+    let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    let mut command = Command::new(node);
+    command
+        .arg(entry)
+        .current_dir(&data)
+        .env("AGENT_DEVDESK_PORT", "0")
+        .env("AGENT_DEVDESK_TOKEN", &token)
+        .env("AGENT_DEVDESK_DATA_DIR", data.as_os_str())
+        .env("AGENT_DEVDESK_MANAGED", "1")
+        .env_remove("NODE_OPTIONS")
+        .env_remove("NODE_PATH")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    if let Some(runtime) = Path::new(command.get_program())
+        .parent()
+        .filter(|path| path.is_absolute())
+    {
+        let path = env::var_os("PATH").unwrap_or_default();
+        let directories = std::iter::once(runtime.to_path_buf()).chain(env::split_paths(&path));
+        command.env(
+            "PATH",
+            env::join_paths(directories)
+                .map_err(|error| format!("无法设置本地服务环境（{error}）"))?,
+        );
+    }
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("无法启动 Node.js 本地服务（{error}）"))?;
+    let stdout = child.stdout.take().unwrap();
+    let (reports, readiness) = mpsc::channel();
+    thread::spawn(move || {
+        let mut published = false;
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if !published {
+                if let Ok(Ready { ready: true, port }) = serde_json::from_str(&line) {
+                    if port != 0 {
+                        let _ = reports.send(port);
+                        published = true;
+                    }
+                }
+            }
+        }
+    });
+
+    let result = await_exit(&mut child, status, &stop, &readiness, token);
+    terminate(&mut child);
+    drop(unpacked);
+    result
+}
+
+fn await_exit(
+    child: &mut Child,
+    status: &ServiceStatus,
+    stop: &mpsc::Receiver<()>,
+    readiness: &mpsc::Receiver<u16>,
+    token: String,
+) -> Result<(), String> {
+    let started = Instant::now();
+    let mut token = Some(token);
+    loop {
+        if let Some(exit) = child
+            .try_wait()
+            .map_err(|error| format!("无法读取本地服务进程状态（{error}）"))?
+        {
+            return Err(format!("本地服务已退出（{exit}）"));
+        }
+        if token.is_some() {
+            if let Ok(port) = readiness.try_recv() {
+                update(
+                    status,
+                    Ok(Connection {
+                        url: format!("http://127.0.0.1:{port}"),
+                        token: token.take().unwrap(),
+                    }),
+                );
+            } else if started.elapsed() >= STARTUP_TIMEOUT {
+                return Err("本地服务启动超时，请重新打开应用".to_owned());
+            }
+        }
+        if !matches!(
+            stop.recv_timeout(POLL_INTERVAL),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ) {
+            return Ok(());
+        }
+    }
+}
+
+fn terminate(child: &mut Child) {
+    if !matches!(child.try_wait(), Ok(Some(_))) {
+        #[cfg(not(unix))]
+        drop(child.stdin.take());
+        #[cfg(unix)]
+        // This PID belongs to the spawned child, which has not been reaped yet.
+        unsafe {
+            libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
+        }
+        let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
+        while Instant::now() < deadline {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            thread::sleep(POLL_INTERVAL);
+        }
+        #[cfg(unix)]
+        // A child that misses its grace period must not leave its process group running.
+        unsafe {
+            libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
+        }
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+}

@@ -1,0 +1,122 @@
+.runtime-chat fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+  width: 100%;
+}
+.runtime-chat .runtime-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding: 16px;
+  background: var(--well);
+  border-radius: var(--round-sm);
+  overflow-wrap: anywhere;
+}
+.runtime-chat .runtime-card > button { justify-self: start; }
+.runtime-chat .runtime-card ul { list-style: disc; padding-left: 20px; }
+.runtime-chat .runtime-card pre { white-space: pre-wrap; }
+.runtime-chat .runtime-card img { max-width: 100%; }
+.runtime-chat .runtime-card select { background: var(--paper); color: var(--ink); padding: 4px; }
+.runtime-chat details { font-size: 13px; color: var(--secondary); }
+.runtime-chat summary { cursor: pointer; overflow-wrap: anywhere; }
+.runtime-chat details[open] > summary { margin-bottom: 8px; }
+.runtime-chat .runtime-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.runtime-chat :is(.runtime-actions,.runtime-card) button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+  height: auto;
+  min-height: 28px;
+  padding-block: 4px;
+}
+
+.runtime-chat .composer-actions > small {
+  margin-inline-start: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--secondary);
+}
+
+.runtime-chat .runtime-reply-log { width: 100%; }
+.runtime-reply-log ol {
+  list-style: decimal;
+  padding-inline-start: 24px;
+  max-height: 18rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.runtime-completion { position: relative; }
+.runtime-suggestions {
+  position: absolute;
+  inset-inline: 0;
+  bottom: calc(100% + var(--space-1));
+  z-index: 3;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--round);
+  box-shadow: var(--composer-shadow);
+  padding: var(--space-2);
+  max-height: min(32vh, 260px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.runtime-suggestions .rt-Button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: var(--space-1);
+  margin: 0;
+  height: auto;
+  text-align: left;
+  color: var(--ink);
+  padding: var(--space-2);
+}
+.runtime-suggestions :is(small,p) { color: var(--secondary); font-size: var(--font-size-1); }
+.runtime-suggestions :is(small,strong), .runtime-references span {
+  min-width: 0;
+  max-width: 100%;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.runtime-suggestions strong { font-weight: 530; }
+.runtime-suggestions .rt-Button[aria-selected=true] { background: var(--sidebar-active); }
+.runtime-references {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  max-height: 15vh;
+  overflow-y: auto;
+  margin-bottom: var(--space-2);
+}
+.runtime-references .rt-Button { min-width: 0; max-width: 100%; }
+.runtime-references svg { flex: none; }
+.runtime-sessions > details > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--secondary);
+  font-size: var(--font-size-1);
+  padding: var(--space-2);
+  cursor: pointer;
+}
+.runtime-sessions > details > summary::-webkit-details-marker { display: none; }
+.runtime-sessions > details[open] > summary > svg { transform: rotate(90deg); }
+.runtime-sessions .sidebar-session { flex: 1; }
+.runtime-sessions .sidebar-session code {
+  display: block;
+  color: var(--muted);
+  font-size: var(--font-size-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.runtime-sessions .sidebar-project-line .rt-IconButton { flex: none; }
+.runtime-resume { display: grid; gap: var(--space-2); }
+.runtime-resume .runtime-sessions { max-height: 55vh; }
+.runtime-resume .sidebar-session { margin: 0; padding: var(--space-2); text-align: left; min-width: 0; height: auto; color: var(--ink); }

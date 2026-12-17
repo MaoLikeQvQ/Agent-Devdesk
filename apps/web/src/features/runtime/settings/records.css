@@ -1,0 +1,20 @@
+.runtime-records-list {
+  max-height: 44vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.runtime-row.runtime-record {
+  border-top: 1px solid var(--line);
+  padding: var(--space-3) var(--space-1);
+}
+.runtime-record > details, .runtime-record > span { min-width: 0; flex: 1 1 220px; }
+.runtime-record[for], label.runtime-record { cursor: pointer; }
+.runtime-record small { display: block; margin-top: var(--space-1); }
+.runtime-settings pre.runtime-service-logs {
+  padding: var(--space-3);
+  background: var(--well);
+  border-radius: var(--round-sm);
+  max-height: 55vh;
+  font-size: 12px;
+  user-select: text;
+}

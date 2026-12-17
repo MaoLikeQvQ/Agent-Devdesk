@@ -1,0 +1,174 @@
+import { lstatSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+import type { FastifyInstance } from "fastify";
+import { z } from "zod";
+import { AppError, activeStates } from "../domain/domain.js";
+import { Runtime } from "../engine/runtime.js";
+import { permittedTools } from "../domain/roles.js";
+import { mainPreviewTools } from "../previews/tools.js";
+import { previewRuntime } from "../previews/runtime.js";
+import { registerEngineRoutes } from "../engine/app.js";
+import { serverConfig, serviceConfig, serviceModelSettingsFile } from "../engine/config.js";
+import { listProjectFiles, readProjectFile, searchProjectFiles } from "../engine/project-files.js";
+import { repositoryGit, verifyProjectRepository } from "../engine/repository.js";
+import { ServiceLogs } from "../engine/logs.js";
+import { ModelSettingsStore } from "../engine/model-settings.js";
+import { ProjectRuntimeManager } from "../engine/project-runtime.js";
+import { acquireServiceOwnership, prepareServiceRoot, ProjectRegistry, samePath } from "../engine/project-registry.js";
+import type { Workflow } from "../workflow/workflow.js";
+import type { registerPreviewRoutes } from "../previews/routes.js";
+
+type Previews = ReturnType<typeof registerPreviewRoutes>;
+
+/** A project can keep both histories, but only one scheduler may write at a time. */
+export function registerProjectEngine(
+  app: FastifyInstance, workflow: Workflow, previews: Previews, allowedOrigins: ReadonlySet<string>, requireGit?: () => Promise<void>,
+) {
+  const { store, data } = workflow;
+  const writes = new Map<string, number>();
+  let projects: ProjectRuntimeManager;
+  function requireIdle(path: string) {
+    const project = store.projects().find(item => samePath(item.path, path));
+    if (!project) return;
+    const { id } = project;
+    const busy = new Set(workflow.discussions.busySessionIds());
+    if (writes.has(id) || previews.active("projects", id) ||
+        store.sessions(id).some(s => busy.has(s.id) || previews.generating(s.id) || store.queued(s.id).length) ||
+        store.tasks(id).some(t => activeStates.has(t.status) || workflow.isActive(t.id) ||
+          workflow.isConsulting(t.id) || previews.active("tasks", t.id))) {
+      throw new AppError(409, "PROJECT_BUSY", "请先停止原有任务、会话和预览，再启动项目运行时");
+    }
+  }
+
+  app.addHook("preHandler", async (request, reply) => {
+    if (["GET", "HEAD", "OPTIONS"].includes(request.method)) return;
+    const route = request.routeOptions.url ?? "";
+    const kind = /^\/api\/(projects|tasks|sessions)\/:id\//.exec(route)?.[1];
+    if (!kind || route === "/api/projects/:id/engine" || route === "/api/projects/:id/preview/authorization") return;
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const owner = kind === "tasks" ? store.task(id).projectId : kind === "sessions" ? store.session(id).projectId : id;
+    // Sidebar visibility never changes the running project or its worktree.
+    if (owner === null || route === "/api/sessions/:id/archive") return;
+    const project = store.project(owner);
+    if (projects.owns(project.path))
+      throw new AppError(409, "PROJECT_ENGINE_ACTIVE", "请先停止该项目的新版运行时，再操作原有任务");
+    writes.set(owner, (writes.get(owner) ?? 0) + 1);
+    const finish = () => {
+      reply.raw.off("finish", finish);
+      reply.raw.off("close", finish);
+      const count = writes.get(owner)! - 1;
+      if (count) writes.set(owner, count);
+      else writes.delete(owner);
+    };
+    reply.raw.once("finish", finish);
+    reply.raw.once("close", finish);
+  });
+
+  // Browsing from an existing workspace chat must not start a competing scheduler.
+  app.get("/api/projects/:id/browse/:operation", async request => {
+    const { id, operation } = z.object({
+      id: z.string().uuid(), operation: z.enum(["files", "file", "search"]),
+    }).parse(request.params);
+    const { path } = store.project(id);
+    if (realpathSync.native(path) !== path)
+      throw new AppError(409, "PROJECT_BINDING_CHANGED", "项目目录已变化，请重新核对登记目录");
+    if (!lstatSync(join(path, ".git"), { throwIfNoEntry: false }))
+      throw new AppError(409, "PROJECT_FOLDER_ONLY", "普通目录使用文件夹浏览");
+    await requireGit?.();
+    const repository = await verifyProjectRepository(path, repositoryGit, AbortSignal.timeout(10000));
+    if (repository.root !== path) throw new AppError(409, "PROJECT_BINDING_CHANGED", "项目目录已变化");
+    const config = serverConfig(path, data, 0);
+    const excluded = [repository.gitDir, ...store.tasks(id).flatMap(task => task.worktree ? [task.worktree] : [])];
+    if (operation === "search") {
+      const { q } = z.strictObject({ q: z.string().max(256) }).parse(request.query);
+      return searchProjectFiles(config, q, excluded);
+    }
+    const input = z.strictObject({ path: z.string().max(4096).default("") }).parse(request.query);
+    return operation === "files"
+      ? listProjectFiles(config, input.path, excluded)
+      : readProjectFile(config, input.path, excluded);
+  });
+
+  app.post("/api/projects/:id/engine", async request => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    z.strictObject({}).parse(request.body ?? {});
+    const { path } = store.project(id);
+    const registered = () => projects.registry.list().find(item => samePath(item.root, path));
+    let record = registered();
+    if (!record) {
+      // A normal folder uses workspace conversations. Never hide a broken registered binding.
+      if (realpathSync.native(path) === path && !lstatSync(join(path, ".git"), { throwIfNoEntry: false })) {
+        throw new AppError(409, "PROJECT_FOLDER_ONLY", "此目录可直接使用普通会话和提案草稿");
+      }
+      try { await projects.add(path); }
+      catch (error) {
+        if (!(error instanceof AppError && error.code === "PROJECT_EXISTS" && registered())) throw error;
+      }
+      record = registered();
+    }
+    if (!record) throw new AppError(409, "PROJECT_BINDING_CHANGED", "原项目路径已变化，请重新登记");
+    store.project(id);
+    await projects.start(record.id);
+    return projects.get(record.id);
+  });
+
+  app.register(async scoped => {
+    const workspaceData = realpathSync.native(data);
+    const root = join(workspaceData, "engine");
+    if (lstatSync(root, { throwIfNoEntry: false })?.isSymbolicLink())
+      throw new Error("项目运行数据目录不能是符号链接");
+    const config = prepareServiceRoot({
+      ...serviceConfig(Number(process.env.AGENT_DEVDESK_PORT ?? 4311), root),
+      workspaceData, requireGit, defaultApproval: "human",
+    });
+    const release = acquireServiceOwnership(config);
+    const logs = new ServiceLogs(config.root);
+    let registry: ProjectRegistry | undefined;
+    const cleanup = async () => {
+      try { registry?.close(); await logs.close(); }
+      finally { release(); }
+    };
+    try {
+      registry = new ProjectRegistry(config);
+      projects = new ProjectRuntimeManager(config, registry, (project, database) => {
+        const id = store.projects().find(item => samePath(item.path, project.project))?.id;
+        const roles = store.roles(id);
+        project.workspacePolicy = {
+          tools: role => permittedTools(role, roles.find(item => item.id === role)?.tools ?? []),
+          previews: id ? signal => mainPreviewTools(store, data, id, signal) : undefined,
+          stopPreview: id ? () => previewRuntime(store, data).stop("projects" + id) : undefined,
+        };
+        return new Runtime(project, database, undefined, roles.find(item => item.id === "worker")?.workerSlots);
+      }, requireIdle);
+      await logs.init();
+      // Use route templates only. Never capture query strings, headers or request bodies.
+      scoped.addHook("onResponse", async (request, reply) => {
+        const route = request.routeOptions.url;
+        if (!route || route.startsWith("/api/v2/logs/")) return;
+        logs.append(Buffer.from(`${new Date().toISOString()} ${request.method} ${route} ${reply.statusCode}\n`));
+      });
+      scoped.post("/models/from-workspace", request => {
+        const input = z.strictObject({ connectionId: z.string().uuid().optional(), expectedRevision: z.number().int().nonnegative() }).parse(request.body);
+        const source = input.connectionId ? store.connection(input.connectionId) : store.effectiveModel();
+        if (!source.baseUrl || !source.modelId) throw new AppError(400, "MODEL_CONFIGURATION_REQUIRED", "请先配置模型连接");
+        const local = ["127.0.0.1", "localhost", "[::1]"].includes(new URL(source.baseUrl).hostname);
+        const models = new ModelSettingsStore(serviceModelSettingsFile(config));
+        try {
+          const result = models.save({
+            expectedRevision: input.expectedRevision,
+            modelId: source.modelId, baseUrl: source.baseUrl, contextWindow: source.contextWindow,
+            protocol: source.protocol === "anthropic-messages" ? "anthropic" :
+              source.protocol === "openai-responses" ? "openai-responses" : "openai",
+            apiKey: source.apiKey || (local ? "agent-devdesk-local" : undefined),
+          });
+          projects.broadcast("models");
+          return result;
+        } finally { models.close(); }
+      });
+      await registerEngineRoutes(scoped, config, projects, { logs, allowedOrigins, onClose: cleanup });
+    } catch (error) {
+      await cleanup();
+      throw error;
+    }
+  }, { prefix: "/api/v2" });
+}

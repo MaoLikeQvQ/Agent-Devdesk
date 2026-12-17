@@ -1,0 +1,42 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Agent-Devdesk",
+  "version": "0.1.0",
+  "identifier": "io.agentdevdesk.desktop",
+  "build": {
+    "beforeDevCommand": "pnpm --dir ../.. --filter @agent-devdesk/service build && pnpm --dir ../.. --filter @agent-devdesk/web dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "pnpm --dir ../.. --filter @agent-devdesk/service build && pnpm --dir ../.. --filter @agent-devdesk/web build && node ../../scripts/pack-sidecar.mjs",
+    "frontendDist": "../../web/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Agent-Devdesk",
+        "width": 1035,
+        "height": 713,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": { "x": 14, "y": 14 },
+        "minWidth": 850,
+        "minHeight": 600
+      }
+    ],
+    "security": {
+      "capabilities": ["main"],
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:*; img-src 'self' data: blob: http://127.0.0.1:*; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; object-src 'none'; frame-src http://127.0.0.1:*; base-uri 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app", "dmg"],
+    "icon": ["icons/icon.icns", "icons/icon.png"],
+    "resources": {
+      "runtime/": "runtime/"
+    },
+    "macOS": {
+      "minimumSystemVersion": "13.5"
+    }
+  }
+}

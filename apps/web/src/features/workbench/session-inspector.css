@@ -1,0 +1,360 @@
+/* 最外层会话右侧分屏：任务演进与项目文件面板 */
+.side-inspector {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  gap: 12px;
+}
+.side-inspector-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line-subtle);
+  flex: none;
+}
+.side-inspector-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--ink);
+}
+.side-inspector-title svg { color: var(--secondary); }
+.side-inspector-title h2 { font-size: 14.5px; font-weight: 620; margin: 0; }
+.side-inspector-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.side-inspector-empty {
+  flex: 1;
+  display: grid;
+  place-items: center;
+}
+
+/* 任务演进时间线 */
+.evolution-timeline {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  list-style: none;
+  margin: 0;
+  padding: 4px 2px 16px 20px;
+  display: grid;
+  align-content: start;
+  gap: 10px;
+}
+.evolution-timeline::before {
+  content: '';
+  position: absolute;
+  left: 6px;
+  top: 14px;
+  bottom: 20px;
+  width: 1.5px;
+  background: var(--line);
+}
+.evolution-step {
+  position: relative;
+  min-width: 0;
+}
+.evolution-node {
+  position: absolute;
+  left: -18px;
+  top: 15px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--paper);
+  border: 2px solid var(--muted);
+}
+.evolution-step.tone-running .evolution-node {
+  border-color: var(--running);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--running) 20%, transparent);
+}
+.evolution-step.tone-done .evolution-node { border-color: var(--success); background: var(--success); }
+.evolution-step.tone-waiting .evolution-node { border-color: var(--attention); }
+.evolution-step.tone-risk .evolution-node { border-color: var(--risk); }
+
+.evolution-card {
+  display: grid;
+  gap: 6px;
+  width: 100%;
+  padding: 11px 13px;
+  border-radius: var(--round);
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  text-align: left;
+  box-shadow: var(--card-shadow);
+  transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
+}
+.evolution-card:hover {
+  border-color: var(--line-strong);
+  background: var(--surface-hover);
+  box-shadow: var(--card-shadow-hover);
+}
+.evolution-card-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.evolution-card-top time {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.evolution-card-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--ink);
+}
+.evolution-card-summary {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.evolution-card-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line-subtle);
+  font-size: 11px;
+  color: var(--muted);
+}
+.evolution-sha, .evolution-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.evolution-sha code { font-size: 11px; color: var(--secondary); }
+.evolution-live { color: var(--running); font-weight: 540; }
+.evolution-pct { margin-left: auto; font-family: var(--font-mono); color: var(--secondary); }
+
+/* 右侧项目文件浏览器：去卡片嵌套、全贴边平铺，确保代码预览撑满剩余高度 */
+.chat-board:has(.files-inspector) {
+  padding: 0;
+  overflow: hidden;
+}
+.files-inspector {
+  gap: 0;
+}
+.files-inspector .side-inspector-head {
+  padding: 10px 14px;
+  min-height: 40px;
+  border-bottom: 1px solid var(--line-subtle);
+}
+.side-files-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--paper);
+  overflow: hidden;
+}
+.side-files-body .project-browser {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(170px, 28%) minmax(0, 1fr);
+  min-height: 0;
+  height: 100%;
+  font-size: 13px;
+}
+.side-files-body .project-browser aside {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 8px;
+  border-right: 1px solid var(--line-subtle);
+  min-height: 0;
+  min-width: 0;
+  background: var(--paper);
+}
+.side-files-body .project-browser aside .rt-TextFieldRoot {
+  flex: none;
+  overflow: visible;
+}
+.side-files-body .project-browser aside > div:not(.rt-TextFieldRoot) {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding-inline: 2px;
+}
+.side-files-body .project-browser aside .file-button {
+  justify-content: start;
+  margin: 0;
+  min-height: 28px;
+  height: auto;
+  padding: 4px 8px;
+  border-radius: var(--round-xs);
+  color: var(--secondary);
+  font-size: 12.5px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  text-align: left;
+  white-space: normal;
+}
+.side-files-body .project-browser .file-button svg {
+  flex: none;
+  color: var(--muted);
+}
+.side-files-body .project-browser .file-button[data-ignored=true] {
+  color: var(--muted);
+}
+.side-files-body .project-browser .file-button[aria-current=true] {
+  color: var(--ink);
+  background: var(--selected);
+  font-weight: 560;
+}
+.side-files-body .project-browser .file-button[aria-current=true] svg {
+  color: var(--ink);
+}
+.side-files-body .project-browser .file-button span {
+  text-align: left;
+}
+.side-files-body .project-browser .file-tree .file-tree {
+  border-left-color: var(--line-subtle);
+}
+.side-files-body .project-browser section {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--paper);
+}
+.side-files-body .project-browser section > p {
+  margin: auto;
+  color: var(--muted);
+  font-size: 13px;
+}
+.side-files-body .project-browser .file-path {
+  flex: none;
+  padding: 7px 14px;
+  min-height: 36px;
+  border-bottom: 1px solid var(--line-subtle);
+  background: var(--paper);
+  font-size: 12px;
+  gap: 8px;
+}
+.side-files-body .project-browser .file-path span {
+  min-width: 0;
+  flex: 1;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--secondary);
+  overflow-wrap: anywhere;
+}
+.side-files-body .project-browser .file-path small {
+  color: var(--muted);
+  font-size: 11px;
+  flex: none;
+}
+.side-files-body .project-browser .file-path button:first-child {
+  display: none;
+}
+.side-files-body .project-browser .editor-mount {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+.side-files-body .project-browser .editor-mount .cm-editor {
+  height: 100%;
+  min-height: 0;
+  max-height: none;
+}
+.side-files-body .project-browser .editor-mount .cm-scroller {
+  overflow: auto;
+}
+@container board (max-width: 520px) {
+  .side-files-body .project-browser {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .side-files-body .project-browser[data-reading=true] aside,
+  .side-files-body .project-browser[data-reading=false] section {
+    display: none;
+  }
+  .side-files-body .project-browser .file-path button:first-child {
+    display: flex;
+  }
+}
+.side-folder-fallback {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px;
+  background: var(--paper);
+}
+.side-folder-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line-subtle);
+  flex: none;
+}
+.side-folder-bar code {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.side-folder-list {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  overflow-y: auto;
+}
+
+/* 顶栏右侧分屏工具组微调 */
+.workspace-side-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--round-sm);
+  background: var(--well);
+  border: 1px solid var(--line-subtle);
+}
+.workspace-side-group .rt-IconButton {
+  margin: 0;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--round-xs);
+  color: var(--muted);
+}
+.workspace-side-group .rt-IconButton:hover {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--paper) 70%, transparent);
+}
+.workspace-side-group .rt-IconButton[aria-pressed="true"] {
+  color: var(--ink);
+  background: var(--paper);
+  box-shadow: var(--card-shadow);
+}
