@@ -3,15 +3,15 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowUpRight, ChevronDown, ChevronRight, FileText, X } from 'lucide-react'
 import { useState } from 'react'
 import { api } from '../../shared/api/client'
-import type { MainDetail, ModelConnection, Task, VerificationConfig } from '../../shared/api/types'
+import type { MainDetail, ModelConnection, Task } from '../../shared/api/types'
 import { copy } from '../../shared/i18n/zh-CN'
 import { ErrorBox, Loading, MarkdownBody, Modal } from '../../shared/ui/ui'
-import { normalizeChecks, VerificationFields } from '../task-setup/forms'
 import { messageBody, useDraft, type Draft } from './drafts'
 import { MessageAttachments } from './attachments'
 import { MainActivity } from './activity'
 import { SessionAccessMode, useSessionApprovalMode } from './access-mode'
 import { SessionModel } from './session-model'
+import { SessionStatusBar } from './session-status-bar'
 import { PromptInput } from './prompt-input'
 import { SessionMemory } from '../resources/session-memory'
 import { PreviewControls } from '../previews/PreviewControls'
@@ -65,22 +65,26 @@ export function MainConversation({ id, tasks, openTask, openLead, awaiting, conn
       {messages.map(message => {
         const task = message.taskId && lastNotice.get(message.taskId) === message.id
           ? tasks.find(task => task.id === message.taskId) : undefined
+        const [notice, ...details] = message.taskId ? message.text.split('\n') : []
         return <article className={'message message-' + message.role} key={message.id}>
           <MessageAttachments files={message.attachments} />
           {message.activity && <MainActivity activity={message.activity} label={copy.thought} end={message.createdAt} />}
           {message.activity?.preview && <Button type="button" variant="soft" onClick={() => {
             window.dispatchEvent(new CustomEvent('preview-request', { detail: { sessionId: id, ...message.activity?.preview } }))
           }}>{copy.previewActions[message.activity.preview.action]}</Button>}
-          {message.taskId ? <div className="task-previews">
-            <Button type="button" size="1" variant="ghost" className="task-link" onClick={() => openTask(message.taskId!)}>
-              {message.text}<ArrowUpRight size={14} /></Button>
-            {task && <Button type="button" size="1" variant="ghost" onClick={() => openLead(task.id)}>
-              {awaiting.includes(task.id) ? copy.answerTask : copy.taskChat}</Button>}
-            {task && <PreviewControls projectId={task.projectId} task={task} />}
-          </div> : message.text && <><MarkdownBody>{message.text}</MarkdownBody><CopyMessage text={message.text} /></>}
+          {message.taskId ? <>
+            <div className="task-previews">
+              <Button type="button" size="1" variant="ghost" className="task-link" onClick={() => openTask(message.taskId!)}>
+                {notice || copy.taskSections}<ArrowUpRight size={14} /></Button>
+              {task && <Button type="button" size="1" variant="ghost" onClick={() => openLead(task.id)}>
+                {awaiting.includes(task.id) ? copy.answerTask : copy.taskChat}</Button>}
+              {task && <PreviewControls projectId={task.projectId} task={task} />}
+            </div>
+            {details.length > 0 && <MarkdownBody>{details.join('\n')}</MarkdownBody>}
+          </> : message.text && <><MarkdownBody>{message.text}</MarkdownBody><CopyMessage text={message.text} /></>}
         </article>
       })}
-      {projectId && <SessionMemory key={id + messages.length} projectId={projectId} sessionId={id} busy={!!busy} />}
+      {projectId && <SessionMemory key={id + messages.length} projectId={projectId} sessionId={id} busy={!!busy} onUpdate={scroll.follow} />}
       {scope && <section className="scope-review">
         <details key={scope.id}>
           <summary><FileText size={16} /><strong>{scope.title}</strong><span>{copy.criteriaCount(scope.criteria.length)}</span><ChevronRight size={14} /></summary>
@@ -121,31 +125,27 @@ export function MainConversation({ id, tasks, openTask, openLead, awaiting, conn
           change={preferences => mutation.mutate({ action: 'preferences', body: preferences })} />}
         disabled={mutation.isPending} label={projectId ? copy.mainInput : copy.ungroupedInput} placeholder={messages.length ? copy.continueChat : projectId ? copy.mainPlaceholder : copy.ungroupedInput}
         onStop={busy ? () => mutation.mutate({ action: 'cancel', body: {} }) : undefined} />
+      <SessionStatusBar stats={query.data.stats} />
     </div>
     {proposal && scope && review === proposal.id && <ProposalReview title={scope.title} proposal={proposal} pending={pending} error={mutation.error}
       defaultManual={approvalMode !== 'full'}
       replan={() => mutation.mutate({ action: 'plan', body: { scopeId: scope.id, draftId: proposal.id } })}
-      close={() => setReview(undefined)} confirm={(checks, approval) => mutation.mutate({ action: 'confirm', body: { proposalId: proposal.id, approval, ...checks } })} />}
+      close={() => setReview(undefined)} confirm={(approval) => mutation.mutate({ action: 'confirm', body: { proposalId: proposal.id, approval } })} />}
   </section>
 }
 
 function ProposalReview({ title, proposal, pending, error, defaultManual, confirm, replan, close }: {
   title: string; proposal: NonNullable<MainDetail['proposal']>; pending: boolean; error: unknown; defaultManual: boolean
   replan: () => void
-  confirm: (checks: VerificationConfig, approval: 'auto' | 'human') => void; close: () => void
+  confirm: (approval: 'auto' | 'human') => void; close: () => void
 }) {
   const target = proposal.baseSha ? proposal.targetBranch : undefined
-  const commandOnly = proposal.verification === 'non_application'
   const [manual, setManual] = useState(defaultManual)
-  const [checks, setChecks] = useState<VerificationConfig>({})
-  const [validation, setValidation] = useState('')
   return <Modal title={title} onClose={close}>
     <form className="form-stack proposal-review" onSubmit={event => {
       event.preventDefault()
       if (!target) return
-      if (commandOnly && !checks.testCommand?.trim()) return setValidation(copy.testRequired)
-      if (!commandOnly && checks.browserSteps?.length && !checks.previewCommand?.trim()) return setValidation(copy.previewRequired)
-      if (!pending) confirm(normalizeChecks(checks, commandOnly), manual ? 'human' : 'auto')
+      if (!pending) confirm(manual ? 'human' : 'auto')
     }}>
       {target ? <code>{copy.branch} · {proposal.targetBranch} · {proposal.baseSha?.slice(0, 8)}</code> : <Text size="2">{copy.missingTarget}</Text>}
       {proposal.files.map(file => <details key={file.path} className="form-details" open={file.path === 'proposal.md' || file.path === 'tasks.md'}>
@@ -153,18 +153,14 @@ function ProposalReview({ title, proposal, pending, error, defaultManual, confir
         {file.path.endsWith('.md') ? <MarkdownBody>{file.content}</MarkdownBody> : <pre>{file.content}</pre>}
       </details>)}
       {target && <>
-        <details className="form-details" open={commandOnly || undefined}>
-          <summary>{copy.checkSetup} · {copy.verificationMode[proposal.verification ?? 'web']}<ChevronDown size={15} /></summary>
-          <VerificationFields commandOnly={commandOnly} value={checks} change={setChecks} />
-        </details>
-        <small>{commandOnly ? copy.commandChecksHint : copy.checksHint}</small>
+        <small>{copy.verificationMode[proposal.verification ?? 'web']} · {copy.agentVerificationSetup}</small>
         <Text as="label" size="2" weight="medium">
           <Checkbox mr="2" checked={manual} disabled={pending} onCheckedChange={value => setManual(value === true)} />
           {copy.manualApproval}
         </Text>
         <Text size="2" aria-live="polite">{(manual ? copy.manualApprovalHint : copy.autoApprovalHint)(target)}</Text>
       </>}
-      <ErrorBox error={error ?? validation} />
+      <ErrorBox error={error} />
       <div className="dialog-actions">
         <Button type="button" color="gray" variant="soft" onClick={close}>{copy.cancel}</Button>
         {target ? <Button type="submit" disabled={pending}>{manual ? copy.createExecute : copy.automaticExecute}</Button>

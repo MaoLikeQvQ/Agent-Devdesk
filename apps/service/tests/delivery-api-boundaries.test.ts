@@ -333,7 +333,7 @@ it("projects pinned Git files and distinguishes candidate success from same-SHA 
   try {
     const { store, data, runtime, config, controlled } = f.first;
     // This isolated fixture uses the same scratch root for repository and data.
-    await writeFile(join(data, ".gitignore"), "/delivery-*/\n/global-memory/\n/memory.sqlite*\n");
+    await writeFile(join(data, ".gitignore"), "/delivery-*/\n/global-memory/\n/memory.sqlite*\n/knowledge.sqlite*\n");
     const git = (...args: string[]) => exec("git", args, { cwd: data });
     await git("init", "--initial-branch=main");
     const commit = async (file: string) => {

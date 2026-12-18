@@ -2,7 +2,7 @@ import type { BrowserStep, RoleId, Status, Task } from '@agent-devdesk/contracts
 
 export type {
   BoardTask, ChatSession, FileChange, MainDetail, BrowserStep, Check, ModelConnection, ModelPriceLookup, ModelPricing, ModelProtocol as Protocol, ModelSettings as Model, Project, ProjectFolder, ProjectFolderListing, Proposal, Role, RoleId,
-  Run, Skill, Snapshot, UsageSummary, Status as TaskStatus, Task, TaskDetail as Detail, TaskEvent as Event,
+  Run, SessionModelContext, SessionStats, Skill, Snapshot, UsageSummary, Status as TaskStatus, Task, TaskDetail as Detail, TaskEvent as Event,
 } from '@agent-devdesk/contracts'
 
 export type TaskAction = 'plan' | 'approve' | 'verify' | 'merge' | 'cancel' | 'resume' | 'repair' | 'refresh'

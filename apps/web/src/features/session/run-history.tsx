@@ -7,6 +7,17 @@ import { copy, date, displayEvent, displayRole, displayRun } from '../../shared/
 import { roleIds, type Detail, type Event } from '../../shared/api/types'
 import { Choice, Empty, MarkdownBody } from '../../shared/ui/ui'
 
+function logSummary(event: Event): string {
+  const data = event.data && typeof event.data === 'object' ? event.data as Record<string, unknown> : undefined
+  if (typeof data?.summary === 'string' && data.summary.trim()) return data.summary.trim()
+  if (typeof data?.tool === 'string' && data.tool.trim()) {
+    const file = typeof data.file === 'string' && data.file.trim() ? ' ' + data.file.trim() : ''
+    return data.tool.trim() + file
+  }
+  const firstLine = event.text.split(/\r?\n/).map(line => line.trim()).find(Boolean) ?? ''
+  return firstLine.length > 90 ? firstLine.slice(0, 89) + '…' : firstLine
+}
+
 function Logs({ events }: { events: Event[] }) {
   const [kind, setKind] = useState('')
   const [role, setRole] = useState('')
@@ -37,11 +48,14 @@ function Logs({ events }: { events: Event[] }) {
     </div>
     <div ref={list} className="log-list">
       {filtered.length > limit && <Button type="button" variant="ghost" className="button button-small log-previous" onClick={() => { setFollow(false); setLimit((current) => current + 160) }}>{copy.earlierEvents}</Button>}
-      {filtered.slice(-limit).map((event) => (
+      {filtered.slice(-limit).map((event) => {
+        const summary = logSummary(event)
+        return (
         <div key={event.seq} className="log-entry">
           <Button type="button" variant="ghost" className="log-toggle" aria-expanded={eventId === event.seq} aria-controls={'activity-' + event.seq} onClick={() => { setFollow(false); setCopyState(''); setEventId(eventId === event.seq ? undefined : event.seq) }}>
             <time>{date(event.createdAt)}</time>
-            <span>{displayEvent(event.kind)}{event.role ? ' / ' + displayRole(event.role) : ''}</span>
+            <span className="log-label">{displayEvent(event.kind)}{event.role ? ' / ' + displayRole(event.role) : ''}</span>
+            {summary && <span className="log-summary" title={summary}>{summary}</span>}
             <ChevronDown size={14} />
           </Button>
           {eventId === event.seq && (
@@ -52,7 +66,8 @@ function Logs({ events }: { events: Event[] }) {
             </motion.div>
           )}
         </div>
-      ))}
+        )
+      })}
       {!filtered.length && <Empty title={copy.noLogs} />}
     </div>
   </section>

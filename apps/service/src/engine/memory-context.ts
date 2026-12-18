@@ -18,13 +18,17 @@ export class MemoryContext {
   constructor(
     private readonly memory: MemoryService,
     private readonly role: Role,
+    private readonly taskId?: string,
+    private readonly assignment?: string,
   ) {}
 
   prepare({ messages }: ContextEvent, signal: AbortSignal | undefined) {
     if (!signal || signal.aborted) return;
     let selection: MemorySelection | null, text: string;
     try {
-      selection = this.memory.selectForRequest(this.role);
+      const latest = messages.findLast(m => m.role === "user")?.content;
+      const textQuery = typeof latest === "string" ? latest : latest?.flatMap(p => p.type === "text" ? [p.text] : []).join(" ");
+      selection = this.memory.selectForRequest(this.role, this.assignment || textQuery, this.taskId);
       text = renderMemory(selection);
     } catch {
       selection = null;

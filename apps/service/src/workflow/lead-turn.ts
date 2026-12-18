@@ -1,6 +1,6 @@
 import { availableResources } from '../resources/resources.js'
 import type { AgentInput } from '../agent/agent.js'
-import { AppError, BrowserStep, errorMessage, type Task } from '../domain/domain.js'
+import { AppError, BrowserStep, errorMessage, TaskInput, type Task } from '../domain/domain.js'
 import type { Store } from '../storage/store.js'
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { join } from 'node:path'
@@ -27,6 +27,16 @@ export function workerSkills(store: Store, projectId: string) {
 
 type Tools = NonNullable<AgentInput['leadTools']>
 type Submission = Parameters<Tools['submitDelivery']>[0]
+const browserAssertionKinds = new Set(['text', 'exactText', 'visible'])
+const verificationInput = TaskInput.pick({ testCommand: true, previewCommand: true, browserSteps: true }).strict()
+
+function verificationMissing(task: Pick<Task, 'testCommand' | 'previewCommand' | 'browserSteps' | 'verification'>) {
+  return {
+    testCommand: !task.testCommand?.trim(),
+    previewCommand: task.verification !== 'non_application' && !task.previewCommand?.trim(),
+    browserSteps: task.verification !== 'non_application' && !task.browserSteps?.some(step => browserAssertionKinds.has(step.kind)),
+  }
+}
 
 // A receipt is issued only by a completed check in this turn. A model message,
 // a previous turn's result or a failed recheck cannot publish a candidate.
@@ -104,8 +114,50 @@ export class LeadTurn implements Tools {
         return toolResult(await this.runDelivery(reason || '复验隔离候选', options.verify))
       },
     }
-    if (verifyOnly) return [check]
-    const tools: ToolDefinition[] = [check, {
+    const tools: ToolDefinition[] = [check]
+    const missing = verificationMissing(this.initial)
+    if (Object.values(missing).some(Boolean)) tools.push({
+      name: 'configure_verification', executionMode: 'sequential', label: '补齐验收配置',
+      description: '先读取 read_scope、仓库说明及项目脚本，再按验收条件仅填写 read_scope.verificationMissing 中缺少的字段。网页任务用可启动隔离预览的命令和对应行为的浏览器断言，已有操作会保留。非应用任务只提供测试命令。保存后运行正式检查。',
+      parameters: Type.Object({
+        testCommand: Type.Optional(Type.String({ minLength: 1, maxLength: 2048 })),
+        previewCommand: Type.Optional(Type.String({ minLength: 1, maxLength: 2048 })),
+        browserSteps: Type.Optional(Type.Array(Type.Object({
+          kind: Type.Union(BrowserStep.shape.kind.options.map(kind => Type.Literal(kind))),
+          selector: Type.Optional(Type.String({ maxLength: 2000 })), value: Type.Optional(Type.String({ maxLength: 8000 })),
+        }, { additionalProperties: false }), { minItems: 1, maxItems: 40 })),
+      }, { additionalProperties: false }),
+      execute: async (_, params) => this.separate(async () => {
+        const task = this.current()
+        const input = verificationInput.parse(params)
+        const missing = verificationMissing(task)
+        if (task.mergeSha || !Object.values(missing).some(Boolean)) throw new Error('当前版本的验收配置已完整')
+        for (const field of Object.keys(missing) as (keyof typeof missing)[]) {
+          if (!missing[field] && input[field] !== undefined) throw new Error('只可补齐缺失的验收配置：' + field)
+        }
+        const browserSteps = input.browserSteps ? [...(task.browserSteps ?? []), ...input.browserSteps] : task.browserSteps
+        if (input.browserSteps?.some(step => step.kind === 'goto'
+          ? !!step.value && (!step.value.startsWith('/') || step.value.startsWith('//'))
+          : !step.selector?.trim() || (step.kind === 'fill' && step.value === undefined) ||
+            ((step.kind === 'text' || step.kind === 'exactText') && !step.value?.trim()))) {
+          throw new Error('浏览器操作需要相对预览地址或有效的定位器与内容')
+        }
+        const config = verificationInput.parse({
+          testCommand: input.testCommand ?? task.testCommand,
+          previewCommand: input.previewCommand ?? task.previewCommand,
+          browserSteps,
+        })
+        if (Object.values(verificationMissing({ ...config, verification: task.verification })).some(Boolean)) {
+          throw new Error('请一次补齐当前验收类型需要的字段')
+        }
+        await checkTaskBranch(task, this.signal)
+        this.current()
+        this.store.update(task.id, { ...config, verificationId: undefined, mergeIntent: undefined }, 'TaskLead 已补齐验收配置')
+        return toolResult({ configured: true })
+      }),
+    })
+    if (verifyOnly) return tools
+    tools.push({
       name: 'browser_check', executionMode: 'sequential', label: '试运行浏览器检查',
       description: '用任务已配置的预览命令检查当前源码，默认使用验收步骤。可提供其他同源操作，至少包含一个断言。不会签发正式回执。',
       parameters: Type.Object({
@@ -216,7 +268,7 @@ export class LeadTurn implements Tools {
         this.materials.set(codeSha + ':' + path, { materialRef, ...file, baseline })
         return toolResult({ ...details, materialId: materialRef, materialRef })
       }),
-    }]
+    })
     if (this.initial.verification === 'non_application') {
       return tools.filter(tool => !['browser_check', 'start_preview', 'inspect_preview'].includes(tool.name))
     }
@@ -250,6 +302,7 @@ export class LeadTurn implements Tools {
       completedWorkers: this.store.completedWorkers(task).map(({ id, title, runId }) => ({ id, title, runId })),
       candidateSha: task.candidateSha, receipt: this.receipt, submitted: !!this.submission,
       testCommand: task.testCommand, previewCommand: task.previewCommand, browserSteps: task.browserSteps,
+      verificationMissing: verificationMissing(task),
       lastFailure: this.failure, evidenceRefs: this.references(task),
       verification: task.verification ?? 'web',
       deliveryPolicy: task.deliveryPolicy ?? { approval: 'human', evidenceRequired: true },
@@ -275,6 +328,9 @@ export class LeadTurn implements Tools {
     this.checking = true
     this.store.event(task.id, 'delivery.requested', this.redact(reason).slice(0, 1000), { attempt: this.attempts }, 'taskLead')
     try {
+      if (Object.values(verificationMissing(task)).some(Boolean)) {
+        throw new AppError(409, 'CHECKS_REQUIRED', '验收配置尚未齐全，请先读取 read_scope 并调用 configure_verification')
+      }
       const verified = await verify(task)
       if (this.prepared !== verified.candidateSha) this.materials.clear()
       this.prepared = verified.candidateSha

@@ -24,11 +24,7 @@
 
 每次分派可包含 1 到 12 个 Worker，每个任务的 WorkerPool 默认同时执行 3 项，可在 Worker 角色设置中改为 8 项。一次 TaskLead 运行最多调用分工工具 6 次。编号在本轮内唯一，依赖可指向本轮工作，也可引用同一任务、目标版本和提案修订下已完成的工作。本轮同名编号优先，重派后旧成功结果失效。循环或缺失的依赖会在派发前拒绝整轮。
 
-`delegate_worker` 只接受以下三种格式之一，不能混传字段。
-
-- 单项提供 `name`、单行 `objective`、完整 `assignment` 和 `thinkingLevel`。单项独占任务工作树，立即返回分工记录。
-- 批量只传 `workItems`，每项在上述字段外另填 `id`、`dependencies`、`acceptanceCriteria`、`expectedArtifacts` 和 `ownedPaths`。立即返回分工记录。空 `ownedPaths` 独占整个任务工作树，非空则只分配指定相对路径。独占期间其他分工（包括只读）等待。两种格式均可在对应分工上填写来自 `read_scope.workerSkills` 的 `skillIds`。
-- 旧格式 `workers` 默认等待回报，顶层另传 `background: true` 可后台执行。旧格式的空 `writePaths` 仍只读。内部以 `["."]` 表示独占，委派请求不能直接传 `.`。任何分工都禁止写入 Git 元数据或 OpenSpec，命令权限仍由 Worker 角色控制。
+在原工作台，`delegate_worker` 的顶层只接受 `workItems`。分派一项也传数组，工具立即返回分工记录。每项填写 `id`、`name`、单行 `objective`、`assignment`、`thinkingLevel`、`dependencies`、`acceptanceCriteria`、`expectedArtifacts` 和 `ownedPaths`，并可填写来自 `read_scope.workerSkills` 的 `skillIds`。空 `ownedPaths` 会独占整个任务工作树，期间其他分工等待。非空路径只分配指定相对路径。任何分工都禁止写入 Git 元数据或 OpenSpec。
 
 批量后台示例：
 

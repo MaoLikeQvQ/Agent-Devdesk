@@ -2,6 +2,7 @@ import { PrototypeFiles, FileMoves, fingerprint } from "./prototype-files.js";
 import { prototypeSlug, type PrototypeReference } from "@agent-devdesk/contracts/engine/prototype.js";
 import { publishPreviewSchema } from "@agent-devdesk/contracts/engine/visual-preview.js";
 import { basename, join } from "node:path";
+import { KnowledgeService } from "./knowledge.js";
 import { MemoryService } from "./memory.js";
 import { memoryCreateSchema, memoryScopeSchema, memoryTypeSchema } from "@agent-devdesk/contracts/engine/memory.js";
 import { roleSchema, sessionNameSchema } from "@agent-devdesk/contracts/engine/contracts.js";
@@ -9,7 +10,7 @@ import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { generateSessionName } from "./session-name-generation.js";
 import { aborted } from "node:util";
-import { realpath, rename } from "node:fs/promises";
+import { realpath, rename, rm } from "node:fs/promises";
 import { z } from "zod";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { Actor, ModelResolution } from "./agents.js";
@@ -84,6 +85,10 @@ import {
 
 const scopeIdSchema = z.string().regex(/^msg-[a-f0-9]+$/);
 const draftNameSchema = z.string().regex(/^task-[a-f0-9]+$/);
+const smallTaskGoalSchema = goalSchema.pick({ title: true, goal: true, criteria: true, verification: true }).extend({
+  goal: z.string().trim().min(1).max(4000),
+  criteria: z.array(z.string().trim().min(1).max(500)).min(1).max(5),
+});
 
 function planDigest(content: string): string {
   return createHash("sha256").update(content).digest("hex");
@@ -237,6 +242,7 @@ const ELAPSED_CHECKPOINT_INTERVAL_MS = 15_000;
 export class Runtime {
   readonly prototypeFiles: PrototypeFiles;
   readonly memory: MemoryService;
+  readonly knowledge: KnowledgeService;
   readonly mainLayer = new MainLayer();
   readonly taskLayer = new TaskLayer();
   readonly runner: CommandRunner;
@@ -294,6 +300,8 @@ export class Runtime {
       });
       if (!store.sessions().some((s) => s.target === "main"))
         store.createSession("Main · 新的讨论");
+      this.knowledge = new KnowledgeService(config, store, this.factory, this.memory);
+      this.memory.knowledge = this.knowledge;
       this.elapsedCheckpoint = setInterval(() => {
         try {
           this.store.checkpointElapsed();
@@ -581,7 +589,7 @@ export class Runtime {
         return evidence(this.store, task).detail(args);
       if (role === "worker") return args.view ? this.compactScope(taskId, false) : this.readScope(taskId);
       const { artifacts, todos } = await this.engineering.readChecklist(task, signal);
-      const workerSkills = await this.workerSkillIndex();
+      const workerSkills = task.solo ? [] : await this.workerSkillIndex();
       const current = this.store.task(taskId);
       if (current.goalRevision !== task.goalRevision || current.changeRoot !== task.changeRoot)
         throw new AppError(409, "STALE_GOAL", "任务目标已变化，请重新读取");
@@ -637,7 +645,8 @@ export class Runtime {
   private publishProposal(sessionId: string, proposal: Proposal) {
     this.store.publishProposal(
       sessionId,
-      proposal.review ? "OpenSpec 提案已就绪。" : "请确认这个交付目标，确认后我会自动推进。",
+      proposal.review?.quick ? "请确认小任务的范围和验收条件。" :
+        proposal.review ? "OpenSpec 提案已就绪。" : "请确认这个交付目标，确认后我会自动推进。",
       proposal,
     );
     return { proposalId: proposal.id, awaitingUserConfirmation: true };
@@ -694,6 +703,44 @@ export class Runtime {
       ...proposal,
       review: { scopeId, changeName, files: captured.files, preview: captured.preview },
     });
+  }
+  async publishSmallTaskProposal(sessionId: string, input: z.input<typeof smallTaskGoalSchema>, signal = new AbortController().signal) {
+    const goal = smallTaskGoalSchema.parse(input);
+    const session = this.store.session(sessionId);
+    if (session.pendingQuestionId) throw new AppError(409, "QUESTION_PENDING", "请先处理当前会话中待回答的问题");
+    const proposal = this.makeProposal(sessionId, goal);
+    const changeName = newId("task");
+    const quick = await this.engineering.planningBase(signal);
+    const draft = join(this.config.dataDir, "sessions", sessionId, "small-task-plans", changeName);
+    const snapshot = this.proposalSnapshot(sessionId, proposal.id);
+    await this.engineering.prepareSmallTaskDraft(draft, changeName, goal, quick.baseSha, signal);
+    let files: ProposalReview["files"] | undefined;
+    try {
+      try {
+        files = await this.engineering.snapshotPlan(draft, snapshot, changeName, signal);
+      } finally {
+        await rm(draft, { recursive: true, force: true });
+      }
+      const review = { quick, changeName, files };
+      await this.requireProposalReview(sessionId, review, signal);
+      signal.throwIfAborted();
+      if (this.closed) throw new AppError(409, "TASK_CONFIRMATION_CANCELLED", "工作台正在关闭，请稍后重试");
+      const current = this.store.session(sessionId);
+      if (current.pendingQuestionId || current.pendingProposal?.id !== session.pendingProposal?.id) {
+        throw new AppError(409, "PROPOSAL_CHANGED", "当前会话已有新的问题或提案，请核对后重试");
+      }
+      return this.publishProposal(sessionId, { ...proposal, review });
+    } catch (error) {
+      if (files) await rm(snapshot, { recursive: true, force: true });
+      throw error;
+    }
+  }
+  private async requireProposalReview(sessionId: string, review: ProposalReview, signal = new AbortController().signal) {
+    if (!review.quick) return this.requireReviewedScope(sessionId, review.scopeId);
+    const current = await this.engineering.planningBase(signal);
+    if (current.baseBranch !== review.quick.baseBranch || current.baseSha !== review.quick.baseSha) {
+      throw new AppError(409, "PROPOSAL_BASE_CHANGED", "小任务范围卡的目标分支或基线已变化，请重新核对范围后生成");
+    }
   }
   async readProposalChange(sessionId: string, proposalId: string): Promise<ChangeDirectory> {
     const proposal = this.store.reviewProposal(sessionId, proposalId);
@@ -928,8 +975,9 @@ export class Runtime {
       return { rejected: true, accepted: true };
     }
     const materials = this.readableCardMaterials(sessionId, proposal);
+    const solo = !!proposal.review?.quick || !!(proposal.taskId && this.store.task(proposal.taskId).solo);
     const checkModels = () => Promise.all([
-      this.factory.resolveModel("taskLead"), this.factory.resolveModel("worker"),
+      this.factory.resolveModel("taskLead"), ...(solo ? [] : [this.factory.resolveModel("worker")]),
     ]);
     if (proposal.taskId) {
       const { taskId, baseRevision } = proposal;
@@ -961,12 +1009,13 @@ export class Runtime {
     const { review } = proposal;
     if (!review)
       throw new AppError(409, "PROPOSAL_REVIEW_REQUIRED", "请在原 Main 会话确认 Explore 范围并审阅 OpenSpec 提案");
-    this.requireReviewedScope(sessionId, review.scopeId);
+    await this.requireProposalReview(sessionId, review);
+    if (this.closed) throw new AppError(409, "TASK_CONFIRMATION_CANCELLED", "工作台正在关闭，请稍后重试");
     if (this.store.reviewedChangeWasCreated(review.changeName))
       throw new AppError(409, "PROPOSAL_ALREADY_CREATED", "这个 change 已交接给 Task");
     if (this.taskConfirmations.has(proposalId))
       throw new AppError(409, "TASK_CONFIRMATION_IN_PROGRESS", "正在为该目标准备工作区，请等待确认结果");
-    const deliveryPolicy = deliveryPolicySchema.parse({ evidenceRequired: true, approval: approval ?? this.config.defaultApproval ?? "auto" });
+    const deliveryPolicy = deliveryPolicySchema.parse({ evidenceRequired: true, approval: approval ?? (solo ? "human" : this.config.defaultApproval ?? "auto") });
     const controller = new AbortController();
     const { signal } = controller;
     const done = checkModels().then(() => {
@@ -1008,6 +1057,7 @@ export class Runtime {
       goalRevision: 1,
       deliveryPolicy,
       verification,
+      ...(review.quick ? { solo: true } : {}),
       status: "queued",
       phase: "目标已确认，等待启动",
       pauseReason: null,
@@ -1026,12 +1076,14 @@ export class Runtime {
     try {
       if (this.store.session(sessionId).pendingProposal?.id !== proposal.id)
         throw new AppError(409, "PROPOSAL_CHANGED", "当前目标摘要已变化，请刷新后确认");
+      if (review.quick && (prepared.workspace.baseBranch !== review.quick.baseBranch || prepared.workspace.baseSha !== review.quick.baseSha))
+        throw new AppError(409, "PROPOSAL_BASE_CHANGED", "小任务范围卡的工作树基线已变化，请重新核对范围后生成");
       installed = await this.engineering.installReviewedPlan(task, this.proposalSnapshot(sessionId, proposal.id), review.files, signal);
       Object.assign(task, installed.plan);
+      await this.requireProposalReview(sessionId, review, signal);
       signal.throwIfAborted();
       if (this.store.session(sessionId).pendingProposal?.id !== proposal.id)
         throw new AppError(409, "PROPOSAL_CHANGED", "当前目标摘要已变化，请刷新后确认");
-      this.requireReviewedScope(sessionId, review.scopeId);
       if (this.store.reviewedChangeWasCreated(review.changeName))
         throw new AppError(409, "PROPOSAL_ALREADY_CREATED", "这个 change 已交接给 Task");
       this.commitTaskMaterials(
@@ -1069,8 +1121,15 @@ export class Runtime {
     this.schedule();
     return task;
   }
-  private memoryTools(role: "main" | "taskLead" | "worker") {
+  private memoryTools(role: "main" | "taskLead" | "worker", taskId?: string) {
+    const reader = { role, taskId };
     return [
+      ...(this.knowledge.recall ? [
+        tool("search_knowledge", "按关键词检索当前范围内的知识和案例，历史经验应结合当前版本重新核实", z.strictObject({ q: z.string().trim().min(1).max(500) }),
+          ({ q }) => this.knowledge.agentMatches(reader, q).map(({ id, title, version, type }) => ({ id, title, version, type }))),
+        tool("read_knowledge", "按搜索结果的 ID 和版本读取知识依据", z.strictObject({ id: z.string().max(160), version: z.number().int().positive() }),
+          ({ id, version }) => this.knowledge.readForAgent(reader, id, version)),
+      ] : []),
       tool("search_memory", "按需搜索记忆标题和正文，默认搜索当前角色组；Main 可指定其他组", z.object({ q: z.string().max(500).default(""), role: roleSchema.optional(), scope: memoryScopeSchema.optional(), type: memoryTypeSchema.optional() }).strict(),
         ({ role: target, ...query }) => this.memory.searchForRole(role, { ...query, role: target ?? role })),
       tool("read_memory", "读取一条记忆的完整正文", z.object({ id: z.string().min(1) }).strict(),
@@ -1130,6 +1189,9 @@ export class Runtime {
       tool("review_task_scope", "发布 Explore 范围卡；用户确认后才能拟提案",
         z.object({ scope: z.string().trim().min(1).max(5000) }),
         ({ scope }) => this.reviewTaskScope(sessionId, scope)),
+      tool("propose_small_task", "仅用于范围清楚、不修改正式需求且可由单 TaskLead 完成的局部修复。提交目标、可观察验收条件和验收类型，在 Chat 等用户确认创建。跨模块、范围未明或需修改规格时用 review_task_scope。",
+        smallTaskGoalSchema,
+        (goal, signal) => this.publishSmallTaskProposal(sessionId, goal, signal)),
       tool("prepare_task_plan", "按已确认的 Explore 范围准备 OpenSpec change 草稿",
         z.object({ scopeId: scopeIdSchema }),
         ({ scopeId }, signal) => this.prepareTaskPlan(sessionId, scopeId, signal)),
@@ -2563,7 +2625,15 @@ export class Runtime {
       ),
     ];
     const planningTools = [
-      ...this.memoryTools("taskLead"),
+      ...this.memoryTools("taskLead", taskId),
+      ...(this.knowledge.recall && !control ? [
+        tool("report_knowledge_use", "仅当已实际采用本会话收到的知识时登记。仅关联直接覆盖该操作的本轮检查，不能用任务完成推断验证成功。",
+          z.strictObject({ id: z.string().max(160), version: z.number().int().positive(), checkId: z.string().min(1).max(160).optional() }),
+          ({ id, version, checkId }) => {
+            this.requireWork(taskId, control);
+            return this.knowledge.reportApplication(taskId, sessionId, id, version, checkId);
+          }),
+      ] : []),
       ...contextTools,
       tool(
         "report_progress",
@@ -2578,8 +2648,7 @@ export class Runtime {
       ),
     ];
     if (control) return planningTools;
-    return [
-      ...planningTools,
+    const teamTools = this.store.task(taskId).solo ? [] : [
       {
         ...tool(
           "delegate_worker",
@@ -2602,6 +2671,10 @@ export class Runtime {
           return scope.workerJobs.cancel(task, this.store, assignmentId, goalRevision);
         },
       ),
+    ];
+    return [
+      ...planningTools,
+      ...teamTools,
       {
         ...tool("run_delivery", "后台交付按当前阶段执行。首次核对计划、验证来源和隔离候选，返回提交证据所需引用。获授权且同步后再次调用可独立复验正式版本。Web 提供预览命令和可选的浏览器断言。遇到阻塞后查看回执，用单步工具续办。",
           deliveryInput, (args, signal) => this.runDelivery(taskId, sessionId, args, signal).catch(gateResult)),
@@ -3358,7 +3431,7 @@ export class Runtime {
         cwd: task.worktree,
         onModelAvailability: this.modelAvailability(workerSession.id, taskId, () => actor, () => !signal.aborted && this.store.task(taskId).status === "running" && this.store.task(taskId).goalRevision === task.goalRevision),
         tools: [
-          ...this.memoryTools("worker"),
+          ...this.memoryTools("worker", taskId),
           ...(submission ? [submission.tool] : []),
           this.scopeTool(taskId, "worker", ensureCurrent),
         ],
@@ -4317,6 +4390,7 @@ export class Runtime {
     });
   }
   private beginClosing() {
+    this.knowledge.cancel();
     this.closed = true;
     this.titleAbort.abort();
     this.titleCandidates.clear();
@@ -4384,6 +4458,7 @@ export class Runtime {
     await this.factory.resources.close();
     await this.factory.modelTransport.close();
     this.factory.modelSettingsStore.close();
+    this.knowledge.close();
     this.memory.close();
   }
 }

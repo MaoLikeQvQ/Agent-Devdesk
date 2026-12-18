@@ -1,7 +1,7 @@
 import { IconButton } from '@radix-ui/themes'
 import { ArrowDown, Check, Copy } from 'lucide-react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { copy } from '../../shared/i18n/zh-CN'
 
 export function CopyMessage({ text }: { text: string }) {
@@ -48,23 +48,35 @@ export function CopyMessage({ text }: { text: string }) {
   </IconButton>
 }
 
-export function useMessageScroll(update: string) {
-  const ref = useRef<HTMLDivElement>(null)
-  const [following, setFollowing] = useState(true)
+export function useMessageScroll(update: string, targetId?: string) {
+  const [viewport, ref] = useState<HTMLDivElement | null>(null)
+  const [following, setFollowing] = useState(!targetId)
   const reduceMotion = useReducedMotion()
   const jump = () => {
-    const el = ref.current
-    if (el) el.scrollTop = el.scrollHeight
+    if (viewport) viewport.scrollTop = viewport.scrollHeight
     setFollowing(true)
   }
+  const follow = useCallback(() => {
+    if (following && viewport) viewport.scrollTop = viewport.scrollHeight
+  }, [following, viewport])
+  useLayoutEffect(follow, [update, follow])
   useLayoutEffect(() => {
-    const el = ref.current
-    if (following && el) el.scrollTop = el.scrollHeight
-  }, [update, following])
-  const onScroll = () => {
-    const el = ref.current
-    if (el) setFollowing(el.scrollHeight - el.scrollTop - el.clientHeight < 48)
-  }
+    if (!viewport || !following) return
+    // 分栏或输入框改变可视区域时，换行后的最后一条消息仍应可见。
+    const observer = new ResizeObserver(follow)
+    observer.observe(viewport)
+    return () => observer.disconnect()
+  }, [viewport, following, follow])
+  const onScroll = useCallback(() => {
+    if (viewport) setFollowing(viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 48)
+  }, [viewport])
+  useLayoutEffect(() => {
+    if (!viewport || !targetId) return
+    const target = document.getElementById(targetId)
+    if (!target || !viewport.contains(target)) return
+    target.scrollIntoView({ block: 'center' })
+    onScroll()
+  }, [viewport, targetId, onScroll])
   const control = <AnimatePresence>
     {!following && <motion.div
       className="jump-latest-wrap"
@@ -77,5 +89,5 @@ export function useMessageScroll(update: string) {
         aria-label={copy.jumpLatest} title={copy.jumpLatest} onClick={jump}><ArrowDown size={16} /></IconButton>
     </motion.div>}
   </AnimatePresence>
-  return { ref, onScroll, jump, control }
+  return { ref, onScroll, jump, follow, control }
 }

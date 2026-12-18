@@ -1,6 +1,7 @@
 import type { MemoryProposal, ResourceUse } from '@agent-devdesk/contracts'
 import { Button } from '@radix-ui/themes'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useLayoutEffect } from 'react'
 import { json, send } from '../../shared/api/client'
 import { ErrorBox } from '../../shared/ui/ui'
 import { resources as t } from './zh-CN'
@@ -8,20 +9,26 @@ import './resources.css'
 
 type Data = { proposals: MemoryProposal[]; usage: ResourceUse[] }
 
-export function SessionMemory({ projectId, sessionId, busy }: { projectId: string; sessionId: string; busy: boolean }) {
+export function SessionMemory({ projectId, sessionId, busy, onUpdate }: {
+  projectId: string; sessionId: string; busy: boolean; onUpdate: () => void
+}) {
   const query = useQuery({
     queryKey: ['resources', 'session-memory', projectId, sessionId, busy],
     staleTime: 0,
     queryFn: () => json<Data>('/api/sessions/' + sessionId + '/memory?projectId=' + projectId),
     refetchInterval: query => busy ? 3000 : query.state.data?.proposals.length ? 10000 : false,
   })
-  const { proposals = [], usage = [] } = query.data ?? {}
+  const { proposals = [], usage: records = [] } = query.data ?? {}
+  // 空加载按运行留档，主会话只展示有内容或需要关注的记录。
+  const usage = records.filter(item => item.source !== 'memoryCollection' || item.collection !== 'empty' || item.omitted)
+  const failures = usage.filter(item => item.collection === 'failed').length
+  useLayoutEffect(onUpdate, [onUpdate, proposals.length, usage.length, query.error])
   if (!proposals.length && !usage.length && !query.error) return null
   return <div className="resource-stack session-memory">
     <ErrorBox error={query.error} />
     {!!proposals.length && <Review proposals={proposals} editing={false} />}
     {!!usage.length && <details className="resource-history">
-      <summary>{t.sessionUsage}</summary>
+      <summary>{t.sessionUsage}{failures > 0 && <span className="skill-warning"> · {t.memoryFailures(failures)}</span>}</summary>
       <Usage items={usage} />
     </details>}
   </div>

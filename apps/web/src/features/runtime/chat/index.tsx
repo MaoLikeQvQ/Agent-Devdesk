@@ -104,11 +104,11 @@ function Conversation({ project, snapshot, sessionId, refresh, onTask, session, 
   const taskLinks = new Map(messages.filter(item => item.taskId).map(item => [item.taskId, item.id]))
   const proposals = memory.data?.filter(item => item.status === 'pending') ?? []
   const live = busy && !messages.some(message => message.id === stream.id) && (!activity?.segment || activity.segment.id === stream.id)
-  const scroll = useMessageScroll([messages.length, stream.text.length, busy, proposals.length, session.pendingQuestionId].join('/'))
   const found = !!messageId && messages.some(item => item.id === messageId)
-  useEffect(() => {
-    if (found) document.getElementById('runtime-message-' + messageId)?.scrollIntoView({ block: 'center' })
-  }, [found, messageId])
+  const scroll = useMessageScroll(
+    [messages.length, stream.text.length, busy, proposals.length, session.pendingQuestionId].join('/'),
+    found ? 'runtime-message-' + messageId : undefined,
+  )
   return <section className="conversation runtime-chat" aria-label={chat.receiver(role)}>
     <div className="conversation-scroll" ref={scroll.ref} onScroll={scroll.onScroll}>
       {main && <SessionMemory project={project} sessionId={sessionId} />}

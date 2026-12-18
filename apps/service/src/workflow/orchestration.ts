@@ -35,30 +35,27 @@ const item = single.extend({
   ownedPaths: legacyWorker.shape.writePaths,
 });
 const workItems = z.array(item).min(1).max(12);
-const legacy = z.strictObject({ workers: assignments, background: z.boolean().optional() });
-const delegation = z.union([single, z.strictObject({ workItems }), legacy]);
+const delegation = z.strictObject({ workItems });
 
-// Model providers expect a top-level object. Validate the mutually exclusive
-// forms before SDK argument conversion, then again at the scheduler boundary.
-export const delegationParameters = z.toJSONSchema(single.partial().extend({
-  workItems: workItems.optional(), workers: assignments.optional(), background: legacy.shape.background,
-}));
+export const delegationParameters = z.toJSONSchema(delegation);
 
 export function prepareDelegation(value: unknown) {
   const parsed = delegation.safeParse(value);
   if (!parsed.success) {
-    throw new AppError(400, "INVALID_WORKERS", "请单独传 workItems、单项 name/objective/assignment/thinkingLevel 或兼容格式 workers，不能混传。请核对必填字段与思考强度");
+    const fields = [...new Set(parsed.error.issues.map(issue => issue.path.join(".") || "顶层字段"))];
+    throw new AppError(400, "INVALID_WORKERS", `只接受 { workItems: [...] }，请核对：${fields.join("、")}`);
   }
   return parsed.data;
 }
 
 function parseAssignments(input: unknown) {
-  const request = prepareDelegation(Array.isArray(input) ? { workers: input } : input);
-  if ("workers" in request) return request.workers;
-  const items = "workItems" in request ? request.workItems : [{
-    ...request, id: randomUUID(), ownedPaths: [], dependencies: [],
-    acceptanceCriteria: undefined, expectedArtifacts: undefined,
-  }];
+  // Internal pool callers can provide normalized assignments directly.
+  if (Array.isArray(input)) {
+    const result = assignments.safeParse(input);
+    if (!result.success) throw new AppError(400, "INVALID_WORKERS", "内部 Worker 分工字段无效");
+    return result.data;
+  }
+  const { workItems: items } = prepareDelegation(input);
   return items.map(({ id, name, objective, assignment, dependencies, ownedPaths, ...rest }) => ({
     ...rest, id, title: name, goal: objective, assignment, dependsOn: dependencies, writePaths: ownedPaths,
   }));

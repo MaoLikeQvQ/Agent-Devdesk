@@ -41,7 +41,10 @@ async function prepareData(config: ServerConfig) {
     if (!samePath(directory, await realpath(directory)) || !(await lstat(directory)).isDirectory())
       throw new AppError(409, "PROJECT_DATA_UNAVAILABLE", "项目运行数据目录不是独立的受管目录");
   }
-  for (const name of ["pidone.sqlite", "memory.sqlite", "config.json", "sessions", "attachments", "tasks", "reports", "agent", "agent-resources"]) {
+  for (const name of [
+    "pidone.sqlite", "memory.sqlite", "knowledge.sqlite", "knowledge.sqlite-wal", "knowledge.sqlite-shm",
+    "knowledge.sqlite-journal", "config.json", "sessions", "attachments", "tasks", "reports", "agent", "agent-resources",
+  ]) {
     const path = join(config.dataDir, name);
     const info = await lstat(path).catch(error => {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;

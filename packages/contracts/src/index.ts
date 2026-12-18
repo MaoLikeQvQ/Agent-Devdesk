@@ -80,11 +80,51 @@ export type TaskScope = { verification?: Verification; id: string; title: string
 export type SessionProposal = Proposal & { verification?: Verification; prototypeContext?: string; id: string; summary: string };
 export type MainLive = { sessionId: string; startedAt: string; delta?: string; offset?: number; done?: boolean };
 export type QueuedMessage = { id: string; text: string; attachments?: Attachment[] };
+export type SessionModelContext = {
+  modelId: string;
+  contextTokens: number;
+  peakContextTokens: number;
+  contextWindow: number | null;
+};
+export type SessionStats = {
+  turns: number;
+  steps: number;
+  toolCalls: number;
+  totalDurationMs: number;
+  lastTurnDurationMs?: number;
+  activeTurnStartedAt?: string;
+  tokens: {
+    total: number;
+    uncachedInput: number;
+    cacheRead: number;
+    cacheWrite: number;
+    output: number;
+    reasoning?: number;
+    cacheHitRate: number | null;
+    estimatedUsd: number | null;
+    cacheSavedUsd: number | null;
+  };
+  context: {
+    modelId: string;
+    contextWindow: number;
+    currentTokens: number;
+    peakTokens: number;
+    lastStep?: {
+      cacheRead: number;
+      newInput: number;
+      output: number;
+      outputTokensPerSecond?: number;
+      cacheReuseRate: number | null;
+    };
+    previousModels?: SessionModelContext[];
+  };
+};
 export type MainDetail = {
   queued?: QueuedMessage[];
   defaults?: Pick<Role, "modelId" | "thinkingLevel">;
   session: ChatSession; messages: MainMessage[]; scope?: TaskScope; proposal?: SessionProposal;
   busy?: "chat" | "plan" | "confirm"; activity?: MainActivity; error?: string;
+  stats?: SessionStats;
 };
 export type BoardTask = Task & {
   activity?: {
@@ -97,4 +137,4 @@ export type Snapshot = {
   projects: Project[]; tasks: BoardTask[]; skills: Skill[]; roles: Role[]; model: ModelSettings; connections: ModelConnection[];
   usage?: UsageSummary; chromiumInstalled?: boolean; browserRuntime?: BrowserRuntime | null; defaultConnectionId?: string | null; awaitingAnswerTaskIds?: string[];
 };
-export type TaskDetail = { rechecking?: boolean; task: Task; runs: Run[]; events: TaskEvent[]; messages: TaskMessage[]; proposal?: Proposal; proposalHistory: Proposal[]; checks: Check[]; question?: TaskQuestion };
+export type TaskDetail = { rechecking?: boolean; task: Task; runs: Run[]; events: TaskEvent[]; messages: TaskMessage[]; proposal?: Proposal; proposalHistory: Proposal[]; checks: Check[]; question?: TaskQuestion; stats?: SessionStats };

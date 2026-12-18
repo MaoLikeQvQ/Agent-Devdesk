@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::VecDeque,
     env, fs,
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
@@ -107,6 +108,21 @@ fn update(status: &ServiceStatus, result: Result<Connection, String>) {
     status.1.notify_all();
 }
 
+fn packaged_service_entry(runtime: &Path, data: &Path) -> Result<PathBuf, String> {
+    let entry = runtime.join("service/dist/server.js");
+    if !entry.is_file() {
+        return Err("缺少内置本地服务入口 runtime/service/dist/server.js".to_owned());
+    }
+    // 异步清理旧版本遗留的 runtime-cache 解压目录，不阻塞本次启动。
+    let legacy_cache = data.join("runtime-cache");
+    if fs::symlink_metadata(&legacy_cache).is_ok() {
+        thread::spawn(move || {
+            let _ = fs::remove_dir_all(legacy_cache);
+        });
+    }
+    Ok(entry)
+}
+
 fn supervise(
     paths: ServicePaths,
     status: &ServiceStatus,
@@ -122,23 +138,8 @@ fn supervise(
     let data = fs::canonicalize(&paths.data)
         .map_err(|error| format!("无法定位应用数据目录（{error}）"))?;
 
-    let mut unpacked = None;
     let (node, entry) = if let Some(runtime) = paths.resources {
-        let directory =
-            tempfile::tempdir().map_err(|error| format!("无法创建本地服务运行目录（{error}）"))?;
-        let result = Command::new("/usr/bin/tar")
-            .arg("-xzf")
-            .arg(runtime.join("service.tar.gz"))
-            .arg("-C")
-            .arg(directory.path())
-            .status()
-            .map_err(|error| format!("无法解包本地服务（{error}）"))?;
-        if !result.success() {
-            return Err(format!("解包本地服务失败（{result}）"));
-        }
-        let entry = directory.path().join("dist/server.js");
-        unpacked = Some(directory);
-        (runtime.join("node"), entry)
+        (runtime.join("node"), packaged_service_entry(&runtime, &data)?)
     } else {
         (
             env::var_os("AGENT_DEVDESK_NODE")
@@ -168,7 +169,8 @@ fn supervise(
         .env_remove("NODE_OPTIONS")
         .env_remove("NODE_PATH")
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped());
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     if let Some(runtime) = Path::new(command.get_program())
         .parent()
         .filter(|path| path.is_absolute())
@@ -188,6 +190,22 @@ fn supervise(
         .spawn()
         .map_err(|error| format!("无法启动 Node.js 本地服务（{error}）"))?;
     let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let stderr_tail = Arc::new(Mutex::new(VecDeque::<String>::with_capacity(8)));
+    let stderr_capture = stderr_tail.clone();
+    thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let mut tail = stderr_capture.lock().unwrap();
+            if tail.len() >= 6 {
+                tail.pop_front();
+            }
+            tail.push_back(trimmed.to_owned());
+        }
+    });
     let (reports, readiness) = mpsc::channel();
     thread::spawn(move || {
         let mut published = false;
@@ -203,9 +221,8 @@ fn supervise(
         }
     });
 
-    let result = await_exit(&mut child, status, &stop, &readiness, token);
+    let result = await_exit(&mut child, status, &stop, &readiness, &stderr_tail, token);
     terminate(&mut child);
-    drop(unpacked);
     result
 }
 
@@ -214,6 +231,7 @@ fn await_exit(
     status: &ServiceStatus,
     stop: &mpsc::Receiver<()>,
     readiness: &mpsc::Receiver<u16>,
+    stderr_tail: &Arc<Mutex<VecDeque<String>>>,
     token: String,
 ) -> Result<(), String> {
     let started = Instant::now();
@@ -223,7 +241,17 @@ fn await_exit(
             .try_wait()
             .map_err(|error| format!("无法读取本地服务进程状态（{error}）"))?
         {
-            return Err(format!("本地服务已退出（{exit}）"));
+            thread::sleep(Duration::from_millis(30));
+            let detail = stderr_tail
+                .lock()
+                .unwrap()
+                .back()
+                .cloned()
+                .unwrap_or_default();
+            if detail.is_empty() {
+                return Err(format!("本地服务已退出（{exit}）"));
+            }
+            return Err(format!("本地服务已退出（{exit}）：{detail}"));
         }
         if token.is_some() {
             if let Ok(port) = readiness.try_recv() {

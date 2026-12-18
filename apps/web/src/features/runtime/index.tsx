@@ -1,6 +1,6 @@
 import { Button, Dialog, DropdownMenu, IconButton, TextField, Tooltip } from '@radix-ui/themes'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, Bell, ChevronDown, Columns3, Files, GitBranch, Columns2, PanelsTopLeft, MessageSquare, PanelLeft, Pencil, Power, Settings2, SquarePen, X } from 'lucide-react'
+import { ArrowLeft, Bell, BookOpen, ChevronDown, Columns3, Files, GitBranch, Columns2, PanelsTopLeft, MessageSquare, PanelLeft, Pencil, Power, Settings2, SquarePen, X } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import type { Snapshot } from '@agent-devdesk/contracts/engine/contracts.js'
 import type { ProjectSummary } from '@agent-devdesk/contracts/engine/projects.js'
@@ -13,6 +13,7 @@ import { ErrorBox, Loading, Modal } from '../../shared/ui/ui'
 import { PreviewControls } from '../previews/PreviewControls'
 import { SessionList } from './chat/session-list'
 import { Board } from './board'
+import { Knowledge } from './knowledge'
 import { ProjectFiles } from './views/files'
 import { Panes } from './views/panes'
 import { Evolution } from './views/evolution'
@@ -74,6 +75,7 @@ export function RuntimeWorkspace({ destination, projects, compact, back, open, n
   const session = view.page === 'chat' ? data?.sessions.find(item => item.id === view.id) : dual ? last : undefined
   const task = view.page === 'task' && data?.tasks.find(item => item.id === view.id)
   const title = session ? session.name : task ? task.title : view.page === 'settings' ? text.settings
+    : view.page === 'knowledge' ? copy.knowledgeBase
     : view.page === 'skills' ? copy.skills : view.page === 'inbox' ? text.inbox
     : view.page === 'files' ? work.files : view.page === 'graph' ? work.graph : text.board
   const models = useQuery({
@@ -169,6 +171,8 @@ export function RuntimeWorkspace({ destination, projects, compact, back, open, n
         {page === 'board' ? <Columns3 size={16} /> : page === 'graph' ? <GitBranch size={16}/> : <Files size={16}/>}
         {page === 'board' ? text.board : work[page]}
       </Button>)}
+      <Button variant="ghost" className="sidebar-row" aria-current={view.page === 'knowledge' ? 'page' : undefined}
+        onClick={() => go({ page: 'knowledge' })}><BookOpen size={16} />{copy.knowledgeBase}</Button>
       <Button variant="ghost" className="sidebar-row" aria-current={view.page === 'inbox' ? 'page' : undefined}
         onClick={() => go({ page: 'inbox' })}><Bell size={16} />{text.inbox}
         {pending.length > 0 && <small>{pending.length}</small>}
@@ -224,6 +228,7 @@ export function RuntimeWorkspace({ destination, projects, compact, back, open, n
         {expired ? <Button variant="soft" onClick={() => open(workspaceId)}>{text.unavailable}</Button> :
           !data ? snapshot.isPending && <Loading label={copy.connecting} /> :
           view.page === 'settings' || view.page === 'skills' ? <RuntimeSettings key={view.page} initial={view.page === 'skills' ? 'skills' : 'models'} project={project} snapshot={data} refresh={refresh} /> :
+          view.page === 'knowledge' ? <Knowledge key={project.id + "/" + project.runtimeId} project={project} snapshot={data} go={go} /> :
           view.page === 'inbox' ? <Inbox project={project} snapshot={data} go={go} unread={pending} warning={readError}
             acknowledge={()=>{warn(!project.inbox.acknowledge(pending).saved);mark(value=>value+1)}} /> :
           view.page === 'task' ? <RuntimeTask revision={view.revision} project={project} snapshot={data} refresh={refresh} taskId={view.id}

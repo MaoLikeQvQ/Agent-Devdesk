@@ -24,7 +24,7 @@ const spec = [
   "- **WHEN** a user opens the app", "- **THEN** the delivered result is visible", "",
 ].join("\n");
 
-async function fixture(expectFailure = false, askQuestion = false, mode: "normal" | "skip" | "tamper" = "normal") {
+async function fixture(expectFailure = false, askQuestion = false, mode: "normal" | "skip" | "tamper" | "configure" = "normal") {
   const root = await mkdtemp(join(tmpdir(), "agent-devdesk-test-"));
   const project = join(root, "site");
   const data = join(root, "data");
@@ -95,6 +95,18 @@ async function fixture(expectFailure = false, askQuestion = false, mode: "normal
       await writeFile(join(input.cwd, "index.html"), "<main>Delivered after repair</main>");
     } else {
       assert.ok(!input.tools.some(tool => ["bash", "edit", "write"].includes(tool)));
+    }
+    const configure = input.extraTools?.find(tool => tool.name === "configure_verification");
+    if (mode === "configure" && configure) {
+      const scope = await tools.readScope() as { verificationMissing: { testCommand: boolean; previewCommand: boolean; browserSteps: boolean } };
+      const runConfig = (params: object) => configure.execute("configure", params, signal, undefined, {} as never);
+      await assert.rejects(runConfig({ testCommand: "node --version", browserSteps: [{ kind: "goto", value: "//elsewhere" }] }));
+      await runConfig({
+        ...(scope.verificationMissing.testCommand ? { testCommand: "node --version" } : {}),
+        ...(scope.verificationMissing.previewCommand ? { previewCommand: "node preview.mjs" } : {}),
+        ...(scope.verificationMissing.browserSteps ? { browserSteps: [{ kind: "goto", value: "/" }, { kind: "text", selector: "main", value: "Delivered" }] } : {}),
+      });
+      await assert.rejects(runConfig({ testCommand: "node --version" }), /已完整/);
     }
     const receipt = await tools.runDelivery("检查首页") as { ok: boolean; candidateSha: string; verificationId: string; evidence: string };
     if (!receipt.ok) return "交付未通过";
@@ -428,6 +440,15 @@ test("refresh after target moves only updates the task and recovery reconciles a
     const id = await f.prepare();
     const path = "/api/tasks/" + id;
     const ready = await f.wait(id);
+    const file = join(ready.task.worktree!, "index.html");
+    const original = await readFile(file, "utf8");
+    await writeFile(file, "UNVERIFIED_WORKTREE_CHANGE");
+    const pinnedDiff = await f.send("GET", path + "/diff?candidateSha=" + ready.task.candidateSha);
+    assert.equal(pinnedDiff.statusCode, 200, pinnedDiff.body);
+    assert.match(pinnedDiff.json().diff, /Delivered/);
+    assert.doesNotMatch(pinnedDiff.json().diff, /UNVERIFIED_WORKTREE_CHANGE/);
+    assert.equal((await f.send("GET", path + "/diff?candidateSha=" + f.base)).statusCode, 409);
+    await writeFile(file, original);
     await writeFile(join(f.project, "other.txt"), "other project change");
     await git(f.project, ["add", "other.txt"]);
     await git(f.project, ["-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-m", "other"]);
@@ -553,7 +574,7 @@ test("main session model and reasoning choices stay local and reset to Main", as
 });
 
 test("project discussions persist independently and only reviewed proposals create linked tasks", async () => {
-  const f = await fixture();
+  const f = await fixture(false, false, "configure");
   try {
     const register = async () => (await f.send("POST", "/api/projects", { path: f.project })).json().id;
     const projectId = await register();
@@ -605,8 +626,10 @@ test("project discussions persist independently and only reviewed proposals crea
       await send("plan", { scopeId: (await wait()).scope.id });
       const proposal = (await wait()).proposal;
       const approval = i === 1 ? "human" : "auto";
-      const payload = { proposalId: proposal.id, approval, previewCommand: "node preview.mjs", testCommand: "node --version",
-        browserSteps: [{ kind: "goto", value: "/" }, { kind: "text", selector: "main", value: "Delivered" }] };
+      const payload = { proposalId: proposal.id, approval, ...(i === 1 ? {} : {
+        previewCommand: "node preview.mjs", testCommand: "node --version",
+        browserSteps: [{ kind: "goto", value: "/" }, { kind: "text", selector: "main", value: "Delivered" }],
+      }) };
       assert.equal((await send("confirm", payload)).statusCode, 200);
       assert.equal((await send("confirm", payload)).statusCode, 409);
       assert.equal((await wait()).proposal, undefined);
@@ -614,6 +637,9 @@ test("project discussions persist independently and only reviewed proposals crea
       assert.equal(task.status, i === 1 ? "ready" : "delivered", task.error);
       assert.equal(task.deliveryPolicy?.approval, approval);
       assert.equal(task.originMainSessionId, session.id);
+      assert.equal(task.testCommand, "node --version");
+      assert.equal(task.previewCommand, "node preview.mjs");
+      assert.equal(task.browserSteps?.at(-1)?.kind, "text");
       assert.throws(() => f.store.update(task.id, { deliveryPolicy: undefined }), /合入策略/);
       const detail = f.store.detail(task.id);
       const report = detail.checks.find(check => check.delivery);

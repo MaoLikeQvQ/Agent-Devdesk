@@ -90,6 +90,11 @@ export class ModelPrices {
     }
   }
 
+  lookupCached(modelId: string, hostname: string) {
+    if (!this.catalog || !modelId.trim()) return undefined;
+    return matchPrice(this.catalog.quotes, modelId, hostname)?.pricing;
+  }
+
   async lookup(modelId: string, hostname: string): Promise<ModelPriceLookup> {
     const now = Date.now();
     const expired = !this.catalog || now - this.catalog.fetchedAt >= catalogLifetimeMs;

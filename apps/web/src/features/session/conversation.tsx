@@ -15,6 +15,7 @@ import { Team } from '../task-detail/coordination'
 import { PreviewControls } from '../previews/PreviewControls'
 import { CopyMessage, useMessageScroll } from './message-controls'
 import { PromptInput } from './prompt-input'
+import { SessionStatusBar } from './session-status-bar'
 
 const isOutput = (event: Event) => ['agent.output_delta', 'agent.output', 'output', 'output_delta', 'agent.delta', 'role.output'].includes(event.kind)
 
@@ -134,6 +135,7 @@ function ConversationBody({ detail, openDetails, onOrigin }: { detail: Detail; o
           disabled={isMerged(task) || task.status === 'ready'} title={questionOnly ? copy.consultHint : copy.taskSteer}
           onClick={() => setConsult(!questionOnly)}>{questionOnly ? copy.consult : copy.instruct}</Button>}
         label={copy.messageLabel} placeholder={detail.question ? copy.answerPlaceholder : questionOnly ? copy.consultHint : copy.taskSteer} />
+      <SessionStatusBar stats={detail.stats} />
     </div>
   </section>
 }

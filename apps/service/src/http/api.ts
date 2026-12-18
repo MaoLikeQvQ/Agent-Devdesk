@@ -23,6 +23,7 @@ import { readText, saveText, within } from "../workspace/files.js";
 import type { TaskEvent } from "../domain/domain.js";
 import type { Workflow } from "../workflow/workflow.js";
 import { probeModel } from "../agent/model-runtime.js";
+import { collectTaskSessionStats } from "../agent/session-stats.js";
 import { browserAvailability } from "../verification/browser-runtime.js";
 
 const require = createRequire(import.meta.url);
@@ -183,8 +184,9 @@ export function createApi(workflow: Workflow, token?: string, logger: false | Wr
   app.post("/api/projects/:id/tasks", request => workflow.createTask(store.project(TaskPath.parse(request.params).id), TaskInput.parse(request.body)));
   app.get("/api/tasks/:id", request => {
     const detail = store.detail(TaskPath.parse(request.params).id);
-    if (detail.task.status === "delivered" && workflow.isActive(detail.task.id)) return { ...detail, rechecking: true };
-    return detail;
+    const stats = collectTaskSessionStats(store, data, detail);
+    if (detail.task.status === "delivered" && workflow.isActive(detail.task.id)) return { ...detail, stats, rechecking: true };
+    return { ...detail, stats };
   });
   app.get("/api/tasks/:id/delivery", async request => {
     const task = store.task(TaskPath.parse(request.params).id);
@@ -294,6 +296,14 @@ export function createApi(workflow: Workflow, token?: string, logger: false | Wr
   });
   app.get("/api/tasks/:id/diff", async request => {
     const task = store.task(TaskPath.parse(request.params).id);
+    const { candidateSha } = z.object({ candidateSha: Sha.optional() }).parse(request.query);
+    if (candidateSha) {
+      if (candidateSha !== task.candidateSha || !task.baseSha || !Sha.safeParse(task.baseSha).success || !task.worktree)
+        throw new AppError(409, "STALE_CANDIDATE", "候选提交已变化，请刷新任务");
+      const limit = 2_000_000;
+      const diff = await git(task.worktree, ["--no-replace-objects", "diff", "--no-ext-diff", "--no-textconv", "--no-color", task.baseSha, candidateSha, "--"], AbortSignal.timeout(10_000), limit + 1);
+      return { diff: diff.slice(-limit), truncated: diff.length >= limit };
+    }
     if (!task.worktree || !task.baseSha) return { diff: "" };
     const diff = await git(task.worktree, ["diff", "--no-ext-diff", "--no-textconv", "--no-color", task.baseSha, "--"], undefined, 2_000_000);
     const untracked = await git(task.worktree, ["ls-files", "--others", "--exclude-standard", "-z"], undefined, 120_000);

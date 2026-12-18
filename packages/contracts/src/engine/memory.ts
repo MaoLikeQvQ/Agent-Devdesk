@@ -14,6 +14,7 @@ export type MemorySearch = z.infer<typeof memorySearchSchema>;
 export type MemoryEntry = MemoryCreate & { id: string; version: number; createdAt: string; updatedAt: string };
 export type MemorySummary = Omit<MemoryEntry, "content">;
 export interface MemorySelection {
+  knowledge?: MemoryEntry[];
   preferences: (MemoryEntry & { type: "preference" })[];
   index: MemorySummary[];
   omitted: boolean;

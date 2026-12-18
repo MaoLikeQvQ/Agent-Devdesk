@@ -87,8 +87,11 @@
   overflow-wrap: anywhere;
   padding-block: 4px;
 }
-.session-memory { width: min(100%, 760px); margin: 8px auto; overflow-wrap: anywhere; }
+.session-memory { width: 100%; overflow-wrap: anywhere; }
 .session-memory > .resource-history { color: var(--muted); }
+.session-memory .resource-history summary { display: list-item; list-style: disclosure-closed inside; }
+.session-memory .resource-history details[open] > summary,
+.session-memory > .resource-history[open] > summary { list-style-type: disclosure-open; }
 .session-memory .resource-history details { margin-block: 6px; }
 
 /* 角色内技能勾选列表：紧凑高密度 */

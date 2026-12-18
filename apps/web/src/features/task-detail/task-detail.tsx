@@ -4,7 +4,7 @@ import { DeliveryDetails } from './delivery-details'
 import { GoalVersion, Team } from './coordination'
 import { PreviewControls } from '../previews/PreviewControls'
 import { Button, Tabs } from '@radix-ui/themes'
-import { Archive, ArrowLeft, CheckCheck, CheckCircle2, ClipboardList, CodeXml, GitBranch, GitMerge, Image, MessageSquare, Play, RotateCcw, Settings2, Square, TriangleAlert } from 'lucide-react'
+import { Archive, ArrowLeft, CheckCheck, CheckCircle2, ChevronDown, ClipboardList, CodeXml, GitBranch, GitMerge, Image, MessageSquare, Play, RotateCcw, Settings2, Square, TriangleAlert } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { api } from '../../shared/api/client'
 import { desktop } from '../../shared/platform/desktop'
@@ -16,6 +16,7 @@ import { VerificationForm } from '../task-setup/forms'
 import { useTask, useTaskAction } from '../../shared/api/tasks'
 import { RunHistory } from '../session/run-history'
 import { Plan } from './plan'
+import { TaskReviewSummary } from './review-summary'
 import { Empty, ErrorBox, Loading, LoadingLabel, Modal, Status } from '../../shared/ui/ui'
 
 const tabs = [
@@ -25,6 +26,27 @@ const tabs = [
   { value: 'acceptance', label: copy.acceptance, icon: CheckCheck },
   { value: 'archive', label: copy.archive, icon: Archive },
 ] as const
+
+function TaskGoal({ goal }: { goal: string }) {
+  const [open, setOpen] = useState(false)
+  const preview = goal.split(/\r?\n/).map(line => line.trim()).find(Boolean) ?? ''
+  return (
+    <div className="task-intro">
+      <Button
+        type="button"
+        variant="ghost"
+        className="task-intro-toggle"
+        aria-expanded={open}
+        onClick={() => setOpen(value => !value)}
+      >
+        <span className="task-intro-title">{copy.taskGoal}</span>
+        {!open && preview && <span className="task-intro-preview">{preview}</span>}
+        <span className="task-intro-action">{open ? copy.collapseGoal : copy.expandGoal}<ChevronDown size={14} /></span>
+      </Button>
+      {open && <div className="task-intro-body"><p>{goal}</p></div>}
+    </div>
+  )
+}
 
 function Meta({ items }: { items: [string, string | undefined][] }) {
   return <dl className="metadata">{items.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value ? <code>{value}</code> : copy.unavailable}</dd></div>)}</dl>
@@ -79,12 +101,13 @@ function CheckCard({ check, task }: { check: Check; task: Detail['task'] }) {
 
 function Acceptance({ detail }: { detail: Detail }) {
   const { task, checks } = detail
-  const editable = !activeStatuses.includes(task.status) && !isMerged(task)
+  const hasConfiguration = task.testCommand || task.previewCommand || task.browserSteps?.length
+  const editable = !!hasConfiguration && !activeStatuses.includes(task.status) && !isMerged(task)
   const [showConfig, setShowConfig] = useState(false)
   return <section className="panel">
     <div className="panel-heading"><h2><CheckCheck size={18} />{copy.checkResults}</h2>
       <RequestChanges detail={detail} source="workbench" />
-      {editable && <Button variant="ghost" className="button button-small" onClick={() => setShowConfig(true)}><Settings2 size={15} />{copy.checkSetup}</Button>}
+      {editable && <Button variant="ghost" className="button button-small" onClick={() => setShowConfig(true)}><Settings2 size={15} />{copy.advancedCheckSetup}</Button>}
     </div>
     {editable && showConfig && <VerificationForm task={task} close={() => setShowConfig(false)} />}
     {task.candidateSha && <div className="context-line"><span>{copy.latestCandidate}</span><code>{task.candidateSha}</code></div>}
@@ -134,7 +157,7 @@ export function TaskDetails({ id, project, initialTab = 'plan', onBack, onOpenSe
     refetchInterval: 10000, retry: false,
   })
   const targetUnavailable = delivery.isError || !delivery.data || delivery.data.candidateSha !== task?.candidateSha
-  const moved = delivery.data?.moved && delivery.data.candidateSha === task?.candidateSha
+  const moved = !targetUnavailable && !!delivery.data?.moved
   const currentRun = data?.runs.findLast((run) => !run.endedAt && run.status === 'running')
   const buttons: { name: TaskAction; primary: boolean; label?: string }[] = []
   if (task?.status === 'draft') buttons.push({ name: 'plan', primary: true })
@@ -152,7 +175,7 @@ export function TaskDetails({ id, project, initialTab = 'plan', onBack, onOpenSe
   }
   if (moved && !active && task && !isMerged(task)) buttons.push({ name: 'refresh', primary: true })
   if (!mergedRetry && (task?.status === 'failed' || task?.status === 'interrupted')) {
-    if (task.archivePath) buttons.push({ name: 'verify', primary: false })
+    if (task.archivePath) buttons.push({ name: 'verify', primary: !moved && task.resumeAt === 'verify' })
     if (task.archivePath && task.resumeAt !== 'implement') buttons.push({ name: 'repair', primary: false })
     if (task.resumeAt && (!task.archivePath || task.resumeAt !== 'verify')) buttons.push({ name: 'resume', primary: true })
   }
@@ -202,7 +225,9 @@ export function TaskDetails({ id, project, initialTab = 'plan', onBack, onOpenSe
           })}
         </div>
       </div>
-      {task.goal && <div className="task-intro"><p>{task.goal}</p></div>}
+      {['ready', 'failed', 'interrupted'].includes(task.status) && <TaskReviewSummary detail={data}
+        target={targetUnavailable ? undefined : delivery.data?.targetSha} moved={moved} openChecks={() => setTab('acceptance')} />}
+      {task.goal && <TaskGoal key={task.id} goal={task.goal} />}
       <GoalVersion task={task} />
       <div className="task-previews"><PreviewControls projectId={task.projectId} task={task} /></div>
       <ErrorBox error={delivery.error} retry={() => void delivery.refetch()} />

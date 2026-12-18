@@ -18,6 +18,7 @@ import type { Store } from "../storage/store.js";
 import { git, openSpec } from "../workspace/commands.js";
 import { proposalFiles, readText, within } from "../workspace/files.js";
 import { resolveRoleModel, resolveRoleRun } from "./role-run.js";
+import { collectMainSessionStats } from "../agent/session-stats.js";
 import { assertPlanningFiles, assertProposal, proposalHash, readProgress } from "./proposals.js";
 import { targetHead } from "./delivery.js";
 
@@ -95,7 +96,9 @@ export class Discussions {
     const detail = this.store.mainDetail(id);
     const mainActor = this.store.roles(detail.session.projectId ?? undefined).find(role => role.id === "main");
     const modelId = mainActor?.modelId || (mainActor?.connectionId ? this.store.connection(mainActor.connectionId) : this.store.effectiveModel()).modelId;
-    return { ...detail, defaults: { modelId, thinkingLevel: mainActor?.thinkingLevel }, busy: job?.kind, activity: job?.activity };
+    const result: MainDetail = { ...detail, defaults: { modelId, thinkingLevel: mainActor?.thinkingLevel }, busy: job?.kind, activity: job?.activity };
+    result.stats = collectMainSessionStats(this.store, this.data, result, job?.activity);
+    return result;
   }
   close() {
     this.closing = true;
@@ -328,9 +331,6 @@ export class Discussions {
       changeId: "task-" + proposalId.slice(0, 12), planHash: proposalHash(proposal),
       targetBranch: proposal.targetBranch, baseSha: proposal.baseSha,
     };
-    if (task.verification === "non_application" && !checks.testCommand) {
-      throw new AppError(400, "CHECKS_REQUIRED", "非应用任务需要测试命令");
-    }
     if (task.verification === "non_application" && (checks.previewCommand || checks.browserSteps?.length)) {
       throw new AppError(400, "VERIFICATION_CHANGED", "提案按非应用验收，有页面需求请重新确认范围");
     }

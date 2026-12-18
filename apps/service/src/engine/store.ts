@@ -86,6 +86,7 @@ const tasks = sqliteTable("tasks", {
   goalRevision: integer().notNull(),
   deliveryPolicy: text({ mode: "json" }).$type<DeliveryPolicy>(),
   verification: text().$type<DeliveryVerification>(),
+  solo: integer({ mode: "boolean" }),
   status: text({
     enum: ["queued", "running", "pending_review", "pausing", "paused", "failed", "completed"],
   }).notNull(),
@@ -407,6 +408,8 @@ export class Store {
         })();
       if (!columns.some((column) => column.name === "elapsed"))
         this.raw.exec("ALTER TABLE tasks ADD COLUMN elapsed TEXT");
+      if (!columns.some((column) => column.name === "solo"))
+        this.raw.exec("ALTER TABLE tasks ADD COLUMN solo INTEGER");
       const executionColumns = this.raw.pragma("table_info(executions)") as {
         name: string;
       }[];
@@ -710,7 +713,7 @@ export class Store {
   // Normal collections, scheduling and statistics read only tasks outside the
   // recycle bin. `task(id)` stays the access path for details and Main.
   private publicTaskRow(row: typeof tasks.$inferSelect, summary = this.deliveries.summary(row.id)): Task {
-    return { ...row, elapsed: row.elapsed ?? undefined,
+    return { ...row, elapsed: row.elapsed ?? undefined, solo: row.solo ?? undefined,
       deliveryPolicy: row.deliveryPolicy ?? defaultDeliveryPolicy, verification: row.verification ?? "web",
       deliverySummary: summary };
   }
@@ -1626,8 +1629,11 @@ export class Store {
         const task = this.db.select().from(tasks).where(eq(tasks.id, proposal.taskId)).get();
         if (!task || task.deletedAt || task.status === "completed" || task.goalRevision !== proposal.baseRevision) continue;
       } else if (proposal.review) {
-        const scope = this.currentScopeQuestion(session.id);
-        if (!scope?.confirmed || scope.id !== proposal.review.scopeId || this.reviewedChangeWasCreated(proposal.review.changeName)) continue;
+        if (this.reviewedChangeWasCreated(proposal.review.changeName)) continue;
+        if (!proposal.review.quick) {
+          const scope = this.currentScopeQuestion(session.id);
+          if (!scope?.confirmed || scope.id !== proposal.review.scopeId) continue;
+        }
       }
       const row = proposalCard.get(session.id, proposal.id) as CenterRow | undefined;
       if (row) result.push(centerItem(row, session.name, true));

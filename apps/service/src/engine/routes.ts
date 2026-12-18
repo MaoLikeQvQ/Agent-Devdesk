@@ -1,4 +1,5 @@
 import { registerPrototypeRoutes } from "./prototype-routes.js";
+import { registerKnowledgeRoutes } from "./knowledge-routes.js";
 import { registerMemoryRoutes } from "./memory-routes.js";
 import { listProjectFiles, readProjectFile, searchProjectFiles } from "./project-files.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
@@ -97,15 +98,31 @@ function registerDeliveryRoutes(app: FastifyInstance, allowedOrigins?: ReadonlyS
     if (request.headers.origin !== undefined) assertWorkbenchOrigin(request, allowedOrigins);
     const { projectId, id, revision } = deliveryInput(versionDeliveryParams, request.params);
     deliveryInput(emptyQuery, request.query);
-    const { version, current, review } = await projectRuntime(request).deliveryDetail(id, revision);
+    const runtime = projectRuntime(request);
+    const record = runtime.store.deliveryRecord(id, revision);
+    const target = record ? {
+      branch: record.prepared.baseBranch,
+      expectedSha: record.prepared.integration.candidate.targetSha,
+      currentSha: await runtime.engineering.readDeliveryTarget(record.prepared, AbortSignal.timeout(3_000)).catch(() => null),
+    } : undefined;
+    const { version, current, review } = await runtime.deliveryDetail(id, revision);
     const scope = current && review && decisionScope(request, projectId, id, revision);
-    return { version, current, review: scope && review ? {
+    return { version, current, ...(target && { target }), review: scope && review ? {
       canApprove: review.canApprove,
       canRequestChanges: review.canRequestChanges,
       canRequest: review.canRequest,
       blockedReason: review.blockedReason,
       decisionToken: review.canApprove || review.canRequestChanges ? credentials.issue(scope) : null,
     } : null };
+  });
+  app.get(`${deliveryPath}/:revision/diff`, async (request, reply) => {
+    reply.header("Cache-Control", noStore);
+    const { id, revision } = deliveryInput(versionDeliveryParams, request.params);
+    deliveryInput(emptyQuery, request.query);
+    const runtime = projectRuntime(request);
+    const record = runtime.store.deliveryRecord(id, revision);
+    if (!record?.version) throw new AppError(404, "DELIVERY_DIFF_NOT_FOUND", "此交付没有可查看的候选差异");
+    return runtime.engineering.readDeliveryDiff(record.prepared, AbortSignal.timeout(10_000));
   });
   app.get(`${deliveryPath}/:revision/evidence/:evidenceId`, async (request, reply) => {
     reply.header("Cache-Control", noStore);
@@ -139,6 +156,7 @@ function registerDeliveryRoutes(app: FastifyInstance, allowedOrigins?: ReadonlyS
 export function registerRuntimeRoutes(app: FastifyInstance, projects: ProjectAccess, allowedOrigins?: ReadonlySet<string>) {
   registerPrototypeRoutes(app, projects);
   registerMemoryRoutes(app);
+  registerKnowledgeRoutes(app);
   registerDeliveryRoutes(app, allowedOrigins);
   const projectWorktrees = (runtime: Runtime) => [...runtime.store.listTasks(), ...runtime.store.listTrash()]
     .flatMap(task => task.worktree ? [task.worktree] : []);

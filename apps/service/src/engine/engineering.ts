@@ -15,7 +15,7 @@ import { applyToBranch, CheckoutChanged, CheckoutRetainedPaths, LocalWorkConflic
 import { ActivityOutput } from "./activity.js";
 import type { ServerConfig } from "./config.js";
 import { verifyProjectRepository, requireOpenSpecConfig, type ProjectRepository, type ProjectGit } from "./repository.js";
-import type { Execution, ProposalPreview, ProposalPreviewFile, ProposalReview, Task, Todo } from "@agent-devdesk/contracts/engine/contracts.js";
+import type { Execution, Goal, ProposalPreview, ProposalPreviewFile, ProposalReview, Task, Todo } from "@agent-devdesk/contracts/engine/contracts.js";
 import { changeSnapshotLimits } from "@agent-devdesk/contracts/engine/change-reader.js";
 import { changeFileDigest, listChangeDirectory, readChangeEntry, type ChangeReaderOptions } from "./change-reader.js";
 
@@ -579,9 +579,15 @@ export class Engineering {
       throw new AppError(409, "OPENSPEC_FAILED", result.output);
     return result.output;
   }
-  async prepareDraft(directory: string, changeName: string, signal: AbortSignal) {
+  async planningBase(signal: AbortSignal) {
+    const { git } = await this.projectRepository("", signal);
+    const baseBranch = await git(["symbolic-ref", "--short", "HEAD"]);
+    const baseSha = await git(["rev-parse", "--verify", "HEAD^{commit}"]);
+    return { baseBranch, baseSha };
+  }
+  async prepareDraft(directory: string, changeName: string, signal: AbortSignal, baseSha?: string) {
     const { root, env, git } = await this.projectRepository("", signal);
-    const commit = await git(["rev-parse", "--verify", "HEAD^{commit}"]);
+    const commit = baseSha ?? await git(["rev-parse", "--verify", "HEAD^{commit}"]);
     const tree = await git(["ls-tree", "-rz", commit, "--", "openspec/config.yaml", "openspec/schemas", "openspec/specs"]);
     await mkdir(dirname(directory), { recursive: true });
     await existingWithin(this.config.dataDir, dirname(directory));
@@ -604,6 +610,28 @@ export class Engineering {
         throw new AppError(409, "PLANNING_ROOT", "无法在会话规划区解析项目的 OpenSpec root");
       await this.cli("", directory, ["new", "change", changeName], signal, true);
       return join(directory, "openspec", "changes", changeName);
+    } catch (error) {
+      await rm(directory, { recursive: true, force: true });
+      throw error;
+    }
+  }
+  async prepareSmallTaskDraft(directory: string, changeName: string, goal: Goal, baseSha: string, signal: AbortSignal) {
+    const root = await this.prepareDraft(directory, changeName, signal, baseSha);
+    try {
+      const metadata = join(root, ".openspec.yaml");
+      const config = parseYaml(await readFile(metadata, { encoding: "utf8", signal })) as { schema?: string } | undefined;
+      if (config?.schema !== "spec-driven") {
+        throw new AppError(409, "SMALL_TASK_PLAN_UNSUPPORTED", "当前项目使用自定义 OpenSpec 工作流，请走完整提案流程");
+      }
+      await writeFile(metadata, "schema: spec-driven\nskip_specs: true\n", { signal });
+      const files = {
+        "proposal.md": `## 目标\n\n${goal.title}\n\n${goal.goal}\n\n## 验收条件\n\n${goal.criteria.map(item => `- ${item}`).join("\n")}\n`,
+        "design.md": "## 实施方式\n\n沿用项目已有实现，仅处理范围卡确认的局部改动。由 TaskLead 独立实施，交付使用工程的正式检查。\n",
+        "tasks.md": "## 实施与检查\n\n- [ ] 完成所确认的局部修改\n- [ ] 按验收条件执行定向检查并核对结果\n",
+      };
+      for (const [file, body] of Object.entries(files)) {
+        await writeFile(join(root, file), body, { flag: "wx", signal });
+      }
     } catch (error) {
       await rm(directory, { recursive: true, force: true });
       throw error;
@@ -1384,6 +1412,26 @@ export class Engineering {
     signal.throwIfAborted();
     this.assertPreparedTask(this.store.task(taskId), prepared);
     return { project, worktree };
+  }
+
+  async readDeliveryTarget(prepared: PreparedDelivery, signal: AbortSignal) {
+    const project = await this.projectRepository(prepared.taskId, signal);
+    await this.verifyDeliveryRepository(project, prepared.repository);
+    return project.git(["rev-parse", "--verify", `refs/heads/${prepared.baseBranch}`], undefined, signal);
+  }
+
+  async readDeliveryDiff(prepared: PreparedDelivery, signal: AbortSignal) {
+    const { targetSha, mergeSha } = prepared.integration.candidate;
+    if (!fullCommitId.test(targetSha) || !fullCommitId.test(mergeSha))
+      throw new AppError(409, "DELIVERY_VERSION_INVALID", "交付版本缺少可核对的提交");
+    const project = await this.projectRepository(prepared.taskId, signal);
+    await this.verifyDeliveryRepository(project, prepared.repository);
+    const result = await this.runner.exec(prepared.taskId, project.root, "git", [
+      "--no-replace-objects", "diff", "--no-ext-diff", "--no-textconv", "--no-color", targetSha, mergeSha, "--",
+    ], { signal, env: project.env, silent: true });
+    signal.throwIfAborted();
+    if (result.exitCode) throw new AppError(409, "DELIVERY_DIFF_UNAVAILABLE", "无法读取该交付版本的提交差异");
+    return { diff: result.output, truncated: !!result.truncated };
   }
 
   /** Call only after Runtime stops candidate use and no longer needs the tree. */

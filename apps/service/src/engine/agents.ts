@@ -376,7 +376,7 @@ export class AgentFactory {
     const recoveryExhausted = () => consecutiveTruncations >= 2;
     let compressionFailed = false;
     let budgetError: string | undefined;
-    const memoryContext = this.memory && new MemoryContext(this.memory, input.role);
+    const memoryContext = this.memory && new MemoryContext(this.memory, input.role, input.taskId ?? undefined, input.publicAssignment);
     const loader = new RoleResourceLoader(settingsManager, {
       cwd: input.cwd,
       agentDir: this.config.piDir,
@@ -850,7 +850,7 @@ export class AgentFactory {
     const outputs = new Map<string, ActivityOutput>();
     const leadToolsInFlight = new Set<string>();
     const writeCalls = new Map<string, string>();
-    const hiddenTools = new Set(["read_scope", "get_task", "list_tasks", "read_memory", "propose_memory"]);
+    const hiddenTools = new Set(["read_scope", "get_task", "list_tasks", "read_memory", "read_knowledge", "search_knowledge", "report_knowledge_use", "propose_memory"]);
     const startMessage = () => {
       messageOutput?.flush();
       messageActivityId = input.taskId ? newId("msg") : undefined;
@@ -983,7 +983,7 @@ export class AgentFactory {
           monitor?.schedule();
           queueMicrotask(() => { if (!disposed) sampleProjectUsage(); });
         }
-      if (event.type === "message_end" && event.message.role === "toolResult" && event.message.toolName === "read_memory" && !event.message.isError && this.memory) {
+      if (event.type === "message_end" && event.message.role === "toolResult" && (event.message.toolName === "read_memory" || event.message.toolName === "read_knowledge") && !event.message.isError && this.memory) {
         const message = event.message;
         queueMicrotask(() => {
           try {

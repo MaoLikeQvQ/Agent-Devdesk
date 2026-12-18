@@ -1,7 +1,7 @@
 import { Button, Dialog, IconButton, TextArea } from '@radix-ui/themes'
 import { useEffect, useState } from 'react'
-import { useMutation } from '@tanstack/react-query'
-import type { Task } from '@agent-devdesk/contracts/engine/contracts.js'
+import { useMutation, type UseQueryResult } from '@tanstack/react-query'
+import type { Check, Task, TaskMonitorView } from '@agent-devdesk/contracts/engine/contracts.js'
 import type {
   DeliveryDetail,
   DeliveryEvidence,
@@ -10,13 +10,15 @@ import type {
 import { Lines, Pending, useRead, type Context } from './shared'
 import { t } from './zh-CN'
 import { X } from 'lucide-react'
-import { copy } from '../../../shared/i18n/zh-CN'
+import { actionLabel, copy } from '../../../shared/i18n/zh-CN'
 import { MarkdownBody } from '../../../shared/ui/ui'
 import { ComparePrototype, saveBlob } from '../prototype'
 import { p } from '../prototype/zh-CN'
+import { ReviewCriteria, ReviewDiff } from '../../task-detail/review-summary'
 
 export function Delivery({ ctx, task, initialRevision }: { ctx: Context; task: Task; initialRevision?: number }) {
   const query = useRead(ctx, 'versions', ctx.api.deliveries)
+  const monitor = useRead(ctx, 'monitor', ctx.api.monitor)
   const [selected, setSelected] = useState(initialRevision)
   const revision = selected ?? query.data?.currentRevision ?? query.data?.versions[0]?.revision
   return (
@@ -53,18 +55,17 @@ export function Delivery({ ctx, task, initialRevision }: { ctx: Context; task: T
               </Button>
             ))}
           </div>
-          <Version key={revision} ctx={ctx} revision={revision} task={task} />
+          <Version key={revision} ctx={ctx} revision={revision} task={task} checks={monitor.data?.delivery.checks} />
         </section>
       ) : (
         <p>{t.empty}</p>
       )}
-      <Checks ctx={ctx} />
+      <Checks monitor={monitor} />
     </>
   )
 }
 
-function Checks({ ctx }: { ctx: Context }) {
-  const monitor = useRead(ctx, 'monitor', ctx.api.monitor)
+function Checks({ monitor }: { monitor: UseQueryResult<TaskMonitorView> }) {
   if (monitor.error || !monitor.data) return <Pending query={monitor} />
   const { files, filesComplete, filesNote, checks } = monitor.data.delivery
   return (
@@ -106,22 +107,51 @@ function Checks({ ctx }: { ctx: Context }) {
   )
 }
 
-function Version({ ctx, revision, task }: { ctx: Context; revision: number; task: Task }) {
+function Version({ ctx, revision, task, checks }: { ctx: Context; revision: number; task: Task; checks?: Check[] }) {
   const query = useRead(ctx, 'version-' + revision, (signal) => ctx.api.delivery(revision, signal))
   if (query.error || !query.data) return <Pending query={query} />
-  const { version: v, current, review } = query.data
+  const { version: v, current, review, target } = query.data
+  const historical = !current || task.goalRevision !== v.goalRevision || !!v.invalidation
+  const reviewable = current && review && task.status === 'pending_review' && task.goalRevision === v.goalRevision
+  const targetMoved = !!target?.currentSha && target.currentSha !== target.expectedSha
+  const phase = v.application?.status === 'applied' ? 'integrated' : 'candidate'
+  const matchedChecks = checks?.filter(check => check.phase === phase && check.codeSha === v.candidateSha &&
+    check.goalRevision === v.goalRevision && check.deliveryRevision === v.revision)
+  const checkKinds = v.verification === 'web' ? ['test', 'browser'] as const : ['test'] as const
   const evidence = v.evidence.map((item) => (
     <Evidence key={item.id} ctx={ctx} revision={revision} item={item} />
   ))
   return (
     <>
-      <h4>
-        {t.version} {v.revision} · {t.phase[v.phase]}
-      </h4>
-      <p>{v.summary}</p>
-      <small>
-        {t.goal} {v.goalRevision} · {v.legacyRecovery ? t.legacy : t.candidate} {v.candidateSha}
-      </small>
+      <section className="task-review panel" aria-label={copy.deliveryReview}>
+        <h2>{copy.deliveryReview} · {t.phase[v.phase]}</h2>
+        <p>{v.summary}</p>
+        <dl className="metadata">
+          <div><dt>{t.goal}</dt><dd>{v.goalRevision}</dd></div>
+          <div><dt>{v.legacyRecovery ? t.legacy : t.candidate}</dt><dd><code>{v.candidateSha}</code></dd></div>
+          {target && <>
+            <div><dt>{copy.branch}</dt><dd><code>{target.branch}</code></dd></div>
+            <div><dt>{copy.baseCommit}</dt><dd><code>{target.expectedSha}</code></dd></div>
+            <div><dt>{copy.targetSha}</dt><dd>{target.currentSha ? <code>{target.currentSha}</code> : copy.unavailable}</dd></div>
+          </>}
+        </dl>
+        {historical && <p>{copy.staleCheck}</p>}
+        {reviewable && <p>{targetMoved ? copy.targetChangedReview : target?.currentSha ? copy.targetMatches : copy.targetUnreadable}</p>}
+        {(v.invalidation?.reason || v.blockedReason || review?.blockedReason) && <p>{v.invalidation?.reason || v.blockedReason || review?.blockedReason}</p>}
+        {!v.legacyRecovery && <ul className="task-review-checks">
+          {checkKinds.map(kind => {
+            const check = matchedChecks?.findLast(item => item.kind === kind)
+            const historicalCheck = historical || (phase === 'candidate' && targetMoved)
+            return <li key={kind}><span>{t.reviewCheck[kind]}</span><small data-check={historicalCheck || !check ? undefined : check.exitCode === 0}>
+              {!checks ? copy.waiting : !check ? copy.checkNotRun : historicalCheck ? copy.staleCheck : check.exitCode === 0 ? copy.checkPassed : copy.checkFailed}
+            </small></li>
+          })}
+        </ul>}
+        {task.goalRevision === v.goalRevision && <ReviewCriteria criteria={task.criteria} />}
+        {!v.legacyRecovery && <ReviewDiff queryKey={[...ctx.keyParts, 'version-diff', revision]}
+          read={signal => ctx.api.deliveryDiff(revision, signal)} />}
+      </section>
+      {reviewable && <Review ctx={ctx} review={review} revision={revision} target={target} />}
       <h4>{t.usage}</h4>
       <p>{v.usage}</p>
       <Lines title={t.limitations} items={v.limitations} />
@@ -154,10 +184,6 @@ function Version({ ctx, revision, task }: { ctx: Context; revision: number; task
             : v.application.reason}
         </p>
       )}
-      <p>{v.invalidation?.reason || v.blockedReason || review?.blockedReason}</p>
-      {current && review && task.status === 'pending_review' && task.goalRevision === v.goalRevision && (
-        <Review ctx={ctx} review={review} revision={revision} />
-      )}
     </>
   )
 }
@@ -166,10 +192,12 @@ function Review({
   ctx,
   revision,
   review,
+  target,
 }: {
   ctx: Context
   revision: number
   review: NonNullable<DeliveryDetail['review']>
+  target?: DeliveryDetail['target']
 }) {
   const [text, setText] = useState('')
   const [confirm, setConfirm] = useState(false)
@@ -183,6 +211,8 @@ function Review({
     onSettled: ctx.reload,
   })
   const content = text.trim()
+  const targetMoved = !!target?.currentSha && target.currentSha !== target.expectedSha
+  const canApprove = review.canApprove && (!target || !!target.currentSha && !targetMoved)
   return (
     <section>
       {(review.canRequest || review.canRequestChanges) && (
@@ -237,7 +267,12 @@ function Review({
             {t.changes}
           </Button>
         )}
-        {review.canApprove &&
+        {targetMoved && review.canRequestChanges && token && (
+          <Button disabled={action.isPending || !!content} onClick={() => action.mutate(() => ctx.api.decideDelivery(revision, {
+            decision: 'request_changes', decisionToken: token, feedback: t.refreshCandidateFeedback,
+          }))}>{actionLabel.refresh}</Button>
+        )}
+        {canApprove &&
           token &&
           (confirm ? (
             <>

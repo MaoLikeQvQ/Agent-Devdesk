@@ -1,7 +1,15 @@
 import type { BrowserRuntime } from '@agent-devdesk/contracts';
 import { accessSync, constants } from 'node:fs';
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
-import { chromium } from 'playwright';
+
+const require = createRequire(import.meta.url);
+let playwrightCache: typeof import('playwright') | undefined;
+
+// 按需加载 Playwright，避免服务启动时同步载入全部浏览器驱动模块。
+function loadPlaywright(): typeof import('playwright') {
+  return (playwrightCache ??= require('playwright') as typeof import('playwright'));
+}
 
 function executable(path: string) {
   try {
@@ -32,7 +40,7 @@ function systemBrowser(channel: 'chrome' | 'msedge') {
 
 function candidates(): BrowserRuntime[] {
   const result: BrowserRuntime[] = [];
-  if (executable(chromium.executablePath())) result.push('chromium');
+  if (executable(loadPlaywright().chromium.executablePath())) result.push('chromium');
   if (systemBrowser('chrome')) result.push('chrome');
   if (systemBrowser('msedge')) result.push('msedge');
   return result;
@@ -50,7 +58,7 @@ export async function launchBrowser(server: string, timeout: number, signal: Abo
   for (const channel of candidates()) {
     signal.throwIfAborted();
     try {
-      const browser = await chromium.launch({
+      const browser = await loadPlaywright().chromium.launch({
         channel, timeout,
         proxy: { server, bypass: '<-loopback>' },
         args: ['--force-webrtc-ip-handling-policy=disable_non_proxied_udp'],

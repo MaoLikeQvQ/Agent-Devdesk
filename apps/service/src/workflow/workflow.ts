@@ -615,7 +615,8 @@ export class Workflow {
         prepare: current => this.runDelivery(current, signal, true), verify: current => this.verify(current, signal),
       });
     await this.actor(task, "taskLead", [
-      verifyOnly ? "本次用户仅要求复验，不能改动文件或分派。直接 run_delivery，成功并核实后 submit_delivery。" : "",
+      verifyOnly ? "本轮只复验现有候选，不改文件、不分派。若配置缺失，先读仓库并用 configure_verification 补齐，然后 run_delivery，成功并核实后 submit_delivery。" :
+        "检查由你负责。先用 read_scope 核对验收条件和 verificationMissing，配置缺失时读取仓库文档、脚本和页面入口，用 configure_verification 补齐，随后执行检查。仅在缺权限、环境或关键信息且无法从仓库确定时向用户说明阻塞。",
       "标题：" + task.title, "目标：" + task.goal, "规格：" + folder,
       archived ? "此变更已归档，请保持规格不变。" : "",
       input.team ? "上一轮分工和回报（仅供核查）" + JSON.stringify(input.team).slice(-16000) : "",
@@ -685,10 +686,10 @@ export class Workflow {
     const task = postMerge ? { ...input, verificationId: randomUUID() } : this.store.update(input.id, { status: "verifying", verificationId: randomUUID(), mergeIntent: undefined, error: undefined, resumeAt: "verify" }, "验证已归档的候选提交");
     signal.throwIfAborted();
     const sha = task.candidateSha!;
-    if (!task.testCommand) throw new AppError(409, "CHECKS_REQUIRED", "请配置测试命令后复验");
+    if (!task.testCommand) throw new AppError(409, "CHECKS_REQUIRED", "缺少测试命令，请由 TaskLead 补齐后复验");
     const web = task.verification !== "non_application";
     if (web && (!task.previewCommand || !task.browserSteps?.length)) {
-      throw new AppError(409, "CHECKS_REQUIRED", "请配置测试命令、预览命令和浏览器断言后复验");
+      throw new AppError(409, "CHECKS_REQUIRED", "缺少预览命令或浏览器断言，请由 TaskLead 补齐后复验");
     }
     if (web && !task.browserSteps?.some(step => step.kind === "text" || step.kind === "exactText" || step.kind === "visible")) {
       throw new AppError(409, "ASSERTION_REQUIRED", "浏览器验收至少需要一项文字或可见性断言");
@@ -699,6 +700,17 @@ export class Workflow {
     const project = this.store.project(task.projectId);
     await git(project.path, ["worktree", "add", "--detach", verification, sha], signal);
     try {
+      // 干净验收副本不含 node_modules：对 pnpm 项目自动从本机离线缓存补齐依赖，不修改锁文件。
+      if (existsSync(join(verification, "pnpm-lock.yaml")) && !existsSync(join(verification, "node_modules"))) {
+        this.store.event(task.id, "check.test_output", "检测到 pnpm 项目缺少 node_modules，正在离线补齐验收依赖…");
+        const deps = await run("pnpm", ["install", "--frozen-lockfile", "--offline"], {
+          cwd: verification, signal, timeout: 120_000,
+        });
+        if (deps.code) {
+          this.saveCheck(task, "test", "验收依赖准备", false, deps.output, { exitCode: deps.code });
+          throw new AppError(409, "VERIFY_DEPENDENCIES_FAILED", "验收依赖安装失败，测试尚未执行。请查看依赖准备记录后重新验收");
+        }
+      }
       const test = await run(task.testCommand, [], { cwd: verification, shell: true, signal, timeout: 300_000,
         onOutput: line => this.store.event(task.id, "check.test_output", this.redact(line)),
       });

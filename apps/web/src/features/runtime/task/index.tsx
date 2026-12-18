@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Button } from '@radix-ui/themes'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Snapshot, Task } from '@agent-devdesk/contracts/engine/contracts.js'
 import type { EngineProject } from '../../../engine'
 import { Events, Lines, Pending, useRead, type Context } from './shared'
@@ -10,6 +10,7 @@ import { TaskMemory } from './memory-records'
 import { EventLog } from './event-log'
 import { Team, Skills } from './team'
 import { Delivery } from './delivery'
+import { copy } from '../../../shared/i18n/zh-CN'
 import { t } from './zh-CN'
 import './task.css'
 
@@ -93,6 +94,7 @@ function Panel({ project, snapshot, task, refresh, onSession, onDelete, revision
         </div>
         {action.error && <p role="alert">{action.error.message}</p>}
       </header>
+      {resume && <Recovery ctx={ctx} task={task} openDelivery={() => { setTab('delivery'); setDeliveryOpened(true) }} />}
       <div className="runtime-task-row">
         {(Object.keys(t.tabs) as (keyof typeof t.tabs)[]).map((name) => (
           <Button
@@ -117,6 +119,29 @@ function Panel({ project, snapshot, task, refresh, onSession, onDelete, revision
       <div hidden={tab !== 'delivery'}>{deliveryOpened && <Delivery ctx={ctx} task={task} initialRevision={revision} />}</div>
     </div>
   )
+}
+
+function Recovery({ ctx, task, openDelivery }: { ctx: Context; task: Task; openDelivery: () => void }) {
+  const revision = task.deliverySummary?.revision
+  const status = useQuery({
+    queryKey: [...ctx.keyParts, 'version-' + revision], enabled: revision !== undefined,
+    queryFn: ({ signal }) => ctx.api.delivery(revision!, signal), retry: false,
+  })
+  const version = status.data?.version
+  const application = version?.application
+  const mergeSha = task.mergeSha ?? (application?.status === 'applied' ? application.mergeSha : undefined)
+  const candidateSha = !version?.legacyRecovery && version?.candidateSha
+  const step = mergeSha ? t.resumeIntegrated : task.status === 'paused' && task.deliverySummary?.phase === 'pending_review' ?
+    t.resumeReview : t.resumeWork
+
+  return <section className="task-review panel" aria-label={copy.recovery}>
+    <h2>{copy.recovery}</h2>
+    {task.worktree && !mergeSha && <p>{copy.recoveryExistingWork}</p>}
+    {mergeSha ? <p>{t.merged} <code>{mergeSha}</code></p> : candidateSha ? <p>{t.candidate} <code>{candidateSha}</code></p> :
+      task.commitSha && <p>{t.savedSource} <code>{task.commitSha}</code></p>}
+    <p>{step}</p>
+    <div><Button variant="soft" size="1" onClick={openDelivery}>{copy.viewCheckDetails}</Button></div>
+  </section>
 }
 
 function Plan({ ctx, task }: { ctx: Context; task: Task }) {

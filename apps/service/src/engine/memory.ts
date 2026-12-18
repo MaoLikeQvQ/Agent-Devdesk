@@ -27,12 +27,13 @@ function memoryLine(entry: MemorySummary | MemoryEntry) {
 
 export function renderMemory(selection: MemorySelection) {
   const { preferences, index, omitted } = selection;
-  if (!preferences.length && !index.length && !omitted) return "";
-  return start + preferences.map(memoryLine).join("") + index.map(memoryLine).join("") + (omitted ? more : "") + end;
+  if (!preferences.length && !selection.knowledge?.length && !index.length && !omitted) return "";
+  return start + preferences.map(memoryLine).join("") + (selection.knowledge ?? []).map(memoryLine).join("") + index.map(memoryLine).join("") + (omitted ? more : "") + end;
 }
 
 /** Project and global stores have independent lifetimes; all coordination metadata is project-local. */
 export class MemoryService {
+  knowledge?: import("./knowledge.js").KnowledgeService;
   private project: Database.Database;
   private global: Database.Database;
   constructor(projectFile: string, globalFile: string) {
@@ -61,7 +62,12 @@ export class MemoryService {
   }
   close() { this.project.close(); this.global.close(); }
   private db(scope: MemoryEntry["scope"]) { return scope === "project" ? this.project : this.global; }
-  selectForRequest(role: Role): MemorySelection {
+  get revision() {
+    return [this.project, this.global].map(db =>
+      [db.pragma("data_version", { simple: true }), db.prepare("SELECT total_changes()").pluck().get()].join(".")
+    ).join(".");
+  }
+  selectForRequest(role: Role, q?: string, taskId?: string): MemorySelection {
     const result: MemorySelection = { preferences: [], index: [], omitted: false };
     let full = "", index = start + more + end;
     for (const scope of ["project", "global"] as const) {
@@ -88,6 +94,27 @@ export class MemoryService {
         } else result.omitted = true;
       }
     }
+    if (this.knowledge?.recall && q) {
+      let matches: MemoryEntry[];
+      try {
+        matches = this.knowledge.contextForAgent({ role, taskId }, q);
+      } catch {
+        // Keep the legacy role memory available if the optional index fails.
+        result.omitted = true;
+        return result;
+      }
+      const sent = new Set(result.preferences.map(e => e.id));
+      for (const entry of matches) {
+        if (sent.has(entry.id)) continue;
+        const line = memoryLine(entry);
+        if (estimateTextTokens(full + line) <= 3000) {
+          (result.knowledge ??= []).push(entry);
+          sent.add(entry.id);
+          full += line;
+        } else result.omitted = true;
+      }
+      result.index = result.index.filter(e => !sent.has(e.id));
+    }
     return result;
   }
   get(id: string): MemoryEntry {
@@ -98,6 +125,7 @@ export class MemoryService {
     throw missing();
   }
   hasSource(entry: MemoryEntry) {
+    if (entry.id.startsWith("K")) return !!this.knowledge?.hasSource(entry.id, entry.version);
     return !!this.db(entry.scope).prepare("SELECT 1 FROM memory_entries WHERE id=? AND role=? AND scope=?")
       .get(entry.id, entry.role, entry.scope);
   }

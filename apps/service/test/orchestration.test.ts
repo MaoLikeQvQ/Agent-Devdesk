@@ -93,7 +93,7 @@ test("Pi delegates to a scoped Pi Worker, returns evidence and drains live TaskL
     const tool = (name: string, args: unknown) => ({ role: "assistant", tool_calls: [{
       index: 0, type: "function", id: "call-" + turn, function: { name, arguments: JSON.stringify(args) },
     }] });
-    const delta = turn === 1 ? tool("delegate_worker", { workers: [{ ...assignment("page", ["index.html", "area"]), thinkingLevel: "low" }] })
+    const delta = turn === 1 ? tool("delegate_worker", { workItems: [{ id: "page", name: "page", objective: "实施页面", assignment: "实施并检查页面", thinkingLevel: "low", dependencies: [], acceptanceCriteria: ["页面可用"], expectedArtifacts: ["index.html"], ownedPaths: ["index.html", "area"] }] })
       : turn === 2 ? tool("write", { path: "forbidden.txt", content: "blocked" })
       : turn === 3 ? tool("write", { path: "index.html", content: "ok" })
       : turn === 4 ? tool("edit", { path: "index.html", edits: [{ oldText: "ok", newText: "edited" }] })
@@ -215,7 +215,8 @@ test("same-project tasks execute in parallel, let the same lead choose rework fr
       const scope = await input.leadTools.readScope() as { workerSkills: unknown[] };
       assert.deepEqual(scope.workerSkills, []);
       await assert.rejects(input.delegateWorkers({
-        name: "验证", objective: "核对权限", assignment: "不要执行", thinkingLevel: "low", skillIds: ["missing"],
+        workItems: [{ id: "probe", name: "验证", objective: "核对权限", assignment: "不要执行", thinkingLevel: "low",
+          skillIds: ["missing"], dependencies: [], ownedPaths: [], acceptanceCriteria: ["验证权限"], expectedArtifacts: ["权限结果"] }],
       }), /workerSkills/);
       assert.equal(store.task(task.id).team, undefined);
       const write = assignment("write", ["output.txt"]);

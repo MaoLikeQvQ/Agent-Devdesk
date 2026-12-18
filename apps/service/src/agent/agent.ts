@@ -95,8 +95,130 @@ function safeText(text: string, apiKey: string): string {
     .replace(/((?:x-api-key|api[_-]key)["']?\s*[:=]\s*["']?)[^\s"',;]+/gi, '$1[已隐藏]');
 }
 
-function observeEvents(emit: Emit, apiKey: string): (event: AgentSessionEvent) => void {
+function formatToolPath(raw: unknown, cwd: string, apiKey: string): string | undefined {
+  if (typeof raw !== 'string' || !raw.trim()) return undefined;
+  const trimmed = raw.trim();
+  const resolved = resolve(cwd, trimmed);
+  if (within(cwd, resolved)) {
+    const rel = relative(cwd, resolved);
+    return safeText(rel || '.', apiKey).slice(0, 200);
+  }
+  const skillMatch = trimmed.match(/(?:builtin-skills|skills)\/([^/]+)(?:\/(.+))?$/);
+  if (skillMatch) {
+    return safeText(`skill:${skillMatch[1]}${skillMatch[2] ? '/' + skillMatch[2] : ''}`, apiKey).slice(0, 200);
+  }
+  return safeText(basename(trimmed) || trimmed, apiKey).slice(0, 160);
+}
+
+function clipInline(value: unknown, apiKey: string, max = 120): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const line = safeText(value, apiKey).replace(/\s+/g, ' ').trim();
+  if (!line) return undefined;
+  return line.length > max ? line.slice(0, max - 1) + '…' : line;
+}
+
+function describeToolCall(toolName: string, args: unknown, cwd: string, apiKey: string): { summary: string; text: string } {
+  const rec = args && typeof args === 'object' ? args as Record<string, unknown> : {};
+  const lines: string[] = [];
+  let summary = toolName;
+
+  if (toolName === 'read' || toolName === 'write' || toolName === 'edit') {
+    const target = formatToolPath(rec.path, cwd, apiKey);
+    summary = target ? `${toolName} ${target}` : toolName;
+    lines.push(`工具：${toolName}`);
+    if (target) lines.push(`文件：${target}`);
+    if (typeof rec.offset === 'number' || typeof rec.limit === 'number') {
+      lines.push(`范围：offset=${rec.offset ?? 1}${typeof rec.limit === 'number' ? `, limit=${rec.limit}` : ''}`);
+    }
+    if (toolName === 'write' && typeof rec.content === 'string') {
+      lines.push(`写入内容：${rec.content.length} 字符`);
+    }
+    if (toolName === 'edit' && typeof rec.oldText === 'string' && typeof rec.newText === 'string') {
+      lines.push(`替换长度：${rec.oldText.length} → ${rec.newText.length} 字符`);
+    }
+  } else if (toolName === 'bash') {
+    const cmd = typeof rec.command === 'string' ? safeText(rec.command, apiKey).trim() : '';
+    const firstLine = clipInline(cmd.split(/\r?\n/, 1)[0], apiKey, 110);
+    summary = firstLine ? `bash ${firstLine}` : 'bash';
+    lines.push('工具：bash');
+    if (cmd) lines.push(`命令：\n${cmd.slice(0, 2000)}`);
+    if (typeof rec.timeout === 'number') lines.push(`超时：${rec.timeout}s`);
+  } else if (toolName === 'grep') {
+    const pattern = clipInline(rec.pattern, apiKey, 60);
+    const target = formatToolPath(rec.path, cwd, apiKey);
+    const glob = clipInline(rec.glob, apiKey, 40);
+    summary = `grep ${pattern ? `"${pattern}"` : ''}${target ? ' ' + target : ''}`.trim();
+    lines.push('工具：grep');
+    if (pattern) lines.push(`搜索词：${pattern}`);
+    if (target) lines.push(`目标：${target}`);
+    if (glob) lines.push(`文件筛选：${glob}`);
+  } else if (toolName === 'find' || toolName === 'ls') {
+    const target = formatToolPath(rec.path, cwd, apiKey);
+    const pattern = clipInline(rec.pattern, apiKey, 60);
+    summary = [toolName, pattern, target].filter(Boolean).join(' ');
+    lines.push(`工具：${toolName}`);
+    if (target) lines.push(`目录：${target}`);
+    if (pattern) lines.push(`匹配：${pattern}`);
+  } else if (toolName === 'run_check') {
+    const phase = clipInline(rec.phase, apiKey, 30);
+    const reason = clipInline(rec.reason, apiKey, 90);
+    summary = `run_check${phase ? ` (${phase})` : ''}${reason ? ' · ' + reason : ''}`;
+    lines.push(`工具：run_check`);
+    if (phase) lines.push(`阶段：${phase}`);
+    if (reason) lines.push(`原因：${reason}`);
+  } else if (toolName === 'delegate_worker') {
+    const items = Array.isArray(rec.workItems) ? rec.workItems : Array.isArray(rec.workers) ? rec.workers : undefined;
+    const name = clipInline(rec.name, apiKey, 40);
+    const objective = clipInline(rec.objective, apiKey, 80);
+    summary = items
+      ? `delegate_worker（${items.length} 项分工）`
+      : `delegate_worker${name ? ' ' + name : ''}${objective ? ' · ' + objective : ''}`;
+    lines.push('工具：delegate_worker');
+    if (name) lines.push(`分工名：${name}`);
+    if (objective) lines.push(`目标：${objective}`);
+    if (items) {
+      lines.push(`批量分工（${items.length} 项）：`);
+      for (const item of items.slice(0, 8)) {
+        if (item && typeof item === 'object') {
+          const it = item as Record<string, unknown>;
+          const label = clipInline(it.id ?? it.name, apiKey, 40) ?? 'worker';
+          const obj = clipInline(it.objective, apiKey, 90) ?? '';
+          lines.push(`- ${label}${obj ? `：${obj}` : ''}`);
+        }
+      }
+    }
+  } else if (toolName === 'update_plan_progress') {
+    const idx = typeof rec.index === 'number' ? rec.index : undefined;
+    const checked = typeof rec.checked === 'boolean' ? rec.checked : undefined;
+    summary = `update_plan_progress${idx !== undefined ? ` #${idx}` : ''}${checked !== undefined ? (checked ? ' ✓' : ' ✗') : ''}`;
+    lines.push('工具：update_plan_progress');
+    if (idx !== undefined) lines.push(`清单项：#${idx}`);
+    if (checked !== undefined) lines.push(`状态：${checked ? '已完成' : '未完成'}`);
+    const note = clipInline(rec.note ?? rec.evidence, apiKey, 200);
+    if (note) lines.push(`说明：${note}`);
+  } else {
+    const extraKeys = ['path', 'query', 'question', 'reason', 'title', 'summary', 'status', 'phase', 'url', 'id', 'name'];
+    const hints: string[] = [];
+    lines.push(`工具：${toolName}`);
+    for (const key of extraKeys) {
+      const val = key === 'path' ? formatToolPath(rec[key], cwd, apiKey) : clipInline(rec[key], apiKey, 120);
+      if (val) {
+        if (hints.length < 2) hints.push(val);
+        lines.push(`${key}：${val}`);
+      }
+    }
+    if (hints.length) summary = `${toolName} ${hints.join(' · ')}`;
+  }
+
+  return {
+    summary: summary.slice(0, 160),
+    text: lines.length > 1 ? lines.join('\n') : `执行 ${summary}`,
+  };
+}
+
+function observeEvents(emit: Emit, apiKey: string, cwd: string): (event: AgentSessionEvent) => void {
   let pendingText = '';
+  const activeTools = new Map<string, string>();
 
   return event => {
     if (event.type === 'message_update' && event.assistantMessageEvent.type === 'text_delta') {
@@ -116,21 +238,25 @@ function observeEvents(emit: Emit, apiKey: string): (event: AgentSessionEvent) =
     }
     if (event.type === 'tool_execution_start') {
       const path = ['read', 'edit', 'write'].includes(event.toolName) ? event.args?.path : undefined;
-      emit('agent.tool_started', `执行 ${event.toolName}`, {
-        tool: event.toolName, id: event.toolCallId,
+      const described = describeToolCall(event.toolName, event.args, cwd, apiKey);
+      activeTools.set(event.toolCallId, described.summary);
+      emit('agent.tool_started', described.text, {
+        tool: event.toolName, id: event.toolCallId, summary: described.summary,
         file: typeof path === 'string' ? safeText(basename(path), apiKey).slice(0, 160) : undefined,
       });
     }
     if (event.type === 'tool_execution_update' && event.toolName === 'bash') {
       const output = toolOutput(event.partialResult);
       if (output) emit('agent.tool_updated', safeText(output, apiKey).slice(-4_000), {
-        tool: event.toolName, id: event.toolCallId,
+        tool: event.toolName, id: event.toolCallId, summary: activeTools.get(event.toolCallId),
       });
     }
     if (event.type === 'tool_execution_end') {
+      const summary = activeTools.get(event.toolCallId) ?? event.toolName;
+      activeTools.delete(event.toolCallId);
       const output = event.isError || event.toolName === 'bash' ? toolOutput(event.result) : '';
-      emit('agent.tool_completed', safeText(output, apiKey).slice(-8_000) || (event.isError ? `${event.toolName} 执行失败` : `${event.toolName} 执行完成`), {
-        tool: event.toolName, id: event.toolCallId, success: !event.isError,
+      emit('agent.tool_completed', safeText(output, apiKey).slice(-8_000) || (event.isError ? `${summary} 执行失败` : `${summary} 执行完成`), {
+        tool: event.toolName, id: event.toolCallId, summary, success: !event.isError,
       });
     }
   };
@@ -277,15 +403,13 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
       .filter(tool => tools.includes(tool.name)));
     if (delegate) customTools.push({
       name: "delegate_worker", label: "分派工作", executionMode: "sequential",
-      description: "单项传 name、单句 objective、assignment、thinkingLevel 和可选 skillIds。批量仅传 workItems，每项另填 id、dependencies、acceptanceCriteria、expectedArtifacts、ownedPaths。两种方式均后台执行，用 wait_workers 等待。单项和空 ownedPaths 独占工作树，非空路径按文件或目录调度，禁止写入 Git 元数据和 OpenSpec。skillIds 来自 read_scope.workerSkills。兼容 workers 格式的 writePaths 空数组为只读，默认等待，可另传 background。不能混用。",
+      description: "顶层只传 workItems，分派一项也用数组。每项填写 id、name、单行 objective、assignment、thinkingLevel、dependencies、acceptanceCriteria、expectedArtifacts、ownedPaths。立即返回，使用 wait_workers 等待。空 ownedPaths 独占工作树，禁止写入 Git 元数据和 OpenSpec。可选 skillIds 来自 read_scope.workerSkills。",
       parameters: Type.Unsafe(delegationParameters),
       prepareArguments: prepareDelegation,
       execute: async (_callId, params) => {
         signal.throwIfAborted();
         const request = prepareDelegation(params);
-        const team = "workers" in request
-          ? await delegate(request.workers, request.background)
-          : await delegate(request, true);
+        const team = await delegate(request, true);
         return { content: [{ type: "text", text: JSON.stringify(team) }], details: {} };
       },
     });
@@ -429,7 +553,7 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
       if (actor.file) input.onSessionFile?.(actor.file);
       let aborting: Promise<void> | undefined;
       const abort = () => { aborting ??= session.abort(); };
-      const unsubscribe = session.subscribe(observeEvents(emit, secret));
+      const unsubscribe = session.subscribe(observeEvents(emit, secret, cwd));
       signal.addEventListener('abort', abort, { once: true });
       try {
         signal.throwIfAborted();

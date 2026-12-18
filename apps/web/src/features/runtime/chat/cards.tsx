@@ -57,11 +57,16 @@ export function ProposalCard({ project, sessionId, proposal, pending, decide }: 
   })
   const data = file.data
   const review = proposal.review
+  const quick = review?.quick
   return <div className="runtime-card">
     <strong>{proposal.title}</strong>
     <MarkdownBody>{proposal.goal}</MarkdownBody>
     <ul>{proposal.criteria.map((item, index) => <li key={index}>{item}</li>)}</ul>
-    {review && <details>
+    {quick && <>
+      <p>{chat.smallTaskExecution} · {chat.verification[proposal.verification ?? 'web']}</p>
+      <small>{chat.targetBranch} <code>{quick.baseBranch}</code> · {chat.baseCommit} <code title={quick.baseSha}>{quick.baseSha.slice(0, 12)}</code></small>
+    </>}
+    {review && !quick && <details>
       <summary>{review.changeName}</summary>
       <div className="runtime-actions">
         {(review.preview?.files ?? review.files).map(item => <Button key={item.path} size="1"
@@ -78,7 +83,7 @@ export function ProposalCard({ project, sessionId, proposal, pending, decide }: 
       {!proposal.taskId && <label>{chat.approval} <select value={approval} onChange={event => setApproval(event.target.value === 'auto' ? 'auto' : 'human')}>
         <option value="human">{chat.human}</option><option value="auto">{chat.auto}</option>
       </select></label>}
-      <Button onClick={() => decide('confirm', proposal.taskId ? undefined : approval)}>{proposal.taskId ? chat.update : chat.accept}</Button>
+      <Button onClick={() => decide('confirm', proposal.taskId ? undefined : approval)}>{proposal.taskId ? chat.update : quick ? chat.acceptSmallTask : chat.accept}</Button>
       <Button variant="soft" color="red" onClick={() => decide('reject')}>{chat.reject}</Button>
     </div>}
   </div>

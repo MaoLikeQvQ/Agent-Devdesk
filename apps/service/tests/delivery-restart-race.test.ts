@@ -80,6 +80,7 @@ function scoped(service: Service, projectId: string) {
   const task = (id: string) => service.json<TaskView>(taskPath(id));
   const versionPath = (id: string, revision: number) => `${taskPath(id)}/deliveries/${revision}`;
   const detail = (id: string, revision: number) => service.json<DeliveryDetail>(versionPath(id, revision));
+  const diff = (id: string, revision: number) => service.json<{ diff: string }>(`${versionPath(id, revision)}/diff`);
   const versions = (id: string) => service.json<DeliveryList>(`${taskPath(id)}/deliveries`);
   const decision = (id: string, revision: number, body: DeliveryDecisionInput) => service.request(`${versionPath(id, revision)}/decision`, body);
   const messages = async (id: string) => {
@@ -127,7 +128,7 @@ function scoped(service: Service, projectId: string) {
     expect(response.headers.get("content-disposition")).toContain("attachment");
     return response.text();
   };
-  return { api, snapshot, task, detail, decision, versions, material, center, project, messages, idle, atStatus, waiting, create,
+  return { api, snapshot, task, detail, diff, decision, versions, material, center, project, messages, idle, atStatus, waiting, create,
     resume: (id: string) => service.json(`${taskPath(id)}/resume`, {}),
     run: (id: string, revision: number) => service.json(`${versionPath(id, revision)}/request`, { kind: "run" }, 202),
   };
@@ -204,8 +205,12 @@ it("preserves isolated review across service restarts, serializes real decisions
     expect(await git(root, "status", "--porcelain")).toBe("");
     for (const record of [alphaV1, bravoV1]) {
       expect(await git(root, "rev-parse", `${record.version.candidateSha}^1`)).toBe(base);
+      expect(record.target).toEqual({ branch: "main", expectedSha: base, currentSha: base });
       expect(record.version).toMatchObject({ decision: null, application: null, synchronization: null });
     }
+    const alphaDiff = (await http.diff(alpha, 1)).diff;
+    expect(alphaDiff).toContain("+++ b/inventory-alpha.md");
+    expect(alphaDiff).not.toContain("inventory-bravo.md");
     expect(await http.material(alphaV1.version)).toBe(inventory("alpha"));
     expect(await http.material(bravoV1.version)).toBe(inventory("bravo"));
     const worktrees = () => git(root, "worktree", "list", "--porcelain");
@@ -281,6 +286,8 @@ it("preserves isolated review across service restarts, serializes real decisions
       decision: { source: "policy" }, attentionMessageId: null });
     const forward = autoVersion.candidateSha;
     expect(await target()).toBe(forward);
+    expect((await http.detail(alpha, 1)).target).toEqual({ branch: "main", expectedSha: base, currentSha: forward });
+    expect((await http.diff(alpha, 1)).diff).toBe(alphaDiff);
     expect(await reflog(targetRef)).toEqual([forward, base]);
     expect(await readFile(join(root, "inventory-charlie.md"), "utf8")).toBe(inventory("charlie"));
     const autoChecks = (await http.task(charlie)).checks;

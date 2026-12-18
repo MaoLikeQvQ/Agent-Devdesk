@@ -191,12 +191,14 @@ export interface ProposalPreview {
   limited?: boolean;
 }
 
-export interface ProposalReview {
-  scopeId: string;
+export type ProposalReview = {
   changeName: string;
   files: ProposalReviewFile[];
   preview?: ProposalPreview;
-}
+} & (
+  | { scopeId: string; quick?: never }
+  | { scopeId?: never; quick: { baseBranch: string; baseSha: string } }
+);
 export interface Proposal extends Goal {
   id: string;
   review?: ProposalReview;
@@ -237,6 +239,8 @@ export interface Task {
   /** Omitted only by legacy readers/records; the legacy defaults are auto and Web. */
   deliveryPolicy?: DeliveryPolicy;
   verification?: DeliveryVerification;
+  /** A task accepted directly from a small-task scope card runs with TaskLead alone. */
+  solo?: boolean;
   deliverySummary?: DeliverySummary | null;
   status: TaskStatus;
   phase: string;

@@ -16,6 +16,8 @@ export const chat = {
   review: (revision: number) => '查看交付版本 ' + revision,
   answer: '回答', submit: '提交回答', suggested: '推荐', scope: '如需调整范围，请在下方输入修改意见。',
   accept: '创建并执行', update: '确认调整目标', reject: '拒绝', approval: '交付审批', human: '人工审批', auto: '自动审批并合入',
+  acceptSmallTask: '确认范围并执行', smallTaskExecution: '小任务 · TaskLead 独立执行',
+  targetBranch: '目标分支', baseCommit: '基线提交', verification: { web: '网页验收', non_application: '命令验收' },
   unavailable: '文件无法预览', task: '查看任务', receiver: (role: string) => '发送给 ' + role,
   pause: '停止将暂停整个任务', busy: '正在处理', system: '系统', memory: '记忆', approve: '同意',
   operation: { create: '新增', update: '修改', delete: '删除' },

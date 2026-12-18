@@ -91,6 +91,7 @@ export function MarkdownBody({ children }: { children: string }) {
   return <div className="markdown"><Markdown remarkPlugins={[remarkGfm]} components={{
     a: ({ children, href }) => <a href={href} target="_blank" rel="noreferrer">{children}</a>,
     img: ({ alt }) => <span>{alt}</span>,
+    table: ({ node: _node, ...props }) => <div className="markdown-table-scroll"><table {...props} /></div>,
   }}>{children}</Markdown></div>
 }
 

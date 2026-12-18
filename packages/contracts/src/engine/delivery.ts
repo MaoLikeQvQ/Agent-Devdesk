@@ -157,6 +157,11 @@ export interface DeliveryList {
 export interface DeliveryDetail {
   version: DeliveryVersion;
   current: boolean;
+  target?: {
+    branch: string;
+    expectedSha: string;
+    currentSha: string | null;
+  };
   review: {
     canApprove: boolean;
     canRequestChanges: boolean;

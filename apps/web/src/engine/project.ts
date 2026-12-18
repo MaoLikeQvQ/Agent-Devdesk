@@ -18,6 +18,7 @@ import type {
 } from '@agent-devdesk/contracts/engine/delivery.js'
 import { query, segment, type Scope } from './transport'
 import { memory, models, projectResources } from './resources'
+import { knowledge } from './knowledge'
 import { streamEvents, type EngineEvent } from './events'
 
 type Accepted = { accepted: true }
@@ -76,6 +77,7 @@ function taskClient({ read, write, raw }: Scope, id: string, team: ReturnType<ty
     report: (checkId: string, signal?: AbortSignal) => raw(path + '/reports/' + segment(checkId), { signal }),
     deliveries: (signal?: AbortSignal) => read<DeliveryList>(path + '/deliveries', signal),
     delivery: (revision: number, signal?: AbortSignal) => read<DeliveryDetail>(delivery(revision), signal),
+    deliveryDiff: (revision: number, signal?: AbortSignal) => read<{ diff: string; truncated?: boolean }>(delivery(revision) + '/diff', signal),
     evidence: (revision: number, evidenceId: string, download = false, signal?: AbortSignal) =>
       raw(delivery(revision) + '/evidence/' + segment(evidenceId) + (download ? '?download=1' : ''), { signal }),
     decideDelivery: (revision: number, input: DeliveryDecisionInput) =>
@@ -154,6 +156,7 @@ export function projectClient(scope: Scope, id: string, runtimeId: string) {
     models: models(scope),
     resources: projectResources(scope),
     memory: memory(scope),
+    knowledge: knowledge(scope),
     ...fileReader(scope),
     messageCenter: (cursor?: string, signal?: AbortSignal) => read<MessageCenterPage>('/message-center' + query({ cursor }), signal),
     mainSettings: (signal?: AbortSignal) => read<MainSettings>('/main/settings', signal),

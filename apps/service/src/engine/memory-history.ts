@@ -87,8 +87,9 @@ export class MemoryHistory {
     const { records, collections }: MemoryRecords = { records: [], collections: [] };
     const available = new Map<string, boolean>();
     const exists = (entry: MemoryEntry) => {
-      if (!available.has(entry.id)) available.set(entry.id, memory.hasSource(entry));
-      return available.get(entry.id)!;
+      const key = entry.id + ":" + entry.version;
+      if (!available.has(key)) available.set(key, memory.hasSource(entry));
+      return available.get(key)!;
     };
     for (const { payload, ...recipient } of rows.iterate(task ? target.taskId : target.sessionId)) {
       const data: MemoryEvidence = JSON.parse(payload);
@@ -108,7 +109,7 @@ export class MemoryHistory {
         omitted: data.status === "loaded" && data.selection.omitted,
       });
       if (data.status !== "loaded") continue;
-      for (const entry of data.selection.preferences) {
+      for (const entry of [...data.selection.preferences,...(data.selection.knowledge ?? [])]) {
         const id = recipient.id + "-" + entry.id;
         records.push({ ...recipient, id, source: "automatic", entry, available: exists(entry), callId: id });
       }

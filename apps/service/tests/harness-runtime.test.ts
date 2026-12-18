@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { BackgroundModelFailure } from "../src/engine/agents.js";
 import { Runtime } from "../src/engine/runtime.js";
 import { Store } from "../src/engine/store.js";
-import { buildFixtureServer as buildServer } from "./project-server.js";
+import { buildFixtureServer as buildServer, fixtureApi } from "./project-server.js";
 import { attachFixtureRuntime as registerRuntimeRoutes } from "./project-server.js";
 import { loadSettings } from "../src/engine/config.js";
 import { exists } from "../src/engine/engineering.js";
@@ -17,6 +17,73 @@ function fileText(file: ChangeFile) {
     throw new Error(`Expected a text Change file, received ${file.kind}`);
   return file.content;
 }
+
+it("creates a small web task from one current scope card and runs TaskLead without Worker configuration", async () => {
+  const config = testConfig(await gitProject(), await tempDir(), 4310);
+  const store = new Store(":memory:");
+  const goal = { title: "Wrap a table", goal: "Wrap long cells in the existing conversation table", criteria: ["The last column wraps"] };
+  let verificationAttempt: PromiseSettledResult<unknown> | undefined;
+  const controlled = controlledFactory(config, store, async (input, text, signal) => {
+    if (input.role === "main" && text === "Quick fix") {
+      await invoke(input, "propose_small_task", goal, signal);
+    } else if (input.role === "taskLead") {
+      const check = { name: "Test", command: "true" };
+      [verificationAttempt] = await Promise.allSettled([invoke(input, "run_delivery", {
+        goalRevision: 1, candidateCheck: check, mergedCheck: check, message: "fix(chat): wrap table text",
+      }, signal)]);
+    }
+    return "Ready";
+  });
+  const resolveModel = controlled.factory.resolveModel.bind(controlled.factory);
+  const model = vi.spyOn(controlled.factory, "resolveModel").mockImplementation((...args) => {
+    if (args[0] === "worker") throw new Error("Worker is intentionally unconfigured");
+    return resolveModel(...args);
+  });
+  const runtime = new Runtime(config, store, controlled.factory);
+  const app = await buildServer(config, store, { logger: false, snapshot: () => runtime.snapshot() });
+  registerRuntimeRoutes(app, runtime);
+  try {
+    const main = store.sessions()[0]!;
+    const confirm = (proposalId: string) => app.inject({
+      method: "POST", url: `${fixtureApi}/sessions/${main.id}/confirm`, headers: { host: "127.0.0.1:4310" },
+      payload: { proposalId, action: "confirm" },
+    });
+    await runtime.send(main.id, "Quick fix");
+    await waitFor(() => !!store.session(main.id).pendingProposal);
+    const proposal = store.session(main.id).pendingProposal!;
+    const baseSha = (await exec("git", ["rev-parse", "HEAD"], { cwd: config.project })).stdout.trim();
+    expect(proposal).toMatchObject({ ...goal, verification: "web", review: { quick: { baseBranch: "main", baseSha } } });
+    expect(store.listTasks()).toEqual([]);
+    expect(await exists(join(config.project, ".agent-devdesk/worktrees"))).toBe(false);
+    expect(fileText(await runtime.readProposalFile(main.id, proposal.id, "proposal.md"))).toContain(goal.criteria[0]);
+
+    await exec("git", ["-c", "user.name=Test", "-c", "user.email=test@localhost", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "Advance baseline"], { cwd: config.project });
+    const stale = await confirm(proposal.id);
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json()).toMatchObject({ code: "PROPOSAL_BASE_CHANGED" });
+    expect(store.listTasks()).toEqual([]);
+    expect(await exists(join(config.project, ".agent-devdesk/worktrees"))).toBe(false);
+
+    const fresh = await runtime.publishSmallTaskProposal(main.id, goal);
+    const created = await confirm(fresh.proposalId);
+    expect(created.statusCode).toBe(202);
+    expect(created.json()).toMatchObject({ solo: true, verification: "web", deliveryPolicy: { evidenceRequired: true, approval: "human" }, criteria: goal.criteria });
+    expect((await confirm(fresh.proposalId)).json()).toMatchObject({ code: "PROPOSAL_CHANGED" });
+    await waitFor(() => controlled.inputs.some(input => input.role === "taskLead"));
+    const tools = controlled.inputs.find(input => input.role === "taskLead")!.tools.map(tool => tool.name);
+    expect(tools).toContain("run_delivery");
+    expect(tools).toContain("submit_delivery");
+    expect(tools).not.toContain("delegate_worker");
+    expect(model.mock.calls.some(([role]) => role === "worker")).toBe(false);
+    await waitFor(() => verificationAttempt !== undefined);
+    expect(verificationAttempt).toMatchObject({ status: "rejected", reason: { code: "PREVIEW_REQUIRED" } });
+  } finally {
+    await app.close();
+    await runtime.close();
+    store.close();
+    await Promise.all([config.project, config.dataDir].map(path => rm(path, { recursive: true, force: true })));
+  }
+}, 60_000);
 
 it("binds a published plan to its confirmed scope, session and exact task checklist", async () => {
   const config = testConfig(await gitProject(), await tempDir(), 4310);

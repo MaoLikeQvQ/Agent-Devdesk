@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { createWriteStream, existsSync, mkdirSync, openSync, closeSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -9,20 +10,72 @@ import { initializeAgentProcessEnvironment } from "./engine/agent-environment.js
 import { checkSystemGit } from "./engine/git-executor.js";
 import { createApi } from "./http/api.js";
 
-function processLock(data: string) {
+function processAlive(pid: number) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+    return true;
+  }
+}
+
+function inspectUnixProcess(pid: number): { ppid: number; command: string } | undefined {
+  if (process.platform === "win32") return undefined;
+  try {
+    const line = execFileSync("/bin/ps", ["-o", "ppid=,command=", "-p", String(pid)], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    const match = line.match(/^(\d+)\s+([\s\S]+)$/);
+    if (!match) return undefined;
+    return { ppid: Number(match[1]), command: match[2] };
+  } catch {
+    return undefined;
+  }
+}
+
+async function waitUntilExited(pid: number, timeoutMs: number) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!processAlive(pid)) return true;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  return !processAlive(pid);
+}
+
+async function processLock(data: string, managed: boolean) {
   const file = join(data, "service.pid");
   try {
-    const pid = Number(readFileSync(file, "utf8"));
-    if (Number.isSafeInteger(pid) && pid > 0) {
-      try { process.kill(pid, 0); } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+    const pid = Number(readFileSync(file, "utf8").trim());
+    if (!Number.isSafeInteger(pid) || pid <= 0) {
+      rmSync(file, { force: true });
+    } else if (!processAlive(pid)) {
+      rmSync(file, { force: true });
+    } else if (pid !== process.pid) {
+      const info = inspectUnixProcess(pid);
+      const isDevdeskService = info ? /(?:dist\/server\.js|src\/server\.ts)/.test(info.command) : false;
+      if (info && !isDevdeskService) {
+        // 系统已将该 PID 复用给其他无关进程，属于陈旧锁文件
+        rmSync(file, { force: true });
+      } else if (isDevdeskService && (info!.ppid === 1 || managed)) {
+        // 残留孤儿服务进程或桌面单实例模式下遗留的旧服务：优雅回收后再接管
+        try { process.kill(pid, "SIGTERM"); } catch { /* 已退出 */ }
+        if (!(await waitUntilExited(pid, 3000))) {
+          try { process.kill(pid, "SIGKILL"); } catch { /* 已退出 */ }
+          await waitUntilExited(pid, 1000);
+        }
         rmSync(file, { force: true });
       }
     }
   } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   const fd = openSync(file, "wx", 0o600);
   try { writeFileSync(fd, String(process.pid)); } finally { closeSync(fd); }
-  return () => { if (readFileSync(file, "utf8") === String(process.pid)) rmSync(file, { force: true }); };
+  return () => {
+    try {
+      if (readFileSync(file, "utf8").trim() === String(process.pid)) rmSync(file, { force: true });
+    } catch { /* 忽略锁文件已被清理的情况 */ }
+  };
 }
 
 async function main() {
@@ -31,7 +84,7 @@ async function main() {
   const token = process.env.AGENT_DEVDESK_TOKEN;
   delete process.env.AGENT_DEVDESK_TOKEN;
   mkdirSync(data, { recursive: true, mode: 0o700 });
-  const unlock = processLock(data);
+  const unlock = await processLock(data, managed);
   let store: Store | undefined;
   let log: ReturnType<typeof createWriteStream> | undefined;
   try {
