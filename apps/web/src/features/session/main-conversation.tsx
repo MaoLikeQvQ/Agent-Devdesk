@@ -11,11 +11,14 @@ import { MessageAttachments } from './attachments'
 import { MainActivity } from './activity'
 import { SessionAccessMode, useSessionApprovalMode } from './access-mode'
 import { SessionModel } from './session-model'
+import { ContextPanel, useContextCommand, sessionMetrics } from './context-panel'
+import { contextCopy } from './context-zh-CN'
 import { SessionStatusBar } from './session-status-bar'
-import { PromptInput } from './prompt-input'
+import { SuggestedPrompt } from '../runtime/chat/suggested-prompt'
+import { contextCommands, referencesForSend } from '../runtime/chat/references'
 import { SessionMemory } from '../resources/session-memory'
 import { PreviewControls } from '../previews/PreviewControls'
-import { CopyMessage, useMessageScroll } from './message-controls'
+import { CopyMessage, MessageViewport, useMessageScroll } from './message-controls'
 
 type Operation = { action: 'messages' | 'queue'; body: Draft } |
   { action: Exclude<Parameters<typeof api.discuss>[1], 'messages' | 'queue'>; body: object }
@@ -30,16 +33,21 @@ export function MainConversation({ id, tasks, openTask, openLead, awaiting, conn
   openModels: () => void
 }) {
   const client = useQueryClient()
+  const [command, onContext] = useContextCommand()
   const queryKey = ['discussion', id]
   const query = useQuery({ queryKey, queryFn: ({ signal }) => api.discussion(id, signal),
     refetchInterval: query => query.state.data?.busy ? 500 : 6000 })
-  const { draft, edit, setFiles, clear } = useDraft(id)
+  const { draft, save, setFiles, clear } = useDraft(id)
   const [approvalMode, setApprovalMode] = useSessionApprovalMode(id)
   const [review, setReview] = useState<string>()
   const { messages, scope, proposal, busy, activity, error, queued = [] } = query.data ?? {}
   const scroll = useMessageScroll([messages?.length, busy, activity?.total, activity?.stream?.length, error, scope?.id, proposal?.id].join('/'))
   const mutation = useMutation({
-    mutationFn: async ({ action, body }: Operation) => api.discuss(id, action, action === 'messages' || action === 'queue' ? await messageBody(body) : body),
+    mutationFn: async ({ action, body }: Operation) => {
+      const input = action === 'messages' || action === 'queue'
+        ? { ...await messageBody(body), references: referencesForSend(body) } : body
+      return api.discuss(id, action, input)
+    },
     onSuccess: async (detail, { action, body }) => {
       if (action === 'messages' || action === 'queue') clear(body)
       setReview(undefined)
@@ -60,7 +68,7 @@ export function MainConversation({ id, tasks, openTask, openLead, awaiting, conn
   }
   const lastNotice = new Map(messages.filter(item => item.taskId).map(item => [item.taskId, item.id]))
   return <section className="conversation main-conversation" aria-label={copy.chatWindow}>
-    <div className="conversation-scroll" ref={scroll.ref} onScroll={scroll.onScroll}>
+    <MessageViewport {...scroll.list}>
       {!messages.length && <h2 className="discussion-empty">{projectId ? copy.mainWelcome : copy.ungroupedWelcome}</h2>}
       {messages.map(message => {
         const task = message.taskId && lastNotice.get(message.taskId) === message.id
@@ -105,7 +113,7 @@ export function MainConversation({ id, tasks, openTask, openLead, awaiting, conn
         <MainActivity activity={activity} label={activity.stream ? copy.streamInProgress : copy.discussionBusy[busy]} />
         {activity.stream && <MarkdownBody>{activity.stream}</MarkdownBody>}
       </article> : <Loading label={copy.discussionBusy[busy]} />)}
-    </div>
+    </MessageViewport>
     <div className="composer-wrap">
       {scroll.control}
       <ErrorBox error={mutation.error ?? query.error ?? error} />
@@ -118,14 +126,22 @@ export function MainConversation({ id, tasks, openTask, openLead, awaiting, conn
             onClick={() => mutation.mutate({ action: 'queued', body: { queueId: item.id, action: 'discard' } })}><X size={14} /></IconButton>
         </div>)}
       </div>}
-      <PromptInput autoFocus value={draft.text} files={draft.files} onFilesChange={setFiles} onValueChange={edit} onSubmit={submit}
+      <SuggestedPrompt autoFocus draft={draft} save={save} clear={clear} scope={id} onFilesChange={setFiles} onSubmit={submit}
+        commands={contextCommands} onCommand={onContext}
+        candidates={(kind, q, signal) => api.discussionCandidates(id, kind, q, signal)}
         queue={busy === 'chat'} ungrouped={projectId === null}
         accessControl={<SessionAccessMode value={approvalMode} onChange={setApprovalMode} disabled={pending} />}
         sessionModel={<SessionModel detail={query.data} connections={connections} disabled={pending} openModels={openModels}
           change={preferences => mutation.mutate({ action: 'preferences', body: preferences })} />}
-        disabled={mutation.isPending} label={projectId ? copy.mainInput : copy.ungroupedInput} placeholder={messages.length ? copy.continueChat : projectId ? copy.mainPlaceholder : copy.ungroupedInput}
+        disabled={mutation.isPending} label={projectId ? copy.mainInput : copy.ungroupedInput} placeholder={projectId ? copy.mainPlaceholder : messages.length ? copy.continueChat : copy.ungroupedInput}
         onStop={busy ? () => mutation.mutate({ action: 'cancel', body: {} }) : undefined} />
-      <SessionStatusBar stats={query.data.stats} />
+      <SessionStatusBar stats={query.data.stats} onContext={() => onContext('context')} />
+      {command && <ContextPanel key={id} command={command} open={onContext}
+        data={sessionMetrics(query.data)} busy={pending || !!queued.length}
+        compact={signal => api.compact(id, signal)} refresh={() => void query.refetch()}>
+        {projectId ? <SessionMemory projectId={projectId} sessionId={id} busy={!!busy} onUpdate={scroll.follow} empty={contextCopy.noMemory} />
+          : <p>{contextCopy.noProject}</p>}
+      </ContextPanel>}
     </div>
     {proposal && scope && review === proposal.id && <ProposalReview title={scope.title} proposal={proposal} pending={pending} error={mutation.error}
       defaultManual={approvalMode !== 'full'}

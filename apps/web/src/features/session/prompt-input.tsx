@@ -14,7 +14,7 @@ type PromptInputProps = {
   onFilesChange: (files: File[]) => void
   onValueChange: (value: string, field: HTMLTextAreaElement) => void
   suggestions?: Pick<TextareaHTMLAttributes<HTMLTextAreaElement>,
-    'onSelect' | 'onBlur' | 'onKeyDown' | 'aria-controls' | 'aria-activedescendant' | 'aria-autocomplete'>
+    'onSelect' | 'onBlur' | 'onKeyDown' | 'onCompositionStart' | 'onCompositionEnd' | 'aria-controls' | 'aria-activedescendant' | 'aria-autocomplete'>
   onSubmit: () => void
   onStop?: () => void
   queue?: boolean
@@ -53,17 +53,32 @@ export function PromptInput({ value, files, onFilesChange, onValueChange, onSubm
 
   useLayoutEffect(() => {
     const field = textareaRef.current
-    if (!field) return
-    function adjustHeight() {
-      if (!field) return
+    const wrapper = field?.parentElement
+    if (!field || !wrapper) return
+    const adjustHeight = () => {
+      // 测量时保留输入框原有占位，避免临时缩短输入框把消息列表的滚动位置挤上去。
+      wrapper.style.height = wrapper.offsetHeight + 'px'
+      field.style.flex = 'none'
       field.style.height = 'auto'
       field.style.height = Math.min(field.scrollHeight, 176) + 'px'
+      field.style.flex = ''
+      wrapper.style.height = ''
     }
     adjustHeight()
-    const observer = new ResizeObserver(adjustHeight)
+    let width = field.clientWidth
+    let frame = 0
+    const observer = new ResizeObserver(() => {
+      if (width === field.clientWidth) return
+      width = field.clientWidth
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(adjustHeight)
+    })
     observer.observe(field, { box: 'border-box' })
-    return () => observer.disconnect()
-  }, [value])
+    return () => {
+      observer.disconnect()
+      cancelAnimationFrame(frame)
+    }
+  }, [value, props.placeholder])
 
   function addFiles(incoming: File[]) {
     if (!incoming.length || disabled || reading) return
@@ -143,7 +158,8 @@ export function PromptInput({ value, files, onFilesChange, onValueChange, onSubm
     }} />
     {fileError && <p role="alert" className="composer-error">{fileError}</p>}
     <TextArea {...props} {...suggestions} maxLength={maxLength} aria-description={copy.messageHint} aria-label={label} ref={textareaRef} rows={1} value={value} disabled={disabled}
-      onCompositionStart={() => { composing.current = true }} onCompositionEnd={() => { composing.current = false }}
+      onCompositionStart={event => { composing.current = true; suggestions?.onCompositionStart?.(event) }}
+      onCompositionEnd={event => { composing.current = false; suggestions?.onCompositionEnd?.(event) }}
       onChange={event => { setFileError(''); onValueChange(event.target.value, event.currentTarget) }}
       onKeyDown={event => {
         if (composing.current || event.nativeEvent.isComposing || event.keyCode === 229) return

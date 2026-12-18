@@ -9,8 +9,8 @@ import './resources.css'
 
 type Data = { proposals: MemoryProposal[]; usage: ResourceUse[] }
 
-export function SessionMemory({ projectId, sessionId, busy, onUpdate }: {
-  projectId: string; sessionId: string; busy: boolean; onUpdate: () => void
+export function SessionMemory({ projectId, sessionId, busy, onUpdate, empty }: {
+  projectId: string; sessionId: string; busy: boolean; onUpdate: () => void; empty?: string
 }) {
   const query = useQuery({
     queryKey: ['resources', 'session-memory', projectId, sessionId, busy],
@@ -23,7 +23,7 @@ export function SessionMemory({ projectId, sessionId, busy, onUpdate }: {
   const usage = records.filter(item => item.source !== 'memoryCollection' || item.collection !== 'empty' || item.omitted)
   const failures = usage.filter(item => item.collection === 'failed').length
   useLayoutEffect(onUpdate, [onUpdate, proposals.length, usage.length, query.error])
-  if (!proposals.length && !usage.length && !query.error) return null
+  if (!proposals.length && !usage.length && !query.error) return empty ? <p>{query.isPending ? null : empty}</p> : null
   return <div className="resource-stack session-memory">
     <ErrorBox error={query.error} />
     {!!proposals.length && <Review proposals={proposals} editing={false} />}

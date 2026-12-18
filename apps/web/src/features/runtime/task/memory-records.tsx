@@ -31,7 +31,7 @@ export function TaskMemory({ ctx }: { ctx: Context }) {
   return <Records data={query.data} />
 }
 
-function Records({ data: { records, collections } }: { data: MemoryRecords }) {
+export function Records({ data: { records, collections } }: { data: MemoryRecords }) {
   const bodies = records.filter(record => record.source !== 'index')
   const index = records.filter(record => record.source === 'index')
   return <div className="runtime-memory-history">

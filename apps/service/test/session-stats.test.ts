@@ -252,6 +252,17 @@ test("collectMainSessionStats parses transcript metrics, costs, context, previou
   assert.equal(updated.context.lastStep?.outputTokensPerSecond, undefined);
   assert.equal(updated.context.currentTokens, 6_100);
   assert.equal(updated.context.peakTokens, 6_100);
+
+  const compact = jsonlLine({
+    type: "compaction", id: "c1", parentId: "a3", timestamp: "2026-12-18T01:00:27.000Z",
+    firstKeptEntryId: "u3", tokensBefore: 6100, summary: "完成检查，保留最后一轮。",
+  });
+  await writeFile(file, makeTranscriptLines({ includeThirdStep: true }) + "\n" + compact + "\n", "utf8");
+  const compressed = collectMainSessionStats(store, data, detail);
+  assert.equal(compressed.context.estimated, true);
+  assert.ok(compressed.context.currentTokens > 0 && compressed.context.currentTokens < 6100);
+  assert.equal(compressed.context.peakTokens, 6100);
+  assert.equal(compressed.tokens.total, 15_100);
 });
 
 test("collectTaskSessionStats aggregates TaskLead runs and transcript metrics", async t => {

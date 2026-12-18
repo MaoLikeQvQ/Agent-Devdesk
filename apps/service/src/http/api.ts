@@ -1,4 +1,5 @@
-import { MessageInput, messageBodyLimit, prepareAttachments } from "../domain/attachments.js";
+import { discussionCandidates } from "../workflow/discussion-references.js";
+import { MainMessageInput, MessageInput, messageBodyLimit, prepareAttachments } from "../domain/attachments.js";
 import type { FileChange, MainLive } from "@agent-devdesk/contracts";
 import { requestDeliveryChanges } from "../workflow/delivery-feedback.js";
 import { readMaterial } from "../workflow/delivery-materials.js";
@@ -138,10 +139,14 @@ export function createApi(workflow: Workflow, token?: string, logger: false | Wr
   const { discussions } = workflow;
   const liveClients = new Set<(event: MainLive) => void>();
   discussions.emit = event => liveClients.forEach(send => send(event));
+  app.get("/api/sessions/:id/candidates", request => {
+    const { kind, q } = z.object({ kind: z.enum(["file", "skill"]), q: z.string().max(500).default("") }).parse(request.query);
+    return discussionCandidates(store, TaskPath.parse(request.params).id, kind, q);
+  });
   app.post("/api/sessions/:id/queue", { bodyLimit: messageBodyLimit }, async request => {
     const { id } = TaskPath.parse(request.params);
-    const { text, attachments } = MessageInput.parse(request.body);
-    return discussions.queue(id, text, await prepareAttachments(attachments));
+    const { text, attachments, references } = MainMessageInput.parse(request.body);
+    return discussions.queue(id, text, await prepareAttachments(attachments), references);
   });
   app.post("/api/sessions/:id/queued", request => {
     const { queueId, action } = z.object({ queueId: Id, action: z.enum(["discard", "resume"]) }).parse(request.body);
@@ -150,6 +155,16 @@ export function createApi(workflow: Workflow, token?: string, logger: false | Wr
   app.put("/api/sessions/:id/name", request => {
     const { name, nameVersion } = z.object({ name: z.string(), nameVersion: z.number().int().nonnegative() }).strict().parse(request.body);
     return store.renameSession(TaskPath.parse(request.params).id, name, nameVersion);
+  });
+  app.post("/api/sessions/:id/compact", async (request, reply) => {
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    reply.raw.once("close", cancel);
+    try {
+      return await discussions.compact(TaskPath.parse(request.params).id, controller.signal);
+    } finally {
+      reply.raw.off("close", cancel);
+    }
   });
   app.get("/api/sessions/:id", request => discussions.detail(TaskPath.parse(request.params).id));
   const preferences = RoleConfig.pick({ connectionId: true, thinkingLevel: true }).strict();
@@ -161,8 +176,8 @@ export function createApi(workflow: Workflow, token?: string, logger: false | Wr
   });
   app.post("/api/sessions/:id/messages", { bodyLimit: messageBodyLimit }, async request => {
     const { id } = TaskPath.parse(request.params);
-    const { text, attachments } = MessageInput.parse(request.body);
-    return discussions.message(id, text, await prepareAttachments(attachments));
+    const { text, attachments, references } = MainMessageInput.parse(request.body);
+    return discussions.message(id, text, await prepareAttachments(attachments), references);
   });
   app.post("/api/sessions/:id/plan", request => {
     const { scopeId, draftId } = z.object({ scopeId: Id, draftId: Id.optional() }).parse(request.body);
@@ -431,6 +446,7 @@ export function createApi(workflow: Workflow, token?: string, logger: false | Wr
     const sameConnection = previous.baseUrl === model.baseUrl;
     store.setModel({
       ...model, apiKey: model.apiKey ?? (sameConnection ? previous.apiKey : ""),
+      costProtection: model.costProtection ?? (sameConnection ? previous.costProtection : undefined),
       contextWindow: model.contextWindow === undefined && sameConnection && model.modelId === previous.modelId ? previous.contextWindow : model.contextWindow,
       pricing: model.pricing === undefined && sameConnection && model.modelId === previous.modelId ? previous.pricing : model.pricing ?? undefined,
     });
@@ -454,6 +470,7 @@ export function createApi(workflow: Workflow, token?: string, logger: false | Wr
     const sameConnection = previous.baseUrl === input.baseUrl;
     const saved = store.saveConnection({
       ...input, id, apiKey: input.apiKey ?? (sameConnection ? previous.apiKey : ""),
+      costProtection: input.costProtection ?? (sameConnection ? previous.costProtection : undefined),
       contextWindow: input.contextWindow === undefined && sameConnection && input.modelId === previous.modelId ? previous.contextWindow : input.contextWindow,
       pricing: input.pricing === undefined && sameConnection && input.modelId === previous.modelId ? previous.pricing : input.pricing ?? undefined,
     });

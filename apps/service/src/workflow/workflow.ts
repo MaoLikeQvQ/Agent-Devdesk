@@ -45,6 +45,7 @@ export class Workflow {
   private readonly answers = new Map<string, (answer: string | AgentContext) => void>();
   private closing = false;
   readonly discussions: Discussions;
+  compute?: import('../compute/service.js').ComputeService;
   constructor(
     readonly store: Store,
     readonly data: string,
@@ -421,6 +422,7 @@ export class Workflow {
         mkdirSync(cwd, { mode: 0o700 });
       }
       const output = await this.engines.agent({
+        compute: this.compute, projectId: task.projectId,
         role: id, instructions: [role.instructions, finish ? "" : resources.instructions].filter(Boolean).join("\n\n"), prompt: prompt + (history ? (questionOnly ? "\n\n当前追问\n" : "\n\n用户补充需求\n") + history : "") + context.text,
         images: context.images,
         cwd, sessionDir, model, proposalDir, ...session, leadTools: turn, runtime,
@@ -459,7 +461,7 @@ export class Workflow {
         extensionPaths: questionOnly || verifyOnly || finish ? [] : resolveHarness(role), tools: role.tools,
         recordUsage: this.store.usage.record, prices: this.store.prices,
         askUser: worker || questionOnly || verifyOnly || finish ? undefined : question => this.askUser(task.id, runId, id, question, signal),
-      }, signal, (kind, text, data) => {
+      }, signal, (kind, text, data, trace) => {
         if (signal.aborted || (kind !== "agent.output_delta" && !sameGoal())) return;
         if (kind === "agent.session_started" && data && typeof data === "object" && "sessionId" in data && typeof data.sessionId === "string") {
           record.sessionId = data.sessionId;
@@ -475,7 +477,7 @@ export class Workflow {
           return;
         }
         flush();
-        const safeData = data === undefined ? { runId } : JSON.parse(this.redact(JSON.stringify({ runId, detail: data })));
+        const safeData = data === undefined && !trace ? { runId } : JSON.parse(this.redact(JSON.stringify({ runId, detail: data, trace })));
         this.store.event(task.id, kind, this.redact(text).slice(-18_000), safeData, id);
       });
       signal.throwIfAborted();

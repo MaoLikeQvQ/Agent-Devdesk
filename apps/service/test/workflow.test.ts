@@ -759,11 +759,14 @@ test("Main streams, drains queued attachments in order, and leaves unsent work p
     let release = Promise.withResolvers<void>();
     const { Discussions } = await import("../src/workflow/discussions.js");
     const discussions = new Discussions(f.store, f.project, async (input, signal, emit) => {
+      const trace = { id: "local", kind: "tool", name: "grep", pattern: "queue", path: "." } as const;
+      emit("agent.tool_started", "搜索", { tool: "grep", args: "private" }, { ...trace, status: "running" });
       emit("agent.output_delta", "已读取");
       if (input.prompt.includes("当前用户消息\n等一下")) {
         await Promise.race([release.promise, new Promise<void>((_, reject) =>
           signal.addEventListener("abort", () => reject(signal.reason), { once: true }))]);
       }
+      emit("agent.tool_completed", "private", { tool: "grep" }, { ...trace, status: "completed", count: 1 });
       replies.push(input.prompt);
       return "完整回复";
     }, () => assert.fail(), text => text);
@@ -776,6 +779,7 @@ test("Main streams, drains queued attachments in order, and leaves unsent work p
     discussions.message(id, "等一下");
     await Promise.resolve();
     assert.equal(discussions.detail(id).activity?.stream, "已读取");
+    assert.equal(discussions.detail(id).activity?.trace?.[0]?.status, "running");
     const { prepareAttachments } = await import("../src/domain/attachments.js");
     const files = await prepareAttachments([{ name: "notes.txt", data: Buffer.from("queue-test").toString("base64") }]);
     discussions.queue(id, "第二条", files);
@@ -783,6 +787,9 @@ test("Main streams, drains queued attachments in order, and leaves unsent work p
     release.resolve();
     await idle();
     assert.equal(replies.length, 3);
+    const saved = discussions.detail(id).messages.at(-1)?.activity;
+    assert.deepEqual(saved?.trace, [{ id: "local", kind: "tool", name: "grep", pattern: "queue", path: ".", status: "completed", count: 1 }]);
+    assert.doesNotMatch(JSON.stringify(saved), /private/);
     assert.match(replies[1], /queue-test/);
     assert.match(replies[2], /当前用户消息\n第三条/);
     assert.deepEqual(live, ["已读取", "已读取", "已读取"]);

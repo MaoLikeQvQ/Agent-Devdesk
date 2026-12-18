@@ -99,6 +99,9 @@ function Context({ project, refresh, settings }: Props & { settings: ModelSettin
     </div>
     <label className="runtime-row"><Checkbox checked={context.autoCompact}
       onCheckedChange={value => set({ ...context, autoCompact: value === true })} />{t.compact}</label>
+    <label className="runtime-row"><Checkbox disabled={!context.autoCompact} checked={context.costProtection !== false}
+      onCheckedChange={value => set({ ...context, costProtection: value === true })} />{t.costProtection}</label>
+    <small>{t.costProtectionHint}</small>
     <Button onClick={() => run(() => project.models.assign({ expectedRevision: settings.revision, context }))}>{t.save}</Button>
   </>}</Actions>
 }

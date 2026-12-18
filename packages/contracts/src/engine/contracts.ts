@@ -1,3 +1,4 @@
+import type { SessionTrace } from "./trace.js";
 import { z } from "zod";
 
 export interface SkillUsageRecord {
@@ -293,7 +294,7 @@ export interface ReplyActivity {
   sessionId: string;
   thinkingLevel: ThinkingLevel | null;
   status: "running" | "completed" | "paused" | "failed";
-  events: { kind: ReplyActivityKind; tool?: ReplyTool; reason?: ReplyFailureReason }[];
+  events: { kind: ReplyActivityKind; tool?: ReplyTool; reason?: ReplyFailureReason; trace?: SessionTrace }[];
   message?: Message;
 }
 export interface Message {

@@ -1,7 +1,7 @@
 import { Badge, Button, ContextMenu, Dialog, IconButton, Select } from '@radix-ui/themes'
 import { CircleAlert, LoaderCircle, X } from 'lucide-react'
 import type { ReactElement, ReactNode } from 'react'
-import Markdown from 'react-markdown'
+import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { copy, statusLabel } from '../i18n/zh-CN'
 import type { TaskStatus } from '../api/types'
@@ -87,12 +87,15 @@ export function Choice({ label, value, onChange, options, placeholder, disabled 
   </Select.Root>
 }
 
+// 流式更新时保留表格节点，避免重挂载改变会话和表格的滚动位置。
+const markdownComponents: Components = {
+  a: ({ children, href }) => <a href={href} target="_blank" rel="noreferrer">{children}</a>,
+  img: ({ alt }) => <span>{alt}</span>,
+  table: ({ node: _node, ...props }) => <div className="markdown-table-scroll"><table {...props} /></div>,
+}
+
 export function MarkdownBody({ children }: { children: string }) {
-  return <div className="markdown"><Markdown remarkPlugins={[remarkGfm]} components={{
-    a: ({ children, href }) => <a href={href} target="_blank" rel="noreferrer">{children}</a>,
-    img: ({ alt }) => <span>{alt}</span>,
-    table: ({ node: _node, ...props }) => <div className="markdown-table-scroll"><table {...props} /></div>,
-  }}>{children}</Markdown></div>
+  return <div className="markdown"><Markdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{children}</Markdown></div>
 }
 
 export function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {

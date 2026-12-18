@@ -1,3 +1,7 @@
+import { contextPolicy, defaultContext } from "@agent-devdesk/contracts/engine/model-settings.js";
+import { openAIStandardRate } from "@agent-devdesk/contracts/engine/long-context.js";
+import { getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
+import { isSplitSummary, quoteRequest } from "./model-usage.js";
 import type {
   MainActivity,
   MainDetail,
@@ -7,7 +11,9 @@ import type {
   SessionStats,
   TaskDetail,
 } from "@agent-devdesk/contracts";
-import { parseSessionEntries } from "@earendil-works/pi-coding-agent";
+import { messageBreakdown, recentBudget } from "./session-context.js";
+import { hasCompactableEntries } from "../engine/context-budget.js";
+import { buildSessionProjection, parseSessionEntries } from "@earendil-works/pi-coding-agent";
 import { readFileSync, statSync } from "node:fs";
 import type { RoleId } from "../domain/domain.js";
 import type { Store } from "../storage/store.js";
@@ -34,11 +40,15 @@ type ParsedTranscript = {
   output: number;
   reasoning?: number;
   lastModelId?: string;
+  postCompactTokens?: number;
+  breakdown?: SessionStats["context"]["breakdown"];
+  compactable?: boolean;
   lastContextTokens: number;
   lastStep?: SessionStats["context"]["lastStep"];
   byModel: Map<string, ModelBucket>;
   modelSteps: Array<{
     modelId: string;
+    splitSummary?: boolean;
     input: number;
     output: number;
     cacheRead: number;
@@ -46,7 +56,7 @@ type ParsedTranscript = {
   }>;
 };
 
-type CacheEntry = { mtimeMs: number; size: number; parsed: ParsedTranscript };
+type CacheEntry = { keep: number; mtimeMs: number; size: number; parsed: ParsedTranscript };
 const transcriptCache = new Map<string, CacheEntry>();
 
 function safeTokenCount(value: unknown): number {
@@ -70,7 +80,7 @@ function emptyTranscript(): ParsedTranscript {
 }
 
 /** 解析单个会话 JSONL 记录并按文件 mtime/size 缓存，避免高频轮询重复解析 */
-function parseTranscriptFile(filePath: string | undefined): ParsedTranscript {
+function parseTranscriptFile(filePath: string | undefined, keep: number): ParsedTranscript {
   if (!filePath) return emptyTranscript();
   let stat: ReturnType<typeof statSync> | undefined;
   try {
@@ -81,7 +91,7 @@ function parseTranscriptFile(filePath: string | undefined): ParsedTranscript {
   if (!stat || !stat.isFile()) return emptyTranscript();
 
   const cached = transcriptCache.get(filePath);
-  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+  if (cached && cached.keep === keep && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
     return cached.parsed;
   }
 
@@ -98,6 +108,7 @@ function parseTranscriptFile(filePath: string | undefined): ParsedTranscript {
 
   try {
     const entries = parseSessionEntries(content);
+    let compacted = false;
     for (const entry of entries) {
       if (!entry || entry.type === "session") continue;
 
@@ -132,6 +143,7 @@ function parseTranscriptFile(filePath: string | undefined): ParsedTranscript {
             reasoningSum += u.reasoning;
           }
 
+          if (stepTotal > 0) compacted = false;
           const stepInput = input + cacheRead + cacheWrite;
           const stepContext = Math.max(stepInput + output, stepTotal);
           const stepModel = typeof msg.model === "string" && msg.model.trim() ? msg.model.trim() : "";
@@ -166,6 +178,7 @@ function parseTranscriptFile(filePath: string | undefined): ParsedTranscript {
         continue;
       }
 
+      if (entry.type === "compaction") compacted = true;
       if ((entry.type === "compaction" || entry.type === "branch_summary") && entry.usage) {
         const u = entry.usage;
         const input = safeTokenCount(u.input);
@@ -180,9 +193,14 @@ function parseTranscriptFile(filePath: string | undefined): ParsedTranscript {
         parsed.cacheWrite += cacheWrite;
         parsed.output += output;
         parsed.total += stepTotal;
-        parsed.modelSteps.push({ modelId: "", input, output, cacheRead, cacheWrite });
+        parsed.modelSteps.push({ modelId: "", input, output, cacheRead, cacheWrite, splitSummary: isSplitSummary(entry) });
       }
     }
+    // Cache only the counts. A usage block from before compaction is stale.
+    const projection = buildSessionProjection(entries.filter(entry => entry.type !== "session"));
+    parsed.breakdown = messageBreakdown(projection);
+    parsed.compactable = entries.at(-1)?.type !== "compaction" && hasCompactableEntries(projection, keep);
+    if (compacted) parsed.postCompactTokens = Object.values(parsed.breakdown).reduce((sum, value) => sum + value, 0);
   } catch {
     return emptyTranscript();
   }
@@ -193,7 +211,7 @@ function parseTranscriptFile(filePath: string | undefined): ParsedTranscript {
     const oldestKey = transcriptCache.keys().next().value;
     if (oldestKey) transcriptCache.delete(oldestKey);
   }
-  transcriptCache.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, parsed });
+  transcriptCache.set(filePath, { keep, mtimeMs: stat.mtimeMs, size: stat.size, parsed });
   return parsed;
 }
 
@@ -201,6 +219,8 @@ type ResolvedModelMeta = {
   modelId: string;
   contextWindow: number;
   hostname: string;
+  baseUrl: string;
+  costProtection?: boolean;
   pricing?: ModelPricing;
 };
 
@@ -221,36 +241,18 @@ function safeResolveRoleModel(
     } catch {
       hostname = "";
     }
+    const provider = model.protocol === "anthropic-messages" ? "anthropic" : "openai";
     return {
       modelId,
-      contextWindow: model.contextWindow && model.contextWindow > 0 ? model.contextWindow : DEFAULT_CONTEXT_WINDOW,
+      contextWindow: model.contextWindow ?? getBuiltinModels(provider).find(item => item.id === modelId)?.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
+      baseUrl: model.baseUrl,
+      costProtection: model.costProtection,
       hostname,
       pricing: model.pricing,
     };
   } catch {
-    return { modelId: fallbackModelId, contextWindow: DEFAULT_CONTEXT_WINDOW, hostname: "" };
+    return { modelId: fallbackModelId, contextWindow: DEFAULT_CONTEXT_WINDOW, hostname: "", baseUrl: "" };
   }
-}
-
-function stepCostUsd(
-  step: ParsedTranscript["modelSteps"][number],
-  pricing: ModelPricing | undefined,
-): number | null {
-  if (!pricing) return null;
-  const units = {
-    input: step.input,
-    output: step.output,
-    cacheRead: step.cacheRead,
-    cacheWrite: step.cacheWrite,
-  };
-  let dollars = 0;
-  for (const key of ["input", "output", "cacheRead", "cacheWrite"] as const) {
-    const tokens = units[key];
-    const rate = pricing[key];
-    if (tokens > 0 && rate === undefined) return null;
-    dollars += tokens * (rate ?? 0) / 1_000_000;
-  }
-  return dollars;
 }
 
 function computeCosts(
@@ -267,17 +269,17 @@ function computeCosts(
 
   for (const step of parsed.modelSteps) {
     const stepModel = step.modelId || meta.modelId;
-    const pricing = stepModel === meta.modelId && meta.pricing
-      ? meta.pricing
-      : stepModel ? store.prices.lookupCached(stepModel, meta.hostname) : undefined;
-    const cost = stepCostUsd(step, pricing);
-    if (cost !== null) {
+    const model = stepModel === meta.modelId ? meta : undefined;
+    const pricing = model?.pricing ?? (model && openAIStandardRate(model.modelId, model.baseUrl))
+      ?? (stepModel ? store.prices.lookupCached(stepModel, meta.hostname) : undefined);
+    const { usd, cacheSavedUsd } = quoteRequest(step, model, pricing);
+    if (usd !== null) {
       anyCostPriced = true;
-      totalCost += cost;
+      totalCost += usd;
     }
-    if (pricing?.input !== undefined && pricing?.cacheRead !== undefined && step.cacheRead > 0) {
+    if (cacheSavedUsd !== null) {
       anySavedPriced = true;
-      totalSaved += step.cacheRead * Math.max(0, pricing.input - pricing.cacheRead) / 1_000_000;
+      totalSaved += cacheSavedUsd;
     }
   }
 
@@ -310,7 +312,7 @@ function buildStats(
     if (bucket.peakContextTokens > maxPeak) maxPeak = bucket.peakContextTokens;
   }
 
-  const currentTokens = activeBucket?.lastContextTokens ?? parsed.lastContextTokens;
+  const currentTokens = parsed.postCompactTokens ?? activeBucket?.lastContextTokens ?? parsed.lastContextTokens;
   const peakTokens = activeBucket?.peakContextTokens ?? maxPeak;
 
   const previousModels: SessionModelContext[] = [];
@@ -345,9 +347,13 @@ function buildStats(
     context: {
       modelId: activeModelId,
       contextWindow: meta.contextWindow,
+      ...contextPolicy(activeModelId, meta.baseUrl, meta.contextWindow, { ...defaultContext, costProtection: meta.costProtection }),
       currentTokens,
+      breakdown: parsed.breakdown,
+      compactable: parsed.compactable ?? false,
+      ...(parsed.postCompactTokens !== undefined ? { estimated: true } : {}),
       peakTokens,
-      ...(parsed.lastStep ? { lastStep: parsed.lastStep } : {}),
+      ...(parsed.lastStep && parsed.postCompactTokens === undefined ? { lastStep: parsed.lastStep } : {}),
       ...(previousModels.length ? { previousModels } : {}),
     },
   };
@@ -370,7 +376,6 @@ export function collectMainSessionStats(
   activeActivity?: MainActivity,
 ): SessionStats {
   const actor = actorSession(store, data, detail.session.id, "main");
-  const parsed = parseTranscriptFile(actor.resumeSessionFile);
   const prefs = detail.session.target === "main" ? detail.session.preferences : undefined;
   const meta = safeResolveRoleModel(
     store,
@@ -380,6 +385,7 @@ export function collectMainSessionStats(
     detail.defaults?.modelId ?? "",
   );
 
+  const parsed = parseTranscriptFile(actor.resumeSessionFile, recentBudget(meta.contextWindow));
   let totalDurationMs = 0;
   let lastTurnDurationMs: number | undefined;
   let recordedTools = 0;
@@ -414,9 +420,9 @@ export function collectTaskSessionStats(
 ): SessionStats {
   const actorKey = "lead-" + (detail.task.goalVersion ?? 1) + "-" + detail.task.revision;
   const actor = actorSession(store, data, detail.task.id, actorKey);
-  const parsed = parseTranscriptFile(actor.resumeSessionFile);
   const meta = safeResolveRoleModel(store, detail.task.projectId, "taskLead");
 
+  const parsed = parseTranscriptFile(actor.resumeSessionFile, recentBudget(meta.contextWindow));
   const leadRuns = detail.runs.filter(run => !run.workerId);
   let totalDurationMs = 0;
   let lastTurnDurationMs: number | undefined;

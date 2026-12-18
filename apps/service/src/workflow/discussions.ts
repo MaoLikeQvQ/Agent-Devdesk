@@ -1,3 +1,5 @@
+import type { ChatReference } from "@agent-devdesk/contracts/engine/contracts.js";
+import { discussionFiles } from "./discussion-references.js";
 import type { PreparedAttachment } from "../domain/attachments.js";
 import { rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
@@ -18,6 +20,8 @@ import type { Store } from "../storage/store.js";
 import { git, openSpec } from "../workspace/commands.js";
 import { proposalFiles, readText, within } from "../workspace/files.js";
 import { resolveRoleModel, resolveRoleRun } from "./role-run.js";
+import { compactError } from "../agent/session-context.js";
+import type { CompactionReceipt } from "@agent-devdesk/contracts/engine/session-context.js";
 import { collectMainSessionStats } from "../agent/session-stats.js";
 import { assertPlanningFiles, assertProposal, proposalHash, readProgress } from "./proposals.js";
 import { targetHead } from "./delivery.js";
@@ -31,7 +35,15 @@ type Job = { kind: NonNullable<MainDetail["busy"]>; activity: MainActivity; cont
 const changed = () => new AppError(409, "DISCUSSION_CHANGED", "讨论内容已更新，请重新核对范围和提案");
 
 function trackTools(activity: MainActivity, output?: (delta: string) => void): Parameters<typeof runAgent>[2] {
-  return (kind, text, data) => {
+  return (kind, text, data, trace) => {
+    // Only accept the projected SDK event, never the task log or raw arguments.
+    if (trace) {
+      const recent = activity.trace ??= [];
+      const previous = recent.findIndex(item => item.id === trace.id);
+      if (previous >= 0) recent[previous] = trace;
+      else recent.push(trace);
+      if (recent.length > 100) recent.shift();
+    }
     if (kind === "agent.output_delta") output?.(text);
     if (kind !== "agent.tool_started" || !data || typeof data !== "object" || !("tool" in data)) return;
     if (typeof data.tool !== "string" || !/^[a-zA-Z0-9_.-]{1,128}$/.test(data.tool)) return;
@@ -81,6 +93,7 @@ const goalOf = (scope: TaskScope) => [scope.goal, "\n验收条件", ...scope.cri
 export class Discussions {
   emit: (event: MainLive) => void = () => {};
   private jobs = new Map<string, Job>();
+  compute?: import('../compute/service.js').ComputeService;
   private closing = false;
   constructor(private store: Store, private data: string, private agent: typeof runAgent,
     private start: (task: Task) => void, private redact: (value: string) => string, private runtimes = new ProjectRuntimeManager()) {}
@@ -119,8 +132,8 @@ export class Discussions {
     const done = Promise.resolve().then(() => operation(signal, activity)).then(() => {
       finished = true;
     }).catch(error => {
-      if (activity.stream) {
-        const partial = activity.stream;
+      if (activity.stream || activity.trace?.length) {
+        const partial = activity.stream ?? "";
         delete activity.stream;
         this.store.chat(id, "assistant", this.redact(partial), undefined, activity);
       }
@@ -134,7 +147,7 @@ export class Discussions {
       if (!finished || this.closing || signal.aborted || kind !== "chat") return;
       const next = this.store.queued(id)[0];
       if (!next) return;
-      try { this.message(id, next.text, [], next.id); }
+      try { this.message(id, next.text, [], next.references, next.id); }
       catch (error) {
         const { scope, proposal } = this.store.mainDetail(id);
         this.store.setDiscussion(id, { scope, proposal, error: this.redact(errorMessage(error)) });
@@ -142,6 +155,44 @@ export class Discussions {
     });
     this.jobs.set(id, { kind, activity, controller, done });
     return this.detail(id);
+  }
+  async compact(id: string, request: AbortSignal) {
+    const { session, queued } = this.idle(id);
+    if (session.target !== "main") throw changed();
+    if (session.archived) throw compactError("archived");
+    if (queued?.length) throw compactError("busy");
+    const actor = actorSession(this.store, this.data, id, "main");
+    if (!actor.resumeSessionFile) throw compactError("short");
+    const project = session.projectId ? this.store.project(session.projectId) : null;
+    const main = this.store.roles(project?.id).find(role => role.id === "main");
+    const { model, thinkingLevel } = resolveRoleModel(this.store, main, session.preferences);
+    const controller = new AbortController();
+    const signal = AbortSignal.any([request, controller.signal, AbortSignal.timeout(600_000)]);
+    const activity: MainActivity = { startedAt: now(), tools: [] };
+    let receipt: CompactionReceipt | undefined;
+    const done = Promise.resolve().then(async () => {
+      await this.agent({
+        ...actor, role: "main", model, thinkingLevel, prompt: "", instructions: "",
+        compute: this.compute, projectId: project?.id,
+        tools: [], skillPaths: [], extensionPaths: [], extraTools: [],
+        cwd: project?.path ?? join(actor.sessionDir, "workspace"),
+        runtime: project ? this.runtimes.get(project.id) : undefined,
+        recordUsage: this.store.usage.record, prices: this.store.prices,
+        manualCompaction: result => { receipt = result; },
+      }, signal, () => {});
+    });
+    this.jobs.set(id, { kind: "compact", controller, activity, done });
+    try {
+      await done;
+      if (!receipt) throw compactError("unloaded");
+      return receipt;
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw new AppError(502, "COMPACT_FAILED", "无法压缩会话，请检查模型和会话记录");
+    } finally {
+      this.jobs.delete(id);
+      this.emit({ sessionId: id, startedAt: activity.startedAt, done: true });
+    }
   }
   private ungroupedActor(preferences?: SessionPreferences) {
     const main = this.store.roles().find(role => role.id === "main");
@@ -152,13 +203,14 @@ export class Discussions {
       recordUsage: this.store.usage.record, prices: this.store.prices,
     };
   }
-  private mainActor(id: string, text: string) {
+  private mainActor(id: string, text: string, references?: ChatReference[]) {
     const session = this.store.session(id);
     if (session.projectId === null) throw changed();
     const { record, skills, model } = resolveRoleRun(this.store, { id, projectId: session.projectId, revision: 0 }, "main",
       session.target === "main" ? session.preferences : undefined);
-    const resources = prepareResources(this.store, { projectId: session.projectId, target: "main", runId: record.id, sessionId: id, skills, text });
+    const resources = prepareResources(this.store, { projectId: session.projectId, target: "main", runId: record.id, sessionId: id, skills, text, references });
     return {
+      compute: this.compute, projectId: session.projectId,
       model, role: record.role, instructions: [record.config.instructions, resources.instructions].filter(Boolean).join("\n"), tools: record.config.tools,
       onSkillRead: resources.onSkillRead, onResourcesUsed: resources.onResourcesUsed,
       sessionDir: join(this.data, "sessions", id, record.id), thinkingLevel: record.config.thinkingLevel,
@@ -168,10 +220,11 @@ export class Discussions {
       extraTools: memoryTools(this.store, session.projectId, 'main', { runId: record.id, sessionId: id }), recordUsage: this.store.usage.record, prices: this.store.prices,
     };
   }
-  queue(id: string, text: string, files: PreparedAttachment[]) {
+  queue(id: string, text: string, files: PreparedAttachment[], references?: ChatReference[]) {
     if (this.jobs.get(id)?.kind !== "chat") throw changed();
     if (this.store.queued(id).length >= 5) throw new AppError(409, "QUEUE_FULL", "等待发送的消息已达 5 条");
-    this.store.enqueue(id, text, files);
+    discussionFiles(this.store, id, text, references, true);
+    this.store.enqueue(id, text, files, references);
     return this.detail(id);
   }
   queuedAction(id: string, queueId: string, action: "discard" | "resume") {
@@ -181,14 +234,15 @@ export class Discussions {
     }
     const next = this.idle(id).queued?.[0];
     if (next?.id !== queueId) throw changed();
-    return this.message(id, next.text, [], queueId);
+    return this.message(id, next.text, [], next.references, queueId);
   }
-  message(id: string, text: string, files: PreparedAttachment[] = [], queueId?: string) {
+  message(id: string, text: string, files: PreparedAttachment[] = [], references?: ChatReference[], queueId?: string) {
     const { session, scope: previous, messages } = this.idle(id);
     if (!queueId && this.store.queued(id).length) throw new AppError(409, "QUEUE_PENDING", "请先继续或移除待发消息");
     if (session.target !== "main") throw changed();
     const project = session.projectId === null ? null : this.store.project(session.projectId);
-    const mainActor = project ? this.mainActor(id, text) : this.ungroupedActor(session.preferences);
+    const fileContext = discussionFiles(this.store, id, text, references);
+    const mainActor = project ? this.mainActor(id, text, references) : this.ungroupedActor(session.preferences);
     const actor = actorSession(this.store, this.data, id, "main");
     const history = actor.resumeSessionFile ? "" : messages.slice(-30).map(item => item.role + ": " + item.text).join("\n").slice(-48000);
     const message = this.store.db.transaction(() => {
@@ -231,7 +285,7 @@ export class Discussions {
           if (scope || preview) throw new Error("一次只处理一份范围或项目操作");
           preview = { action, text: text.slice(0, 4000) };
         },
-        prompt: promptPrefix + text + context.text, userPromptOffset: promptPrefix.length,
+        prompt: promptPrefix + text + fileContext + context.text, userPromptOffset: promptPrefix.length,
         reviewScope: input => {
           if (preview) throw new Error("已有待确认的项目操作");
           const result = Scope.safeParse(JSON.parse(this.redact(JSON.stringify(input))));

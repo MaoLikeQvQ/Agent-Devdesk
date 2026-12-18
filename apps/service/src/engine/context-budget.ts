@@ -2,7 +2,7 @@ import type { Api, Model, TranscriptContext } from "@earendil-works/pi-ai";
 import { clampMaxTokensToContext } from "@earendil-works/pi-ai/api/simple-options";
 import { estimateContextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { buildSessionProjection, findCutPoint, type SessionManager, type SessionBeforeCompactEvent, type SettingsManager } from "@earendil-works/pi-coding-agent";
-import { compactionThreshold, type ContextSettings } from "@agent-devdesk/contracts/engine/model-settings.js";
+import { contextPolicy, defaultContext, type ContextSettings } from "@agent-devdesk/contracts/engine/model-settings.js";
 
 // Only this local error is eligible for the SDK's one compact-and-continue
 // attempt. It must be recognizable by isContextOverflow and never sent on the wire.
@@ -10,7 +10,7 @@ export const localOverflow = "Agent-Devdesk local request exceeds the context wi
 
 export function configureCompaction(settings: SettingsManager, model: Model<Api>, policy: ContextSettings) {
   const original = settings.getCompactionSettings(model);
-  const threshold = compactionThreshold(model.contextWindow, policy.thresholdPercent);
+  const threshold = contextPolicy(model.id, model.baseUrl, model.contextWindow, policy).threshold ?? model.contextWindow;
   // shouldCompact uses >, whereas the configured percentage is inclusive.
   settings.applyOverrides({ compaction: {
     enabled: policy.autoCompact,
@@ -22,18 +22,25 @@ export function configureCompaction(settings: SettingsManager, model: Model<Api>
 // A soft threshold has nothing to compress when the entire conversation
 // fits in the retained tail. Don't turn that into an overflow failure.
 export function hasCompactableHistory(manager: SessionManager, keepRecentTokens: number) {
-  const rows = manager.buildSessionProjection().entries
+  return hasCompactableEntries(manager.buildSessionProjection(), keepRecentTokens);
+}
+
+export function hasCompactableEntries(projection: ReturnType<typeof buildSessionProjection>, keepRecentTokens: number) {
+  const rows = projection.entries
     .filter(row => row.sourceEntry.type !== "compaction" && row.messages.some(m => m.role !== "system"))
     .map(row => row.sourceEntry);
   return rows.length > 1 && findCutPoint(rows, 0, rows.length, keepRecentTokens).firstKeptEntryIndex > 0;
 }
 
-export function requestBudget(model: Model<Api>, context: TranscriptContext, percent: number) {
+export function requestBudget(model: Model<Api>, context: TranscriptContext, percent: number, costProtection = true) {
   // Use the same transcript and safety margin as pi-ai. A caller's deliberately
   // small output limit must not be mistaken for a context clamp.
   const room = clampMaxTokensToContext(model, context, Number.MAX_SAFE_INTEGER);
   const exhausted = room <= 1 || (model.api === "openai-responses" && room < 16);
-  const reached = estimateContextTokens(context).tokens >= compactionThreshold(model.contextWindow, percent);
+  const { threshold } = contextPolicy(model.id, model.baseUrl, model.contextWindow, {
+    ...defaultContext, thresholdPercent: percent, costProtection,
+  });
+  const reached = threshold !== null && estimateContextTokens(context).tokens >= threshold;
   return { exhausted, reached };
 }
 

@@ -34,6 +34,9 @@ import {
 import { browserCheckInput, Previews } from "./preview.js";
 import { buildMonitorView, deliveryEvidence } from "./monitor.js";
 import { teamSummary, executionDetail } from "./worker-observability.js";
+import { sessionModelUsage } from "./model-usage.js";
+import { compactError, sessionContext } from "../agent/session-context.js";
+import type { CompactBlock, SessionContext } from "@agent-devdesk/contracts/engine/session-context.js";
 import { AppError, errorText, newId, now, Store } from "./store.js";
 import { changeFileDigest, changePathSegments, listTaskChangeDirectory, readChangeEntry, readTaskChangeFile } from "./change-reader.js";
 import { deliveryPolicySchema, deliveryVerificationSchema, submitDeliveryInputSchema,
@@ -173,6 +176,7 @@ interface ActorSlot {
 }
 interface ActorLease { slot: ActorSlot; release(): void }
 interface ConversationCall {
+  compaction?: AbortController;
   cancelled: boolean;
   actor?: Actor;
   done?: Promise<void>;
@@ -1452,6 +1456,61 @@ export class Runtime {
     return slot.users > 0 || (!!slot.promise && !slot.actor && !slot.failed) ||
       (!!slot.actor && (!slot.actor.sdk.isIdle || slot.actor.sdk.pendingMessageCount > 0 || !!slot.actor.hasHeldInputs));
   }
+  private contextOwner(sessionId: string) {
+    const session = this.store.session(sessionId);
+    const task = session.taskId ? this.store.task(session.taskId) : undefined;
+    const scope = task && this.taskLayer.scopes.get(task.id);
+    const slot = task ? scope?.leadSlot : this.mainLayer.agents.get(sessionId);
+    const actor = task ? scope?.lead : slot?.actor;
+    let blocked: CompactBlock | undefined;
+    if (session.archived || task?.deletedAt) blocked = "archived";
+    else if (this.closed || this.conversations.has(sessionId) || session.pendingQuestionId ||
+      actor?.hasHeldInputs || (slot && this.pinned(slot)) ||
+      (task && (scope?.control || this.mutations.has(task.id) || (scope && this.reviewIsBusy(task.id)) ||
+        ["running", "pausing", "queued"].includes(task.status)))) blocked = "busy";
+    else if (!actor || actor.record.sessionId !== sessionId || !actor.compact) blocked = session.sdkSessionFile ? "unloaded" : "short";
+    return { actor, blocked };
+  }
+  context(sessionId: string): SessionContext {
+    const { actor, blocked } = this.contextOwner(sessionId);
+    const result: SessionContext = actor && actor.record.sessionId === sessionId
+      ? sessionContext(actor.sdk, actor.preparedModel?.context) : {};
+    const usage = sessionModelUsage(this.store, sessionId);
+    // Older SDK transcripts may predate the cost ledger. Never pair a
+    // partial cost with a larger token total from the full transcript.
+    if (usage && usage.tokens.total >= (result.tokens?.total ?? 0)) Object.assign(result, usage);
+    return { ...result, blocked: blocked ?? result.blocked };
+  }
+  async compact(sessionId: string, signal: AbortSignal) {
+    const { taskId } = this.store.session(sessionId);
+    const key = taskId ? "lead:" + taskId : "main:" + sessionId;
+    if (this.conversations.has(sessionId) || this.actorPreparations.has(key)) throw compactError("busy");
+    return this.prepareActor(key, async () => {
+      const { actor, blocked } = this.contextOwner(sessionId);
+      if (blocked || !actor?.compact) throw compactError(blocked ?? "unloaded");
+      const controller = new AbortController();
+      const call: ConversationCall = { cancelled: false, compaction: controller };
+      const calls = new Set([call]);
+      this.conversations.set(sessionId, calls);
+      const run = async () => {
+        const config = await this.factory.resolveModel(taskId ? "taskLead" : "main");
+        if (config.key !== actor.preparedModel?.key) throw compactError("changed");
+        const stop = AbortSignal.any([signal, controller.signal, AbortSignal.timeout(600_000)]);
+        return actor.compact!(stop);
+      };
+      const result = run();
+      call.done = result.then(() => {}, () => {});
+      try {
+        this.store.event({ sessionId, kind: "system", summary: "正在压缩上下文" });
+        return await result;
+      } finally {
+        calls.delete(call);
+        if (!calls.size) this.conversations.delete(sessionId);
+        this.store.event({ sessionId, kind: "system", summary: "会话执行状态已更新" });
+        if (taskId) this.schedule();
+      }
+    });
+  }
   async chatCandidates(sessionId: string, kind: "file" | "skill", query: string) {
     const session = this.store.session(sessionId);
     const task = session.taskId ? this.store.task(session.taskId) : undefined;
@@ -1565,6 +1624,7 @@ export class Runtime {
     references: ChatReference[] = [],
   ) {
     const session = this.store.session(sessionId);
+    if ([...this.conversations.get(sessionId) ?? []].some(call => call.compaction)) throw compactError("busy");
     if (session.taskId) {
       const task = this.store.task(session.taskId);
       this.ensureNotRemoving(task.id);
@@ -2274,6 +2334,7 @@ export class Runtime {
     const actors = new Set<Actor>();
     for (const call of this.conversations.get(sessionId) ?? []) {
       call.cancelled = true;
+      call.compaction?.abort();
       if (call.actor) actors.add(call.actor);
     }
     if (scope?.lead) actors.add(scope.lead);
@@ -4406,7 +4467,7 @@ export class Runtime {
       scope.controller.abort();
     }
     for (const calls of this.conversations.values())
-      for (const call of calls) call.cancelled = true;
+      for (const call of calls) { call.cancelled = true; call.compaction?.abort(); }
   }
   private async abortOwnedActors() {
     const actors = new Set<Actor>();

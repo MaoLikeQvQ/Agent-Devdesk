@@ -3,6 +3,9 @@ export interface ModelUsageTotals {
   cacheRead: number;
   cacheWrite: number;
   hitRate: number | null;
+  estimatedUsd?: number | null;
+  unpricedTokens?: number;
+  longContextRequests?: number;
 }
 
 export interface ModelUsageRow {

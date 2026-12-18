@@ -3,6 +3,7 @@ import { Button } from '@radix-ui/themes'
 import { useState } from 'react'
 import { Read, type Props } from './common'
 import { Memory } from './memory'
+import { ComputeSettings } from '../../compute/compute-settings'
 import { Models } from './models'
 import { Roles } from './roles'
 import { t } from './zh-CN'
@@ -24,6 +25,7 @@ export function RuntimeSettings({ project, snapshot, refresh, initial }: Props &
       {tab === 'models' && <Read project={project} name={['models']} load={project.models.settings}>{settings =>
         <Models project={project} settings={settings} refresh={refresh} />
       }</Read>}
+      {tab === 'compute' && <ComputeSettings active />}
       {tab === 'roles' && <Roles project={project} refresh={refresh} />}
       {tab === 'skills' && <SkillLibrary refresh={refresh} />}
       {tab === 'alerts' && <Alerts />}
@@ -52,6 +54,9 @@ function Usage({ value }: {value: ModelUsageTotals}) {
   return <div className="runtime-row">
     <small>{t.cacheRead} · {value.cacheRead.toLocaleString()}</small>
     <small>{t.cacheWrite} · {value.cacheWrite.toLocaleString()}</small>
+    {value.estimatedUsd != null && <small>{t.estimatedUsd} · ${value.estimatedUsd.toLocaleString('en-US', { maximumFractionDigits: 6 })}</small>}
+    {value.longContextRequests != null && <small>{t.longContextRequests} · {value.longContextRequests.toLocaleString()}</small>}
+    {!!value.unpricedTokens && <small>{t.unpricedTokens} · {value.unpricedTokens.toLocaleString()}</small>}
     <small>{work.hit} · {value.hitRate == null ? t.unknown : value.hitRate.toFixed(1)+'%'}</small>
   </div>
 }

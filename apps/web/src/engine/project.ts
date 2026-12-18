@@ -1,3 +1,4 @@
+import type { SessionContext, CompactionReceipt } from '@agent-devdesk/contracts/engine/session-context.js'
 import { teamUpdates } from './team'
 import { MessageAlerts, projectInbox, type AlertDelivery } from './inbox'
 import { createTaskElapsedClock } from './task-elapsed'
@@ -25,7 +26,8 @@ type Accepted = { accepted: true }
 type PreviewTicket = { url: string; expiresAt: number }
 type Confirmation = Task | (Accepted & ({ taskId: string } | { rejected: true }))
 type FileEntry = { name: string; path: string; kind: 'directory' | 'file'; gitIgnored?: boolean }
-type Candidate = { name: string; path: string; workspace: string } | { id: string; name: string; description: string }
+type Candidate = import('@agent-devdesk/contracts').ChatCandidate
+
 
 function sessionClient({ read, write, raw }: Scope, id: string) {
   const path = '/sessions/' + segment(id)
@@ -38,6 +40,8 @@ function sessionClient({ read, write, raw }: Scope, id: string) {
     answer: (input: typeof answerInput._input) => write<Accepted & { message: Message }>(path + '/answers', input),
     confirm: (input: typeof confirmInput._input) => write<Confirmation>(path + '/confirm', input),
     stop: () => write<Accepted>(path + '/stop', {}),
+    context: (signal: AbortSignal) => read<SessionContext>(path + '/context', signal),
+    compact: (signal: AbortSignal) => write<CompactionReceipt>(path + '/compact', {}, 'POST', signal),
     candidates: (kind: 'file' | 'skill', q: string, signal?: AbortSignal) =>
       read<Candidate[]>(path + '/candidates' + query({ kind, q }), signal),
     attachment: (attachmentId: string, signal?: AbortSignal) =>

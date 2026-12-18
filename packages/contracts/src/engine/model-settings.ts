@@ -1,3 +1,5 @@
+import { longContextLimit } from "./long-context.js";
+export { longContextLimit } from "./long-context.js";
 import { z } from "zod";
 import { roleSchema, type Role } from "./contracts.js";
 
@@ -5,6 +7,7 @@ const windowSchema = z.number().int().positive().safe();
 export const contextSchema = z.object({
   defaultWindow: windowSchema,
   autoCompact: z.boolean(),
+  costProtection: z.boolean().optional(),
   thresholdPercent: z.number().int().min(1).max(99),
 }).strict();
 export type ContextSettings = z.infer<typeof contextSchema>;
@@ -73,4 +76,12 @@ export interface ModelSettings {
 // Avoid rounding before the comparison, including safe integers near 2^53.
 export function compactionThreshold(window: number, percent: number) {
   return Number((BigInt(window) * BigInt(percent) + 99n) / 100n);
+}
+
+export function contextPolicy(modelId: string, baseUrl: string, window: number, settings: ContextSettings = defaultContext) {
+  const limit = longContextLimit(modelId, baseUrl);
+  const normal = compactionThreshold(window, settings.thresholdPercent);
+  // Keep headroom for pending tool results, instructions and summary requests.
+  const protectedThreshold = limit && settings.costProtection !== false ? Math.min(normal, limit - 32_000) : normal;
+  return { threshold: settings.autoCompact ? protectedThreshold : null, longContextLimit: limit };
 }

@@ -1,3 +1,4 @@
+import type { ChatReference } from '@agent-devdesk/contracts/engine/contracts.js'
 import type { AgentHarness, AgentTarget, MemoryEntry, MemoryProposal, ResourceUse, Skill } from '@agent-devdesk/contracts'
 import { randomUUID } from 'node:crypto'
 import { relative, isAbsolute, sep } from 'node:path'
@@ -186,6 +187,7 @@ type Input = {
   taskId?: string
   skills: Skill[]
   text?: string
+  references?: ChatReference[]
   delegatedSkillIds?: string[]
 }
 
@@ -210,6 +212,11 @@ export function availableResources(store: Store, input: Pick<Input, 'projectId' 
   return { profile, skills: [...skills.values()] }
 }
 
+export function checkSkill(skills: Skill[], ref: Extract<ChatReference, { kind: 'skill' }>) {
+  if (!skills.some(skill => skill.id === ref.id && skill.name === ref.name))
+    throw new AppError(400, 'INVALID_REFERENCE', '$' + ref.name + '：该技能已不可用，请重新选择')
+}
+
 export function prepareResources(store: Store, input: Input) {
   const { projectId, target, taskId, runId, sessionId } = input
   const { profile, skills } = availableResources(store, input)
@@ -217,7 +224,17 @@ export function prepareResources(store: Store, input: Input) {
   const queue: ResourceUse[] = []
   const base = { projectId, target, taskId, runId, sessionId, createdAt: now() }
   if (profile.version) queue.push({ ...base, source: 'harness', resourceId: owner(profile), name: target, version: profile.version })
-  const references = new Set(Array.from(input.text?.matchAll(/(?:^|\s)\$([\p{L}\p{N}_-]+)/gu) ?? [], match => match[1]))
+  const references = new Set<string>()
+  if (input.references) {
+    for (const ref of input.references) {
+      if (ref.kind !== 'skill') continue
+      checkSkill(skills, ref)
+      references.add(ref.name)
+    }
+  } else {
+    // Older clients and tasks send plain text. An explicit empty list means the user unlinked the labels.
+    for (const match of input.text?.matchAll(/(?:^|\s)\$([\p{L}\p{N}_-]+)/gu) ?? []) references.add(match[1])
+  }
   const delegated = new Set(input.delegatedSkillIds ?? profile.delegatedSkillIds.filter(id => skills.some(skill => skill.id === id)))
   for (const id of delegated) {
     if (target !== 'worker' || !skills.some(skill => skill.id === id)) {

@@ -140,10 +140,10 @@ export class Store {
     this.saveSession({ ...session, preferences });
   }
   queued(id: string) { return this.list<QueuedMessage>("queued", id); }
-  enqueue(id: string, text: string, files: PreparedAttachment[]) {
+  enqueue(id: string, text: string, files: PreparedAttachment[], references?: QueuedMessage["references"]) {
     const queueId = randomUUID();
     this.db.transaction(() => {
-      this.put("queued", queueId, id, { id: queueId, text, attachments: this.saveAttachments(files) });
+      this.put("queued", queueId, id, { id: queueId, text, references, attachments: this.saveAttachments(files) });
     })();
   }
   dequeue(id: string, queueId: string, discard = false) {

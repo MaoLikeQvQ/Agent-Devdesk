@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>开启算力共享后，Agent-Devdesk 需要在局域网发现并连接你配对的设备，以转发模型请求。</string>
+  <key>NSBonjourServices</key>
+  <array>
+    <string>_devdesk._tcp</string>
+  </array>
+</dict>
+</plist>

@@ -49,7 +49,7 @@ function roots(project?: Project, failure?: () => void) {
   return [...direct, ...aliases.filter(alias => visible(direct, alias.path))]
 }
 
-function metadata(path: string) {
+export function skillMetadata(path: string) {
   const file = join(path, 'SKILL.md')
   if (realpathSync(file) !== file) return
   const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
@@ -100,7 +100,7 @@ async function scan(project?: Project): Promise<Scan> {
         const main = entries.find(entry => entry.name === 'SKILL.md')
         if (depth && main) {
           if (!main.isFile()) return
-          const meta = metadata(path)
+          const meta = skillMetadata(path)
           if (!meta) return
           const id = identity(path, meta.name, project)
           const existing = found.get(id)
@@ -126,7 +126,7 @@ async function scan(project?: Project): Promise<Scan> {
 function valid(skill: ExternalSkill, project?: Project) {
   try {
     if (!visible(roots(project), skill.path) || realpathSync(skill.path) !== skill.path) return false
-    const current = metadata(skill.path)
+    const current = skillMetadata(skill.path)
     return current && identity(skill.path, current.name, project) === skill.id
   } catch { return false }
 }

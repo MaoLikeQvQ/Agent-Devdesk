@@ -54,6 +54,12 @@ describe("public reply activity", () => {
     const last = snapshots.at(-1)!;
     expect(last).toMatchObject({ sessionId: session.id, status: "completed", events: [{ kind: "started" }, { kind: "tool_start", tool: "command" }, { kind: "tool_end", tool: "command" }, { kind: "text" }, { kind: "completed" }], message: { content: "Main / Task / Chat" } });
     expect(store.messages(session.id)[0]?.replyActivity).toEqual(expect.objectContaining({ id: last.id, status: "completed" }));
+    const calls = store.messages(session.id)[0]?.replyActivity?.events.flatMap(event => event.trace ?? []);
+    expect(calls).toMatchObject([
+      { kind: "tool", name: "bash", status: "running" },
+      { kind: "tool", name: "bash", status: "completed", elapsedMs: expect.any(Number) },
+    ]);
+    expect(calls?.[0]?.id).toBe(calls?.[1]?.id);
     expect(JSON.stringify(snapshots)).not.toMatch(/PRIVATE_THOUGHT|SECRET_ARGUMENT|SECRET_OUTPUT/);
     expect(store.currentReplyActivities()).toEqual([]);
     vi.mocked(actor.sdk.prompt).mockImplementationOnce(async (_text, options) => {

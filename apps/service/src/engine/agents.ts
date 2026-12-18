@@ -1,3 +1,6 @@
+import { compactSession } from "../agent/session-context.js";
+import { ActivityRecorder } from "../activity-trace.js";
+import type { SessionTrace } from "@agent-devdesk/contracts/engine/trace.js";
 import {
   createAgentSession,
   DefaultResourceLoader,
@@ -42,6 +45,7 @@ import { gitDiagnostic } from "./git-executor.js";
 import type { MemoryService } from "./memory.js";
 import { MemoryContext, observeMemory } from "./memory-context.js";
 import { memoryCreateSchema } from "@agent-devdesk/contracts/engine/memory.js";
+import { managedModelApi } from "./model-runtime.js";
 import { modelRetryFetch, type ModelAvailability, type ModelTransportProgress } from "./model-retry.js";
 import { ModelActivityCollector } from "./model-activity.js";
 import { WorkerActivityCollector } from "./worker-activity.js";
@@ -58,6 +62,7 @@ interface SkillPrompt {
 }
 
 export interface Actor {
+  compact?(signal: AbortSignal): ReturnType<typeof compactSession>;
   preparedModel?: ModelResolution;
   resources?: RoleResources;
   record: Execution;
@@ -217,7 +222,7 @@ export class AgentFactory {
       throw error;
     }
     const context = global.context;
-    const policyKey = context.autoCompact ? context.thresholdPercent : "off";
+    const policyKey = context.autoCompact ? [context.thresholdPercent, context.costProtection !== false].join(":") : "off";
     if (global.defaultModelId) {
       const connection = global.models.find((item) => item.id === (global.roles[modelRole] ?? global.defaultModelId))!;
       const modelRuntime = await this.managedModels(global);
@@ -542,6 +547,7 @@ export class AgentFactory {
     }
     // Wrap this session only, preserving SDK request preparation and provider routing.
     const streamFunction = session.agent.streamFunction;
+    const retry = settingsManager.getRetryEnabled();
     let transportAbort = new AbortController();
     let transportActive = false;
     let callPurpose: ModelAttemptPurpose = "unknown";
@@ -558,7 +564,7 @@ export class AgentFactory {
       }
       if (signal.aborted) return localModelError(model, "Model call cancelled", true);
       if (turn) {
-        const { exhausted, reached } = requestBudget(model, context, policy.thresholdPercent);
+        const { exhausted, reached } = requestBudget(model, context, policy.thresholdPercent, policy.costProtection);
         const enabled = settingsManager.getCompactionEnabled();
         // Threshold checks in the SDK can run before user/steering input joins
         // the request, and use a different estimate after a context edit.
@@ -582,6 +588,14 @@ export class AgentFactory {
         diagnostic.key = options?.apiKey;
       }
       const protectRequest = diagnostic && !modelRuntime.isUsingOAuth(model.provider) ? protectLegacyRequest : undefined;
+      const compute = this.config.compute;
+      const connection = prepared.connection;
+      const routing = compute && connection && compute.service.canUse(compute.projectId);
+      if (compute && settingsManager.getRetryEnabled() !== (routing ? false : retry))
+        settingsManager.applyOverrides({ retry: { enabled: routing ? false : retry } });
+      const routed = compute && connection && compute.service.fetchFor(compute.projectId, {
+        ...connection, protocol: managedModelApi(connection),
+      }, modelFetch ?? options?.fetch, input.sessionId);
       const requestMemory = turn && options?.signal && memoryContext?.take(options.signal);
       const delivery = requestMemory && observeMemory(requestMemory, evidence => this.store.memoryHistory.record(record, evidence));
       const run = (requestSignal: AbortSignal, progress?: (state: ModelTransportProgress) => void,
@@ -606,9 +620,10 @@ export class AgentFactory {
         // waits. Keep that outer timer from ending a long outage; cancellation
         // remains controlled by the execution signal.
         timeoutMs: 2_147_483_647,
-        fetch: modelRetryFetch((state) => {
+        ...(routing ? { maxRetries: 0 } : {}),
+        fetch: routing ? routed : modelRetryFetch((state) => {
           if (transportActive && !signal.aborted) input.onModelAvailability?.(state);
-        }, modelFetch ?? options?.fetch, options?.timeoutMs, progress, protectRequest),
+        }, routed ?? modelFetch ?? options?.fetch, options?.timeoutMs, progress, protectRequest),
       });
       if (!modelActivity) return run(signal);
       const purpose = turn ? callPurpose : session.isCompacting ? "compaction" : "summary";
@@ -823,16 +838,17 @@ export class AgentFactory {
       reply = { ...reply, segment };
       this.store.replyActivity(reply);
     };
-    const addReplyEvent = (kind: ReplyActivityKind, tool?: ReplyTool) => {
+    const recorder = new ActivityRecorder(input.cwd, prepared.connection?.apiKey, selectedSkills.skills);
+    const addReplyEvent = (kind: ReplyActivityKind, tool?: ReplyTool, trace?: SessionTrace) => {
       if (!reply) return;
-      reply = { ...reply, events: [...reply.events, { kind, ...(tool ? { tool } : {}) }] };
+      reply = { ...reply, events: [...reply.events, { kind, ...(tool ? { tool } : {}), ...(trace && { trace }) }] };
       this.store.replyActivity(reply);
     };
-    const reportCompaction = (kind: CompactionActivity) => {
+    const reportCompaction = (kind: CompactionActivity, trace: SessionTrace) => {
       if (!transportActive || transportAbort.signal.aborted) return;
       if (input.role === "worker") {
         this.store.event({ ...context, kind: "agent", summary: compactionLabels[kind], data: { compaction: kind } });
-      } else addReplyEvent(kind);
+      } else addReplyEvent(kind, undefined, trace);
     };
     const toolCategory = (name: string): ReplyTool => {
       if (["read", "read_scope"].includes(name)) return "read";
@@ -850,7 +866,7 @@ export class AgentFactory {
     const outputs = new Map<string, ActivityOutput>();
     const leadToolsInFlight = new Set<string>();
     const writeCalls = new Map<string, string>();
-    const hiddenTools = new Set(["read_scope", "get_task", "list_tasks", "read_memory", "read_knowledge", "search_knowledge", "report_knowledge_use", "propose_memory"]);
+    const hiddenTools = new Set(["read_scope", "get_task", "list_tasks", "read_memory", "search_memory", "read_knowledge", "search_knowledge", "report_knowledge_use", "propose_memory"]);
     const startMessage = () => {
       messageOutput?.flush();
       messageActivityId = input.taskId ? newId("msg") : undefined;
@@ -883,7 +899,7 @@ export class AgentFactory {
           if (event.reason !== "manual") leadInput.getStore()?.start?.();
           if (recoveryExhausted() && event.reason !== "manual") break;
           modelActivity?.startCompaction();
-          reportCompaction("compaction_start");
+          reportCompaction("compaction_start", recorder.compact(event));
           break;
         case "compaction_end":
           if (recoveryExhausted() && event.reason !== "manual") break;
@@ -892,8 +908,8 @@ export class AgentFactory {
           if (!event.aborted) {
             compressionFailed = !event.result;
             if (lastAttempt && event.willRetry && event.result) lastAttempt.retrying = true;
-            const incomplete = event.errorMessage?.endsWith("generation hit the token cap and the summary is incomplete");
-            reportCompaction(event.result ? "compaction_done" : incomplete ? "compaction_limit" : "compaction_failed");
+            const trace = recorder.compact(event);
+            reportCompaction(event.result ? "compaction_done" : trace.outputLimit ? "compaction_limit" : "compaction_failed", trace);
           }
           modelActivity?.finishCompaction(event.aborted ? "cancelled" : event.result ? "completed" : "failed");
           break;
@@ -1023,12 +1039,14 @@ export class AgentFactory {
           const path = sdkToolPath(input.cwd, event.args.path ?? event.args.file_path);
           if (path) writeCalls.set(event.toolCallId, path);
         }
-        addReplyEvent("tool_start", toolCategory(event.toolName));
-        messageOutput?.flush();
-        const action = event.toolName === "propose_memory" ? event.toolName : toolAction(event.toolName, event.args);
         const prototypeRead = event.toolName === "read" &&
           readsPrototypeFile(this.config.dataDir, input.cwd, event.args.path ?? event.args.file_path);
-        if (!prototypeRead && !hiddenTools.has(event.toolName))
+        const trace = recorder.start(event, prototypeRead || hiddenTools.has(event.toolName));
+        addReplyEvent("tool_start", toolCategory(event.toolName), trace);
+        messageOutput?.flush();
+        const action = trace.skill ? `读取技能 ${trace.skill}` : hiddenTools.has(event.toolName)
+          ? event.toolName : toolAction(event.toolName, event.args);
+        if (!prototypeRead && !hiddenTools.has(event.toolName) && !trace.skill)
           outputs.set(
             event.toolCallId,
             new ActivityOutput(
@@ -1058,7 +1076,7 @@ export class AgentFactory {
         const written = writeCalls.get(event.toolCallId);
         writeCalls.delete(event.toolCallId);
         if (written && !event.isError) input.onWorkerWrite?.(written);
-        addReplyEvent(event.isError ? "tool_error" : "tool_end", toolCategory(event.toolName));
+        addReplyEvent(event.isError ? "tool_error" : "tool_end", toolCategory(event.toolName), recorder.end(event));
         const output = outputs.get(event.toolCallId);
         output?.complete(toolText(event.result));
         outputs.delete(event.toolCallId);
@@ -1409,6 +1427,10 @@ export class AgentFactory {
           }
         }
       }),
+      compact: async signal => {
+        if (transportAbort.signal.aborted) transportAbort = new AbortController();
+        return compactSession(session, signal);
+      },
       resumeQueuedInput: () => withModelErrors(() => runLead(undefined)),
       abort: async () => {
         if (disposed) return;

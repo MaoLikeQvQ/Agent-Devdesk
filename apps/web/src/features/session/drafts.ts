@@ -12,10 +12,11 @@ export function useDraft(id: string) {
   const update = (patch: Partial<Draft>) => useDrafts.setState(state => ({ [id]: { ...(state[id] ?? empty), ...patch } }))
   return {
     draft,
+    save: (next: Draft) => useDrafts.setState({ [id]: next }),
     edit: (text: string) => update({ text }),
     setFiles: (files: File[]) => update({ files }),
     clear: (sent: Draft) => {
-      if (useDrafts.getState()[id] === sent) update(empty)
+      if (useDrafts.getState()[id] === sent) useDrafts.setState({ [id]: empty })
     },
   }
 }

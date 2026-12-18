@@ -49,6 +49,7 @@ const schema = z.object({
 export type RoleConfig = z.infer<typeof roleConfigSchema>;
 export type Settings = z.infer<typeof schema>;
 export interface ServerConfig {
+  compute?: { service: import('../compute/service.js').ComputeService; projectId: string };
   defaultApproval?: "human" | "auto";
   project: string;
   dataDir: string;

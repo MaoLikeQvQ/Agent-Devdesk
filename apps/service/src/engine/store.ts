@@ -345,10 +345,16 @@ export class Store {
         CREATE INDEX IF NOT EXISTS task_monitor_snapshots ON execution_monitor_snapshots(taskId);
         CREATE TABLE IF NOT EXISTS project_model_usage (sessionId TEXT NOT NULL, entryId TEXT NOT NULL, executionId TEXT NOT NULL, taskId TEXT, identity TEXT NOT NULL, provider TEXT NOT NULL, modelId TEXT NOT NULL, input INTEGER NOT NULL, output INTEGER NOT NULL, cacheRead INTEGER NOT NULL, cacheWrite INTEGER NOT NULL, PRIMARY KEY(sessionId, entryId));
         CREATE INDEX IF NOT EXISTS project_usage_task ON project_model_usage(taskId);
+        CREATE INDEX IF NOT EXISTS project_usage_execution ON project_model_usage(executionId);
         CREATE TABLE IF NOT EXISTS skill_usage_collection (taskId TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS skill_usage (id TEXT PRIMARY KEY, taskId TEXT NOT NULL, eventKey TEXT NOT NULL, skillId TEXT NOT NULL, skillName TEXT NOT NULL, source TEXT NOT NULL, memberId TEXT NOT NULL, memberName TEXT NOT NULL, role TEXT NOT NULL, usedAt TEXT NOT NULL, UNIQUE(taskId,eventKey,skillId));
         CREATE INDEX IF NOT EXISTS skill_usage_task ON skill_usage(taskId, usedAt);
       `);
+      const usageColumns = this.raw.pragma("table_info(project_model_usage)") as { name: string }[];
+      if (!usageColumns.some(column => column.name === "estimatedUsd"))
+        this.raw.exec("ALTER TABLE project_model_usage ADD COLUMN estimatedUsd REAL");
+      if (!usageColumns.some(column => column.name === "longContext"))
+        this.raw.exec("ALTER TABLE project_model_usage ADD COLUMN longContext INTEGER");
       const monitorColumns = this.raw.pragma("table_info(execution_monitor_snapshots)") as { name: string }[];
       if (!monitorColumns.some(column => column.name === "cacheHitRate"))
         this.raw.exec("ALTER TABLE execution_monitor_snapshots ADD COLUMN cacheHitRate REAL");

@@ -1,3 +1,11 @@
+import { compactSession, recentBudget } from './session-context.js';
+import { hasCompactableHistory, localOverflow, preservePendingInput, requestBudget } from '../engine/context-budget.js';
+import { localModelError } from '../engine/model-stream.js';
+import { contextPolicy, defaultContext } from '@agent-devdesk/contracts/engine/model-settings.js';
+import { openAIStandardRate } from '@agent-devdesk/contracts/engine/long-context.js';
+import { ActivityRecorder } from '../activity-trace.js';
+import type { SessionTrace } from '@agent-devdesk/contracts/engine/trace.js';
+import { compactionLabels } from '@agent-devdesk/contracts/engine/contracts.js';
 import { attachMemoryObserver, memoryExtension, type MemoryContext } from '../resources/memory-context.js';
 import { deliveryReport, reportParameters, type DeliveryReport, type LegacyReport } from '../domain/delivery-report.js';
 import type { AgentContext } from '../domain/attachments.js';
@@ -14,7 +22,7 @@ import {
   type AgentSessionEvent, type SessionEntry, type ToolDefinition,
 } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
-import type { ModelSettings } from '../domain/domain.js';
+import { AppError, type ModelSettings } from '../domain/domain.js';
 import type { Role } from '@agent-devdesk/contracts';
 import { delegationParameters, prepareDelegation } from '../workflow/orchestration.js';
 import { permittedTools } from '../domain/roles.js';
@@ -24,6 +32,9 @@ import { createModelRuntime } from './model-runtime.js';
 import { isGitPath, scopedFileTools, within, workspaceTools } from './agent-workspace.js';
 
 export type AgentInput = {
+  compute?: import('../compute/service.js').ComputeService;
+  projectId?: string;
+  manualCompaction?: (result: Awaited<ReturnType<typeof compactSession>>) => void;
   role: Role['id'];
   instructions: string;
   prompt: string;
@@ -65,7 +76,7 @@ export type AgentInput = {
   askUser?: (question: string) => Promise<string | AgentContext>;
 };
 
-type Emit = (kind: string, text: string, data?: unknown) => void;
+type Emit = (kind: string, text: string, data?: unknown, trace?: SessionTrace) => void;
 type Message = Extract<AgentSessionEvent, { type: 'message_end' }>['message'];
 
 async function projectInstructions(cwd: string): Promise<{ path: string; content: string }[]> {
@@ -216,7 +227,7 @@ function describeToolCall(toolName: string, args: unknown, cwd: string, apiKey: 
   };
 }
 
-function observeEvents(emit: Emit, apiKey: string, cwd: string): (event: AgentSessionEvent) => void {
+function observeEvents(emit: Emit, apiKey: string, cwd: string, recorder: ActivityRecorder): (event: AgentSessionEvent) => void {
   let pendingText = '';
   const activeTools = new Map<string, string>();
 
@@ -236,6 +247,14 @@ function observeEvents(emit: Emit, apiKey: string, cwd: string): (event: AgentSe
       const text = messageText(event.message);
       if (text) emit('agent.message_completed', safeText(text, apiKey));
     }
+    if (event.type === 'compaction_start' || event.type === 'compaction_end') {
+      const trace = recorder.compact(event);
+      const label = trace.status === 'running' ? compactionLabels.compaction_start
+        : trace.status === 'completed' ? compactionLabels.compaction_done
+        : trace.status === 'cancelled' ? '上下文压缩已停止'
+        : trace.outputLimit ? compactionLabels.compaction_limit : compactionLabels.compaction_failed;
+      emit('agent.' + event.type, label, undefined, trace);
+    }
     if (event.type === 'tool_execution_start') {
       const path = ['read', 'edit', 'write'].includes(event.toolName) ? event.args?.path : undefined;
       const described = describeToolCall(event.toolName, event.args, cwd, apiKey);
@@ -243,7 +262,7 @@ function observeEvents(emit: Emit, apiKey: string, cwd: string): (event: AgentSe
       emit('agent.tool_started', described.text, {
         tool: event.toolName, id: event.toolCallId, summary: described.summary,
         file: typeof path === 'string' ? safeText(basename(path), apiKey).slice(0, 160) : undefined,
-      });
+      }, recorder.start(event));
     }
     if (event.type === 'tool_execution_update' && event.toolName === 'bash') {
       const output = toolOutput(event.partialResult);
@@ -257,7 +276,7 @@ function observeEvents(emit: Emit, apiKey: string, cwd: string): (event: AgentSe
       const output = event.isError || event.toolName === 'bash' ? toolOutput(event.result) : '';
       emit('agent.tool_completed', safeText(output, apiKey).slice(-8_000) || (event.isError ? `${summary} 执行失败` : `${summary} 执行完成`), {
         tool: event.toolName, id: event.toolCallId, summary, success: !event.isError,
-      });
+      }, recorder.end(event));
     }
   };
 }
@@ -432,11 +451,17 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
       const model = input.role === 'worker' ? base : {
         ...base, thinkingLevelMap: { ...base.thinkingLevelMap, xhigh: 'xhigh', max: 'max' },
       };
-      // Pi triggers strictly above window - reserve. Include the 80% boundary.
-      const reserveTokens = Math.floor(model.contextWindow / 5) + 1;
+      // Pi triggers strictly above window - reserve. Include the configured boundary.
+      const { threshold, longContextLimit } = contextPolicy(model.id, model.baseUrl, model.contextWindow, {
+        ...defaultContext, costProtection: input.model.costProtection,
+      });
+      const protect = longContextLimit !== null && input.model.costProtection !== false;
+      let compacted = false;
+      let pendingOverflow = false;
+      const reserveTokens = model.contextWindow - (threshold ?? model.contextWindow) + 1;
       const settingsManager = SettingsManager.inMemory({
         cacheWarming: 'off',
-        compaction: { enabled: true, reserveTokens, keepRecentTokens: Math.min(20_000, Math.floor(model.contextWindow / 4)) },
+        compaction: { enabled: true, reserveTokens, keepRecentTokens: recentBudget(model.contextWindow) },
       }, { projectTrusted: false });
       const skills = selectedSkills(cwd, agentDir, skillPaths);
       const selectedNames = new Set(skills.skills.map(skill => skill.name));
@@ -464,7 +489,19 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
         agentsFilesOverride: () => ({ agentsFiles }),
         extensionFactories: [{
           name: 'agent-devdesk-context', hidden: true, factory: pi => {
-            pi.on('session_before_compact', ({ preparation }) => {
+            if (protect) pi.on('message_start', ({ message }) => {
+              if (message.role === 'user' || message.role === 'toolResult') {
+                compacted = false;
+                pendingOverflow = false;
+              }
+            });
+            pi.on('session_before_compact', event => {
+              const { preparation } = event;
+              if (protect && event.reason !== 'manual') {
+                if (compacted) return { cancel: true };
+                compacted = true;
+                if (pendingOverflow && !preservePendingInput(event)) return { cancel: true };
+              }
               // Large windows should not increase the SDK's summary generation budget.
               preparation.settings = { ...preparation.settings, reserveTokens: Math.min(16_384, reserveTokens) };
             });
@@ -502,7 +539,7 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
         : SessionManager.create(cwd, input.sessionDir);
       const file = sessionManager.getSessionFile();
 
-      let pricing = input.model.pricing;
+      let pricing = input.model.pricing ?? openAIStandardRate(model.id, model.baseUrl);
       let pendingUsage: SessionEntry[] | undefined;
       if (!pricing && input.recordUsage && input.prices) {
         pendingUsage = [];
@@ -517,7 +554,7 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
       const appendMessage = sessionManager.appendMessage.bind(sessionManager);
       function recordUsage(entry: SessionEntry | undefined) {
         if (!entry || !active.input.recordUsage) return;
-        const usage = meteredUsage(sessionManager.getSessionId(), entry, pricing);
+        const usage = meteredUsage(sessionManager.getSessionId(), entry, pricing, input.model);
         if (!usage) return;
         active.input.recordUsage(usage);
         if (!pricing) pendingUsage?.push(entry);
@@ -543,7 +580,34 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
           },
         })),
       });
+      if (input.compute && input.projectId) {
+        const stream = session.agent.streamFunction;
+        const retry = settingsManager.getRetryEnabled();
+        session.agent.streamFunction = (current, context, options) => {
+          const { compute, projectId, model } = active.input;
+          const routing = projectId && compute?.canUse(projectId);
+          const routed = projectId && compute?.fetchFor(projectId, model, options?.fetch, sessionManager.getSessionId());
+          if (settingsManager.getRetryEnabled() !== (routing ? false : retry))
+            settingsManager.applyOverrides({ retry: { enabled: routing ? false : retry } });
+          return stream(current, context, routed ? { ...options, fetch: routed, ...(routing ? { maxRetries: 0 } : {}) } : options);
+        };
+      }
       attachMemoryObserver(session.agent, () => active.input.memory);
+      if (protect) {
+        // The SDK can check the threshold before the latest input is included.
+        // Only the live turn can request a retry, never the summary itself.
+        const stream = session.agent.streamFunction;
+        session.agent.streamFunction = (current, context, options) => {
+          if (options?.signal && options.signal === session.agent.signal && !options.signal.aborted &&
+            settingsManager.getCompactionEnabled() && !compacted && !pendingOverflow &&
+            requestBudget(current, context, defaultContext.thresholdPercent).reached &&
+            hasCompactableHistory(sessionManager, settingsManager.getCompactionKeepRecentTokens(current))) {
+            pendingOverflow = true;
+            return localModelError(current, localOverflow);
+          }
+          return stream(current, context, options);
+        };
+      }
       submission?.bind(session);
       return { id: randomUUID(), session, sessionManager, file, resourceLoader, active, recordUsage };
     };
@@ -553,10 +617,15 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
       if (actor.file) input.onSessionFile?.(actor.file);
       let aborting: Promise<void> | undefined;
       const abort = () => { aborting ??= session.abort(); };
-      const unsubscribe = session.subscribe(observeEvents(emit, secret, cwd));
+      const recorder = new ActivityRecorder(cwd, input.model.apiKey, resourceLoader.getSkills().skills);
+      const unsubscribe = session.subscribe(observeEvents(emit, secret, cwd, recorder));
       signal.addEventListener('abort', abort, { once: true });
       try {
         signal.throwIfAborted();
+        if (input.manualCompaction) {
+          input.manualCompaction(await compactSession(session, signal));
+          return '';
+        }
         emit('agent.session_started', 'Pi 会话已启动', {
           actorId: actor.id, reused, sessionId: sessionManager.getSessionId(),
           file: sessionManager.getSessionFile(),
@@ -577,6 +646,7 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
         signal.throwIfAborted();
         const final = session.messages.findLast(message => message.role === 'assistant');
         if (final?.stopReason === 'error' || final?.stopReason === 'aborted') {
+          if (final.errorMessage === localOverflow) throw new Error('达到压缩阈值，上下文压缩未完成');
           throw new Error(final.errorMessage || '模型未能完成本轮执行');
         }
         if (final?.stopReason === 'length') throw new Error('模型输出达到长度限制，当前回复未完成');
@@ -611,6 +681,7 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
     try { return await run(actor, false); }
     finally { actor.session.dispose(); }
   } catch (error) {
+    if (input.manualCompaction && error instanceof AppError && error.code.startsWith('COMPACT_')) throw error;
     signal.throwIfAborted();
     throw new Error(redact(error instanceof Error ? error.message : String(error)));
   }

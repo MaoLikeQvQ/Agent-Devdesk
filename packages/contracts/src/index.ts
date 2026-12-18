@@ -1,3 +1,4 @@
+import type { SessionTrace } from "./engine/trace.js";
 export type * from "./delivery.js";
 import type { Role, RoleId, RoleSources } from "./roles.js";
 export type * from "./roles.js";
@@ -37,7 +38,7 @@ export type ModelPriceLookup = {
   fetchedAt?: number;
   stale: boolean;
 };
-export type ModelSettings = { protocol: ModelProtocol; baseUrl: string; modelId: string; contextWindow?: number | null; hasKey: boolean; pricing?: ModelPricing };
+export type ModelSettings = { protocol: ModelProtocol; baseUrl: string; modelId: string; contextWindow?: number | null; costProtection?: boolean; hasKey: boolean; pricing?: ModelPricing };
 export type UsageSummary = {
   totalTokens: number; todayTokens: number; estimatedUsd: number | null; todayEstimatedUsd: number | null; unpricedTokens: number;
 };
@@ -71,7 +72,7 @@ export type ChatSession = {
   id: string; name: string; createdAt: string; updatedAt: string;
 } & ({ target: "main"; projectId: string | null; taskId: null; preferences?: SessionPreferences }
   | { target: "task"; projectId: string; taskId: string });
-export type MainActivity = { preview?: { action: "start" | "stop" | "restart" | "prototype"; text: string }; stream?: string; startedAt: string; tools: string[]; total?: number };
+export type MainActivity = { trace?: SessionTrace[]; preview?: { action: "start" | "stop" | "restart" | "prototype"; text: string }; stream?: string; startedAt: string; tools: string[]; total?: number };
 export type MainMessage = {
   id: string; sessionId: string; role: "user" | "assistant" | "system"; text: string; createdAt: string; taskId?: string;
   activity?: MainActivity; attachments?: Attachment[];
@@ -79,7 +80,8 @@ export type MainMessage = {
 export type TaskScope = { verification?: Verification; id: string; title: string; goal: string; criteria: string[] };
 export type SessionProposal = Proposal & { verification?: Verification; prototypeContext?: string; id: string; summary: string };
 export type MainLive = { sessionId: string; startedAt: string; delta?: string; offset?: number; done?: boolean };
-export type QueuedMessage = { id: string; text: string; attachments?: Attachment[] };
+export type ChatCandidate = { name: string; path: string; workspace: string } | { id: string; name: string; description: string };
+export type QueuedMessage = { id: string; text: string; attachments?: Attachment[]; references?: import("./engine/contracts.js").ChatReference[] };
 export type SessionModelContext = {
   modelId: string;
   contextTokens: number;
@@ -107,7 +109,12 @@ export type SessionStats = {
   context: {
     modelId: string;
     contextWindow: number;
+    threshold?: number | null;
+    longContextLimit?: number | null;
     currentTokens: number;
+    estimated?: boolean;
+    breakdown?: import("./engine/session-context.js").SessionContext["breakdown"];
+    compactable?: boolean;
     peakTokens: number;
     lastStep?: {
       cacheRead: number;
@@ -123,7 +130,7 @@ export type MainDetail = {
   queued?: QueuedMessage[];
   defaults?: Pick<Role, "modelId" | "thinkingLevel">;
   session: ChatSession; messages: MainMessage[]; scope?: TaskScope; proposal?: SessionProposal;
-  busy?: "chat" | "plan" | "confirm"; activity?: MainActivity; error?: string;
+  busy?: "chat" | "plan" | "confirm" | "compact"; activity?: MainActivity; error?: string;
   stats?: SessionStats;
 };
 export type BoardTask = Task & {
@@ -138,3 +145,4 @@ export type Snapshot = {
   usage?: UsageSummary; chromiumInstalled?: boolean; browserRuntime?: BrowserRuntime | null; defaultConnectionId?: string | null; awaitingAnswerTaskIds?: string[];
 };
 export type TaskDetail = { rechecking?: boolean; task: Task; runs: Run[]; events: TaskEvent[]; messages: TaskMessage[]; proposal?: Proposal; proposalHistory: Proposal[]; checks: Check[]; question?: TaskQuestion; stats?: SessionStats };
+export * from './compute.js';

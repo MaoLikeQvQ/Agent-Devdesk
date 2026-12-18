@@ -1,0 +1,22 @@
+export const contextCopy = {
+  title: { context: '当前上下文', compact: '压缩上下文', usage: '会话用量', memory: '会话记忆' },
+  manage: '查看压缩阈值与占用', window: '上下文窗口', used: '当前占用', estimated: '当前占用（估算）', threshold: '自动压缩阈值',
+  pricing: '长上下文计费界线', off: '已关闭', model: '会话模型', cost: '预估费用', long: '长上下文请求次数',
+  tokens: { total: '累计 Token', input: '未缓存输入', cacheRead: '缓存读取', cacheWrite: '缓存写入', output: '输出' },
+  breakdown: { user: '用户输入', assistant: '助手回复', tools: '工具结果', summary: '历史摘要', other: '系统及其他' },
+  estimates: '分项按保留的消息估算，不含请求时额外注入的工具定义，合计可能与模型上报的用量不同。',
+  limits: '单次输入（含缓存）超过此值时，整次输入按 2 倍、输出按 1.5 倍计价。自动压缩只能降低超限概率。',
+  noMemory: '这个会话还没有记忆使用记录。', noProject: '未分组会话没有关联项目记忆。',
+  noUsage: '这个会话还没有用量记录。', unknown: '暂无可靠报价',
+  usageNote: '累计用量包含历次请求，不能用它判断某次请求是否触发长上下文计费。',
+  blocked: {
+    busy: '当前会话正在运行或有待处理的消息，请稍后再试。',
+    archived: '恢复会话或任务后才能压缩。',
+    unloaded: '当前会话尚未加载，完成一轮对话后可压缩。',
+    short: '暂无可压缩的早期记录，近期对话会保留原文。',
+    changed: '模型配置已更改，请先完成一轮对话。',
+  },
+  confirm: '模型会把早期对话归纳为摘要，可能丢失细节。原始聊天记录仍可查看。压缩会消耗模型额度，可能需要几分钟。',
+  start: '确认压缩', running: '正在生成摘要', stop: '取消压缩', cancelled: '已请求取消，正在刷新会话状态。', success: '已压缩上下文',
+  before: '压缩前 Token', after: '压缩后 Token（估算）', duration: '耗时', milliseconds: (ms: number) => ms + ' 毫秒', seconds: (s: string) => s + ' 秒', reached: '已达到自动压缩阈值',
+}

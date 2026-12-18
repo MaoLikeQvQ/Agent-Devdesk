@@ -1,4 +1,5 @@
-import { Popover } from '@radix-ui/themes'
+import { contextCopy } from './context-zh-CN'
+import { Popover, Button } from '@radix-ui/themes'
 import { Sparkles } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { SessionStats } from '../../shared/api/types'
@@ -75,10 +76,12 @@ export function SessionStatusBar({
   stats,
   modelLabelOverride,
   contextWindowOverride,
+  onContext,
 }: {
   stats?: SessionStats
   modelLabelOverride?: string
   contextWindowOverride?: number | null
+  onContext?: () => void
 }) {
   const isLive = !!stats?.activeTurnStartedAt
   const [now, setNow] = useState(Date.now)
@@ -268,7 +271,7 @@ export function SessionStatusBar({
               <span className="status-context-pct count">{ctxPctText}%</span>
             </span>
             <span className="status-popover-badge count">
-              {formatTok(stats.context.currentTokens)} / {formatWindowShort(ctxWindow)}
+              {stats.context.estimated && '≈ '}{formatTok(stats.context.currentTokens)} / {formatWindowShort(ctxWindow)}
             </span>
           </header>
 
@@ -307,6 +310,7 @@ export function SessionStatusBar({
             </div>
           </dl>
 
+          {onContext && <Popover.Close><Button size="1" variant="soft" onClick={onContext}>{contextCopy.manage}</Button></Popover.Close>}
           {!!stats.context.previousModels?.length && <div className="status-prev-models">
             <span className="status-prev-title">{copy.previousModelsContext}</span>
             {stats.context.previousModels.map(prev => {

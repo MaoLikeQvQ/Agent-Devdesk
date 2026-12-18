@@ -5,21 +5,27 @@ import { imageMimeTypes } from '@agent-devdesk/contracts/engine/chat.js'
 import type { EngineProject } from '../../../engine'
 import { copy } from '../../../shared/i18n/zh-CN'
 import { ImagePreview } from '../../session/attachments'
+import { SessionActivity } from '../../session/session-trace'
 import { chat } from './zh-CN'
 
 export function ReplyLog({ activity }: { activity: Omit<ReplyActivity, 'message'> }) {
   const { status, events, thinkingLevel } = activity
   const latest = status === 'running' ? events.at(-1)?.kind ?? 'started' : status
-  return <details className="runtime-reply-log">
-    <summary>{copy.thinking} · {thinkingLevel ? copy.thinkingLevels[thinkingLevel] : chat.unknown} · {chat.progress[latest]}</summary>
-    <ol>
-      {events.map((event, i) => <li key={i}>
-        {chat.progress[event.kind]}
-        {event.tool && ' · ' + chat.tools[event.tool]}
-        {event.reason && ' · ' + chat.reasons[event.reason]}
-      </li>)}
-    </ol>
-  </details>
+  const entries = events.flatMap(event => event.trace ? [event.trace] : [])
+  return <>
+    <details className="runtime-reply-log">
+      <summary>{copy.thinking} · {thinkingLevel ? copy.thinkingLevels[thinkingLevel] : chat.unknown}
+        {!(status === 'running' && events.at(-1)?.trace) && ' · ' + chat.progress[latest]}</summary>
+      <ol>
+        {events.map((event, i) => !event.trace && <li key={i}>
+          {chat.progress[event.kind]}
+          {event.tool && ' · ' + chat.tools[event.tool]}
+          {event.reason && ' · ' + chat.reasons[event.reason]}
+        </li>)}
+      </ol>
+    </details>
+    <SessionActivity entries={entries} live={status === 'running'} />
+  </>
 }
 
 export function AttachmentItem({ project, file }: { project: EngineProject; file: Attachment }) {

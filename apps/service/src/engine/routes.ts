@@ -268,6 +268,23 @@ export function registerRuntimeRoutes(app: FastifyInstance, projects: ProjectAcc
     return reply.header("X-Content-Type-Options", "nosniff").header("Cache-Control", "no-store")
       .send(store.visualPreview(id, messageId));
   });
+  app.get("/sessions/:id/context", (request, reply) => {
+    reply.header("Cache-Control", "no-store");
+    return projectRuntime(request).context(idParams.parse(request.params).id);
+  });
+  app.post("/sessions/:id/compact", async (request, reply) => {
+    const lease = projectLease(request);
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    const release = lease.onStop(cancel);
+    reply.raw.once("close", cancel);
+    try {
+      return await lease.runtime.compact(idParams.parse(request.params).id, controller.signal);
+    } finally {
+      release();
+      reply.raw.off("close", cancel);
+    }
+  });
   app.get("/sessions/:id/candidates", async (request) => {
     const runtime = projectRuntime(request);
     const { kind, q } = z.object({ kind: z.enum(["file", "skill"]), q: z.string().max(500).default("") }).strict().parse(request.query);

@@ -1,0 +1,54 @@
+.compute-panel, .compute-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 16px;
+  font-size: 13px;
+  color: var(--ink);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.compute-panel { container-type: inline-size; }
+.compute-nav { overflow-x: auto; padding: 3px; }
+.compute-nav .rt-SegmentedControlRoot { width: 100%; }
+.compute-nav .rt-SegmentedControlItemLabel { white-space: nowrap; }
+.compute-panel .settings-card-heading, .compute-row, .compute-footer { flex-wrap: wrap; }
+.compute-panel .settings-card-heading > div { flex: 1 1 200px; }
+.compute-panel small, .compute-panel .settings-card-heading p, .compute-empty {
+  font-size: 12px;
+  color: var(--secondary);
+}
+.compute-row, .compute-item, .compute-empty, .compute-options { padding: 12px 16px; }
+.compute-row, .compute-options label, .compute-row label, .compute-details, .compute-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.compute-row { justify-content: space-between; gap: 12px; }
+.compute-row > span, .compute-row label, .compute-description { flex: 1 1 140px; min-width: 0; }
+.compute-row > span:only-child, .compute-row label span, .compute-pair .form-field { min-width: 0; }
+.compute-row > .rt-SelectTrigger { max-width: 100%; }
+.compute-item .compute-row { padding: 0; }
+.compute-item > small, .compute-row small { display: block; margin-top: 3px; }
+.compute-item > details { margin-top: 8px; }
+.compute-item summary { cursor: pointer; }
+.compute-details { flex-wrap: wrap; margin-top: 6px; gap: 4px 12px; }
+.compute-limits { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.compute-pair { grid-template-columns: minmax(0, 1fr) auto; align-items: end; }
+.compute-row .rt-SwitchRoot, .compute-row .rt-CheckboxRoot { flex: none; }
+.compute-panel .settings-card > * + * { border-top: 1px solid var(--line); }
+.compute-panel .settings-card-heading { border-bottom: none; }
+.compute-options { display: grid; gap: 8px; }
+.compute-item .compute-options { padding: 8px 0 0; }
+.compute-actions { justify-content: end; margin-top: 16px; }
+.compute-code { font-family: var(--font-mono); font-size: 20px; letter-spacing: .14em; }
+.compute-notice, .compute-footer small { color: var(--attention); }
+.compute-footer { border-radius: 10px; border: 1px solid var(--line); }
+.compute-footer small { flex: 1 1 140px; }
+.compute-success { color: var(--success); }
+@container (max-width: 470px) {
+  .compute-limits, .compute-pair { grid-template-columns: minmax(0, 1fr); }
+  .compute-nav .rt-SegmentedControlItemLabel { padding-inline: 4px; font-size: 12px; }
+  .compute-nav .rt-SegmentedControlItem { min-width: max-content; }
+  .compute-row, .compute-item, .compute-empty, .compute-options { padding-inline: 12px; }
+}

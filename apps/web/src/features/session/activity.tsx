@@ -7,19 +7,28 @@ import { api } from '../../shared/api/client'
 import type { Event, MainDetail, Task } from '../../shared/api/types'
 import { copy, toolLabel } from '../../shared/i18n/zh-CN'
 import { ErrorBox } from '../../shared/ui/ui'
+import type { SessionTrace } from '@agent-devdesk/contracts/engine/trace.js'
+import { SessionActivity } from './session-trace'
 
-type Call = { id: string; tool: string; file?: string; output?: string; success?: boolean }
+type Call = { trace?: SessionTrace; id: string; tool: string; file?: string; output?: string; success?: boolean }
 
 export function callsByRun(events: Event[]) {
   const runs = new Map<string, Map<string, Call>>()
   for (const { kind, data, text } of events) {
-    if (!kind.startsWith('agent.tool_') || !data || typeof data !== 'object' || !('runId' in data)
-      || typeof data.runId !== 'string' || !('detail' in data)) continue
+    if (!data || typeof data !== 'object' || !('runId' in data) || typeof data.runId !== 'string') continue
+    const trace = 'trace' in data ? data.trace as SessionTrace : undefined
+    const calls = runs.get(data.runId) ?? new Map<string, Call>()
+    if (kind.startsWith('agent.compaction_') && trace?.kind === 'compaction') {
+      calls.set(trace.id, { id: trace.id, tool: 'compaction', trace })
+      runs.set(data.runId, calls)
+      continue
+    }
+    if (!kind.startsWith('agent.tool_') || !('detail' in data)) continue
     const item = data.detail
     if (!item || typeof item !== 'object' || !('id' in item) || typeof item.id !== 'string'
       || !('tool' in item) || typeof item.tool !== 'string') continue
-    const calls = runs.get(data.runId) ?? new Map<string, Call>()
     const call = calls.get(item.id) ?? { id: item.id, tool: item.tool }
+    if (trace?.kind === 'tool') call.trace = trace
     if ('file' in item && typeof item.file === 'string') call.file = item.file
     if (kind === 'agent.tool_updated' || kind === 'agent.tool_completed') call.output = text
     if (kind === 'agent.tool_completed' && 'success' in item && typeof item.success === 'boolean') call.success = item.success
@@ -62,7 +71,20 @@ export function Activity({ start, end, label, calls, total = calls.length, pause
       ? <ShimmeringText text={label} duration={1.5} color="var(--muted)" shimmeringColor="var(--ink)" />
       : <span>{label}</span>}
     <Duration start={start} end={end} />
-    {!!total && <small>{copy.toolCount(total)}</small>}</>
+    {!!total && !calls[0]?.trace && <small>{copy.toolCount(total)}</small>}</>
+  const entries = calls.flatMap(call => call.trace ? [call.trace] : [])
+  if (entries.length && entries.length === calls.length) {
+    const outputs = new Map<string, string>()
+    for (const call of calls) {
+      // Preserve command output from the task log only. Other tool receipts
+      // can repeat raw arguments the public activity deliberately omits.
+      if (call.trace?.kind === 'tool' && call.trace.command && call.output) outputs.set(call.trace.id, call.output)
+    }
+    return <>
+      <div className="activity-line" role={live ? 'status' : undefined}>{header}</div>
+      <SessionActivity entries={entries} live={!end} outputs={outputs} />
+    </>
+  }
   if (!total) return <div className="activity-line" role={live ? 'status' : undefined}>{header}</div>
   const recent = calls.slice(-12)
   return <details className="activity-trace" key={start}>
@@ -75,6 +97,14 @@ export function Activity({ start, end, label, calls, total = calls.length, pause
 }
 
 export function MainActivity({ activity, end, label }: { activity: NonNullable<MainDetail['activity']>; end?: string; label: string }) {
+  if (activity.trace?.length) {
+    const count = activity.trace.filter(entry => entry.kind === 'tool').length
+    return <>
+      <Activity start={activity.startedAt} end={end} label={label} calls={[]} />
+      {activity.total !== undefined && activity.total > count && <small>{copy.toolCount(activity.total)} · {copy.recentCalls(count)}</small>}
+      <SessionActivity entries={activity.trace} live={!end} />
+    </>
+  }
   const calls = activity.tools.map((tool, i) => ({ tool, id: String(i) }))
   return <Activity start={activity.startedAt} end={end} calls={calls} total={activity.total} label={label} />
 }

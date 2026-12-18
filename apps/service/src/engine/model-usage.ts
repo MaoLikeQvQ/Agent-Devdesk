@@ -1,3 +1,4 @@
+import { isSplitSummary, quoteRequest } from "../agent/model-usage.js";
 import { managedModelApi } from "./model-runtime.js";
 import { createHash } from "node:crypto";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
@@ -9,14 +10,17 @@ export interface UsageIdentity { provider: string; modelId: string; api: string;
 export function usageIdentity(identity: UsageIdentity): string {
   return createHash("sha256").update(JSON.stringify([identity.provider, identity.modelId, identity.api, identity.baseUrl])).digest("hex");
 }
-interface UsageRecord extends UsageIdentity { sessionId: string; entryId: string; executionId: string; taskId: string | null; input: number; output: number; cacheRead: number; cacheWrite: number }
+interface UsageRecord extends UsageIdentity { splitSummary?: boolean; sessionId: string; entryId: string; executionId: string; taskId: string | null; input: number; output: number; cacheRead: number; cacheWrite: number }
 
 // The unique SDK session/entry pair is the durable idempotency boundary.
 export function recordModelUsage(store: Store, record: UsageRecord) {
+  // Price each request before aggregation. Later model changes must not reprice history.
+  const { usd, longContext } = quoteRequest(record, record);
   store.raw.prepare(`INSERT OR IGNORE INTO project_model_usage
-    (sessionId, entryId, executionId, taskId, identity, provider, modelId, input, output, cacheRead, cacheWrite)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(record.sessionId, record.entryId, record.executionId, record.taskId,
-      usageIdentity(record), record.provider, record.modelId, record.input, record.output, record.cacheRead, record.cacheWrite);
+    (sessionId, entryId, executionId, taskId, identity, provider, modelId, input, output, cacheRead, cacheWrite, estimatedUsd, longContext)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(record.sessionId, record.entryId, record.executionId, record.taskId,
+      usageIdentity(record), record.provider, record.modelId, record.input, record.output, record.cacheRead, record.cacheWrite,
+      usd, longContext === null ? null : Number(longContext));
 }
 
 export class ProjectUsageCollector {
@@ -54,7 +58,7 @@ export class ProjectUsageCollector {
         if (!usage || !active || provider !== active.provider || model !== active.modelId) continue;
         const values = [usage.input, usage.output, usage.cacheRead, usage.cacheWrite];
         if (!values.every(n => Number.isFinite(n) && n >= 0) || !values.some(n => n > 0)) continue;
-        recordModelUsage(this.store, { ...active, sessionId: this.session.getSessionId(), entryId: entry.id,
+        recordModelUsage(this.store, { ...active, splitSummary: isSplitSummary(entry), sessionId: this.session.getSessionId(), entryId: entry.id,
           executionId: this.executionId, taskId: this.taskId, input: usage.input, output: usage.output,
           cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite });
       }
@@ -63,17 +67,45 @@ export class ProjectUsageCollector {
   }
 }
 
-type Aggregate = { input: number; output: number; cacheRead: number; cacheWrite: number };
+type Aggregate = {
+  input: number; output: number; cacheRead: number; cacheWrite: number;
+  estimatedUsd: number | null; longContextRequests: number | null; unpricedTokens: number;
+};
+// Project usage rows use the SDK transcript id. Resolve the visible chat
+// through its executions so TaskLead totals never include a Worker's calls.
+export function sessionModelUsage(store: Store, sessionId: string) {
+  const row = store.raw.prepare(`SELECT SUM(u.input) input, SUM(u.output) output,
+    SUM(u.cacheRead) cacheRead, SUM(u.cacheWrite) cacheWrite,
+    CASE WHEN COUNT(u.estimatedUsd) = COUNT(*) THEN SUM(u.estimatedUsd) END estimatedUsd,
+    SUM(u.longContext) longContextRequests
+    FROM project_model_usage u JOIN executions e ON u.executionId = e.id
+    WHERE e.sessionId = ? AND e.role != 'worker' HAVING COUNT(*) > 0`).get(sessionId) as Omit<Aggregate, "unpricedTokens"> | undefined;
+  if (!row) return;
+  const { input, output, cacheRead, cacheWrite, estimatedUsd, longContextRequests } = row;
+  return {
+    tokens: { input, output, cacheRead, cacheWrite, total: input + output + cacheRead + cacheWrite },
+    estimatedUsd, longContextRequests,
+  };
+}
+
+function emptyAggregate(): Aggregate {
+  return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, estimatedUsd: null, longContextRequests: null, unpricedTokens: 0 };
+}
 function totals(row: Aggregate): ModelUsageTotals {
   const input = row.input + row.cacheRead + row.cacheWrite;
   return { total: input + row.output, cacheRead: row.cacheRead, cacheWrite: row.cacheWrite,
+    ...(row.longContextRequests === null ? {} : {
+      longContextRequests: row.longContextRequests, estimatedUsd: row.estimatedUsd, unpricedTokens: row.unpricedTokens,
+    }),
     hitRate: input ? row.cacheRead * 100 / input : null };
 }
 export function projectModelUsage(store: Store, config: ModelConfiguration | null): ProjectModelUsage {
   const current = new Set(config?.models.map(model => usageIdentity({ provider: `pidone-${model.id}`, modelId: model.modelId,
     api: managedModelApi(model), baseUrl: model.baseUrl })) ?? []);
   const rows = store.raw.prepare(`SELECT u.identity, u.provider, u.modelId, u.taskId, t.title,
-    SUM(u.input) input, SUM(u.output) output, SUM(u.cacheRead) cacheRead, SUM(u.cacheWrite) cacheWrite
+    SUM(u.input) input, SUM(u.output) output, SUM(u.cacheRead) cacheRead, SUM(u.cacheWrite) cacheWrite,
+    SUM(u.estimatedUsd) estimatedUsd, SUM(u.longContext) longContextRequests,
+    SUM(CASE WHEN u.estimatedUsd IS NULL THEN u.input + u.output + u.cacheRead + u.cacheWrite ELSE 0 END) unpricedTokens
     FROM project_model_usage u LEFT JOIN tasks t ON t.id = u.taskId
     WHERE u.taskId IS NULL OR t.id IS NOT NULL GROUP BY u.identity, u.taskId`).all() as (Aggregate & { identity: string; provider: string; modelId: string; taskId: string | null; title: string | null })[];
   const grouped = new Map<string, { row: ProjectModelUsage["models"][number]; sum: Aggregate }>();
@@ -82,11 +114,14 @@ export function projectModelUsage(store: Store, config: ModelConfiguration | nul
     if (!group) {
       group = { row: { id: item.identity, modelId: item.modelId, connection: `${item.provider} · ${item.identity.slice(0, 8)}`,
         historical: config !== null && item.provider.startsWith("pidone-") && !current.has(item.identity),
-        usage: totals({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }), tasks: [], main: null },
-        sum: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
+        usage: totals(emptyAggregate()), tasks: [], main: null },
+        sum: emptyAggregate() };
       grouped.set(item.identity, group);
     }
-    for (const key of ["input", "output", "cacheRead", "cacheWrite"] as const) group.sum[key] += item[key];
+    for (const key of ["input", "output", "cacheRead", "cacheWrite", "unpricedTokens"] as const) group.sum[key] += item[key];
+    for (const key of ["estimatedUsd", "longContextRequests"] as const) {
+      if (item[key] !== null) group.sum[key] = (group.sum[key] ?? 0) + item[key];
+    }
     if (item.taskId) group.row.tasks.push({ id: item.taskId, title: item.title!, usage: totals(item) });
     else group.row.main = totals(item);
   }

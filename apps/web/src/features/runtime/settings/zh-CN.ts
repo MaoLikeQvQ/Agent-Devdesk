@@ -1,5 +1,7 @@
+import { computeCopy } from '../../compute/zh-CN'
+
 export const t = {
-  tabs: { models: '模型', roles: '角色与技能', skills: '全局技能库', memory: '记忆', usage: '用量', approval: '审批策略', trash:'任务回收站', records:'执行记录', logs:'服务日志', alerts:'任务提醒' },
+  tabs: { models: '模型', compute: computeCopy.title, roles: '角色与技能', skills: '全局技能库', memory: '记忆', usage: '用量', approval: '审批策略', trash:'任务回收站', records:'执行记录', logs:'服务日志', alerts:'任务提醒' },
   roles: { main: '主助手 Main', taskLead: '任务负责人 TaskLead', worker: '执行者 Worker' },
   levels: { off: '关闭', minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最高' },
   types: { fact: '事实', preference: '偏好', decision: '决策', procedure: '流程' },
@@ -18,6 +20,9 @@ export const t = {
   instructions: '角色指令', project: '项目指令', skills: '可用技能', refresh: '刷新技能', bundled: '内置技能',
   install: '导入到全局', empty: '暂无记录', unavailable: '不可用', search: '搜索记忆', title: '标题', content: '内容',
   addMemory: '新增记忆', delete: '删除', confirm: '确认删除这条记忆？', cancel: '取消', total: '项目累计 Token',
+  estimatedUsd: '标准费率估算', longContextRequests: '长上下文加价次数', unpricedTokens: '未计价 Token',
   historical: '历史连接', cacheRead: '缓存读取', cacheWrite: '缓存写入', unknown: '未记录', memory: '记忆条目',
+  costProtection: '提前压缩以降低长上下文费用',
+  costProtectionHint: '部分 OpenAI 官方 API 模型单次输入含缓存超过 272,000 Token 时加价。开启后，按原阈值和 240,000 中较小值尝试压缩，仍可能触发加价。',
   threshold: '压缩阈值（%）', compact: '自动压缩', defaultWindow: '默认上下文窗口', context: '上下文策略',
 }

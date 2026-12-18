@@ -62,10 +62,13 @@ export class ModelSettingsStore {
     return this.guard(() => this.readConfiguration(this.database()));
   }
   savedKeysForExport(): string[] {
+    return this.savedConnections().map(model => model.apiKey);
+  }
+  savedConnections(): StoredModel[] {
     return this.guard(() => {
       if (!statSync(this.path, { throwIfNoEntry: false })) return [];
       const db = new Database(this.path, { readonly: true, fileMustExist: true });
-      try { return this.readConfiguration(db).models.map(model => model.apiKey); }
+      try { return this.readConfiguration(db).models; }
       finally { db.close(); }
     });
   }

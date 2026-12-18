@@ -1,4 +1,4 @@
-import type { AttachmentUpload, MainLive, Task } from '@agent-devdesk/contracts'
+import type { AttachmentUpload, ChatCandidate, MainLive, Task } from '@agent-devdesk/contracts'
 import { createEngineApi } from '../../engine'
 import { desktop, type Connection } from '../platform/desktop'
 import { copy } from '../i18n/zh-CN'
@@ -76,6 +76,10 @@ export const api = {
     send<ChatSession>('/api/sessions/' + encodeURIComponent(id) + '/archive', { archived }, 'PUT'),
   renameSession: ({ id, nameVersion = 0 }: ChatSession, name: string) =>
     send<ChatSession>('/api/sessions/' + encodeURIComponent(id) + '/name', { name, nameVersion }, 'PUT'),
+  compact: (id: string, signal: AbortSignal) =>
+    json<import('@agent-devdesk/contracts/engine/session-context.js').CompactionReceipt>('/api/sessions/' + encodeURIComponent(id) + '/compact', { method: 'POST', body: '{}', signal }),
+  discussionCandidates: (id: string, kind: 'file' | 'skill', q: string, signal: AbortSignal) =>
+    json<ChatCandidate[]>('/api/sessions/' + encodeURIComponent(id) + '/candidates?' + new URLSearchParams({ kind, q }), { signal }),
   discussion: (id: string, signal?: AbortSignal) => json<MainDetail>('/api/sessions/' + encodeURIComponent(id), { signal }),
   discuss: (id: string, action: 'messages' | 'queue' | 'queued' | 'plan' | 'confirm' | 'reject' | 'cancel' | 'preferences', body: object) =>
     send<MainDetail>('/api/sessions/' + encodeURIComponent(id) + '/' + action, body),

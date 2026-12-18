@@ -22,6 +22,7 @@ export const ModelInput = z.object({
   baseUrl: z.string().trim().url().refine(url => ["http:", "https:"].includes(new URL(url).protocol), "需使用 HTTP 或 HTTPS 接口"),
   modelId: z.string().trim().min(1).max(200),
   contextWindow: z.number().int().positive().safe().nullish(),
+  costProtection: z.boolean().optional(),
   apiKey: z.string().trim().max(4096).optional(),
   pricing: z.object({ input: Price, output: Price, cacheRead: Price.optional(), cacheWrite: Price.optional() }).nullish(),
 });

@@ -13,7 +13,7 @@ import { Activity, callsByRun, FileChips } from './activity'
 import { RequestChanges } from '../task-detail/request-changes'
 import { Team } from '../task-detail/coordination'
 import { PreviewControls } from '../previews/PreviewControls'
-import { CopyMessage, useMessageScroll } from './message-controls'
+import { CopyMessage, MessageViewport, useMessageScroll } from './message-controls'
 import { PromptInput } from './prompt-input'
 import { SessionStatusBar } from './session-status-bar'
 
@@ -87,7 +87,7 @@ function ConversationBody({ detail, openDetails, onOrigin }: { detail: Detail; o
       {consulting && <Button size="1" variant="ghost" disabled={stopConsult.isPending} onClick={() => stopConsult.mutate()}>{copy.stopConsult}</Button>}
     </div>
     <ErrorBox error={action.error ?? stopConsult.error} />
-    <div className="conversation-scroll" ref={scroll.ref} onScroll={scroll.onScroll}>
+    <MessageViewport {...scroll.list}>
       {history.length > 0 && <details className="goal-messages">
         <summary>{copy.previousMessages}</summary>
         {history.map(message => <article key={message.id}>
@@ -122,7 +122,7 @@ function ConversationBody({ detail, openDetails, onOrigin }: { detail: Detail; o
       <Team task={task} />
       <FileChips task={task} active={active} />
       <div className="task-previews"><PreviewControls projectId={task.projectId} task={task} /></div>
-    </div>
+    </MessageViewport>
     <div className="composer-wrap">
       {scroll.control}
       {detail.question && <aside className="message message-stream" role="status">

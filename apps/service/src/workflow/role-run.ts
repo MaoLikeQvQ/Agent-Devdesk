@@ -15,6 +15,7 @@ export function resolveRoleModel(store: Store, role: Role | undefined, preferenc
   if (!modelId || !configured.baseUrl) throw new AppError(409, "MODEL_REQUIRED", "请先在模型设置中配置接口地址和模型 ID");
   const model = {
     modelId, protocol: configured.protocol, baseUrl: configured.baseUrl, apiKey: configured.apiKey,
+    costProtection: configured.costProtection,
     contextWindow: modelId === configured.modelId ? configured.contextWindow : undefined,
     pricing: modelId === configured.modelId ? configured.pricing : undefined,
   };

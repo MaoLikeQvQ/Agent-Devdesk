@@ -10,7 +10,7 @@ const maxBytes = 12 * 1024 * 1024
 const maxFiles = 8
 const maxText = 32000
 export const messageBodyLimit = 17 * 1024 * 1024
-export const MessageInput = z.object({
+const message = z.object({
   text: z.string().trim().max(maxText).default(''),
   attachments: z.array(z.object({
     name: z.string().trim().min(1).max(255).regex(/^[^/\\\x00-\x1f]+$/),
@@ -19,7 +19,16 @@ export const MessageInput = z.object({
   goalVersion: z.number().int().positive().optional(),
   questionOnly: z.boolean().optional(),
   questionId: z.string().uuid().optional(),
-}).refine(value => value.text || value.attachments.length, '请输入消息或添加附件')
+})
+const hasContent = (value: z.infer<typeof message>) => value.text || value.attachments.length
+export const MessageInput = message.refine(hasContent, '请输入消息或添加附件')
+const span = { start: z.number().int().nonnegative(), end: z.number().int().positive() }
+const reference = z.discriminatedUnion('kind', [
+  z.object({ ...span, kind: z.literal('file'), path: z.string().min(1).max(4096), workspace: z.string().min(1).max(4096) }),
+  z.object({ ...span, kind: z.literal('skill'), id: z.string().min(1).max(128), name: z.string().min(1).max(500) }),
+])
+export const MainMessageInput = message.extend({ references: z.array(reference).max(100).optional() })
+  .refine(hasContent, '请输入消息或添加附件')
 
 export type PreparedAttachment = { info: Attachment; bytes: Buffer; text: string }
 export type AgentContext = { text: string; images: ImageContent[] }

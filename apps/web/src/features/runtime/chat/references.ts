@@ -1,13 +1,14 @@
 import { chatReferenceSchema, type ChatReference } from '@agent-devdesk/contracts/engine/contracts.js'
-import type { EngineProject } from '../../../engine'
 import type { Draft } from '../../session/drafts'
 
-export type Candidate = Awaited<ReturnType<ReturnType<EngineProject['session']>['candidates']>>[number]
-export const commands = ['new', 'resume', 'model', 'thinking'] as const
+export type Candidate = import('@agent-devdesk/contracts').ChatCandidate
+export const contextCommands = ['context', 'compact', 'memory', 'usage'] as const
+export type ContextCommand = typeof contextCommands[number]
+export const commands = ['new', 'resume', 'model', 'thinking', ...contextCommands] as const
 export type Command = typeof commands[number]
 
 export function availableCommands(main: boolean) {
-  return commands.filter(name => main || name === 'resume' || name === 'model')
+  return commands.filter(name => main || (name !== 'new' && name !== 'thinking'))
 }
 
 export function referenceLabel(ref: ChatReference) {
@@ -19,11 +20,13 @@ export function triggerAt(draft: Draft, caret: number) {
   if (/^\/[a-z]*$/.test(before) && caret === draft.text.length) {
     return { kind: 'command' as const, start: 0, query: before.slice(1) }
   }
-  const match = before.match(/(?:^|\s)([@$])([^\s@$]{0,500})$/)
-  if (!match) return
+  const match = before.match(/(?:^|[\s\p{Script=Han}，。！？；：、（【「“(\[,:])([@$＠＄])([^\s@$＠＄`]{0,500})$/u)
+  if (!match || before.split('`').length % 2 === 0) return
+  const file = match[1] === '@' || match[1] === '＠'
+  if (!file && /^(?:[({\d]|[A-Z_][A-Z_0-9]*$)/.test(match[2])) return
   const start = caret - match[2].length - 1
   if (draft.references?.some(ref => start < ref.end && caret > ref.start)) return
-  return { kind: match[1] === '@' ? 'file' as const : 'skill' as const, start, query: match[2] }
+  return { kind: file ? 'file' as const : 'skill' as const, start, query: match[2] }
 }
 
 // Use the post-edit caret to disambiguate repeated text. A reference is never

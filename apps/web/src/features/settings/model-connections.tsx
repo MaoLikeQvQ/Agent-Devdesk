@@ -47,6 +47,7 @@ function ConnectionEditor({ current, connection, creating, onClose, onSaved }: {
   const [baseUrl, setBaseUrl] = useState(current.baseUrl)
   const [modelId, setModelId] = useState(current.modelId)
   const [modelsUrl, setModelsUrl] = useState(initialCatalog.modelsUrl ?? '')
+  const [costProtection, setCostProtection] = useState(current.costProtection !== false)
   const [windowInput, setWindowInput] = useState(current.contextWindow?.toString() ?? '')
   const contextWindow = windowInput === '' ? null : Number(windowInput)
   const validWindow = contextWindow === null || (Number.isSafeInteger(contextWindow) && contextWindow > 0)
@@ -63,7 +64,7 @@ function ConnectionEditor({ current, connection, creating, onClose, onSaved }: {
       const trimmedBaseUrl = baseUrl.trim()
       const trimmedModelId = modelId.trim()
       const trimmedModelsUrl = modelsUrl.trim() || undefined
-      const values = { protocol, contextWindow, baseUrl: trimmedBaseUrl, modelId: trimmedModelId, apiKey: trimmedKey, pricing: current.pricing ?? null }
+      const values = { protocol, contextWindow, costProtection, baseUrl: trimmedBaseUrl, modelId: trimmedModelId, apiKey: trimmedKey, pricing: current.pricing ?? null }
       const savedId = named
         ? (await api.saveConnection({ ...values, name: name.trim() }, connection?.id)).id
         : (await api.saveModel(values), defaultId)
@@ -157,6 +158,11 @@ function ConnectionEditor({ current, connection, creating, onClose, onSaved }: {
         </Field></div>
       </div>
 
+      <label className="settings-field-wide">
+        <Switch size="1" checked={costProtection} onCheckedChange={checked => { setCostProtection(checked); save.reset() }} />
+        {' '}{copy.costProtection}
+      </label>
+      <small>{copy.costProtectionHint}</small>
       <ErrorBox error={save.error} />
       {testedCurrent && test.isError && <div className="connection-error" role="alert">
         <strong>{copy.testFailed}</strong><p>{test.error.message}</p>

@@ -15,6 +15,9 @@ import { ServiceLogs } from "../engine/logs.js";
 import { ModelSettingsStore } from "../engine/model-settings.js";
 import { ProjectRuntimeManager } from "../engine/project-runtime.js";
 import { acquireServiceOwnership, prepareServiceRoot, ProjectRegistry, samePath } from "../engine/project-registry.js";
+import { ComputeService } from "../compute/service.js";
+import { makeCatalog } from "../compute/catalog.js";
+import { computeActionSchema } from "@agent-devdesk/contracts";
 import type { Workflow } from "../workflow/workflow.js";
 import type { registerPreviewRoutes } from "../previews/routes.js";
 
@@ -25,6 +28,22 @@ export function registerProjectEngine(
   app: FastifyInstance, workflow: Workflow, previews: Previews, allowedOrigins: ReadonlySet<string>, requireGit?: () => Promise<void>,
 ) {
   const { store, data } = workflow;
+  let currentRegistry: ProjectRegistry | undefined;
+  const compute = new ComputeService(data, makeCatalog(store, data, () => currentRegistry));
+  workflow.compute = workflow.discussions.compute = compute;
+  app.addHook("onReady", () => compute.start());
+  app.addHook("onClose", () => compute.close());
+  app.get("/api/compute", async () => compute.state());
+  app.post("/api/compute", async request => {
+    const input = computeActionSchema.parse(request.body);
+    try { return await compute.action(input); }
+    catch (error) {
+      if (error instanceof AppError) throw error;
+      throw new AppError(409, "COMPUTE_UNAVAILABLE",
+        input.action === "pair" ? "无法配对，请核对局域网地址、共享开关和网络权限" :
+        "算力操作未完成，请刷新后核对设备状态、权限和设置");
+    }
+  });
   const writes = new Map<string, number>();
   let projects: ProjectRuntimeManager;
   function requireIdle(path: string) {
@@ -129,10 +148,11 @@ export function registerProjectEngine(
       finally { release(); }
     };
     try {
-      registry = new ProjectRegistry(config);
+      currentRegistry = registry = new ProjectRegistry(config);
       projects = new ProjectRuntimeManager(config, registry, (project, database) => {
         const id = store.projects().find(item => samePath(item.path, project.project))?.id;
         const roles = store.roles(id);
+        if (id || project.projectId) project.compute = {service: compute, projectId: id ?? project.projectId!};
         project.workspacePolicy = {
           tools: role => permittedTools(role, roles.find(item => item.id === role)?.tools ?? []),
           previews: id ? signal => mainPreviewTools(store, data, id, signal) : undefined,

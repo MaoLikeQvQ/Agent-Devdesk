@@ -36,6 +36,24 @@ test('only active token triggers completion and task sessions cannot start new M
   assert.deepEqual(triggerAt({ text: '/th', files: [] }, 3), { start: 0, kind: 'command', query: 'th' })
   const selected = insertReference({ text: '$', files: [] }, 0, 1, skill).updated
   assert.equal(triggerAt(selected, 6), undefined)
-  assert.deepEqual(availableCommands(false), ['resume', 'model'])
-  assert.deepEqual(availableCommands(true), ['new', 'resume', 'model', 'thinking'])
+  assert.deepEqual(availableCommands(false), ['resume', 'model', 'context', 'compact', 'memory', 'usage'])
+  assert.deepEqual(availableCommands(true), ['new', 'resume', 'model', 'thinking', 'context', 'compact', 'memory', 'usage'])
+})
+
+test('Chinese text, punctuation and full-width symbols can introduce references without spaces', () => {
+  for (const marker of ['@', '＠', '$', '＄']) {
+    for (const prefix of ['', '看', '参考：', '（', '🎯 ']) {
+      for (const query of ['', 'abc', '示例']) {
+        const text = prefix + marker + query
+        const kind = marker === '@' || marker === '＠' ? 'file' : 'skill'
+        const pos = triggerAt({ text, files: [] }, text.length)
+        assert.deepEqual(pos, { start: prefix.length, kind, query })
+        const { updated } = insertReference({ text, files: [] }, pos!.start, text.length, kind === 'file' ? file : skill)
+        assert.equal(updated.text, prefix + referenceLabel(updated.references[0]) + ' ')
+      }
+    }
+  }
+  for (const text of ['a@b.com', 'git@host', '$HOME', '${HOME}', '$(pwd)', '$100', '`foo @bar', '```sh\n$']) {
+    assert.equal(triggerAt({ text, files: [] }, text.length), undefined, text)
+  }
 })

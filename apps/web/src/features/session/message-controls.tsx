@@ -1,8 +1,9 @@
 import { IconButton } from '@radix-ui/themes'
 import { ArrowDown, Check, Copy } from 'lucide-react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Component, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { copy } from '../../shared/i18n/zh-CN'
+import { messageScrollTop, type ScrollChange, type ScrollPosition } from './message-scroll'
 
 export function CopyMessage({ text }: { text: string }) {
   const [label, setLabel] = useState('')
@@ -48,17 +49,50 @@ export function CopyMessage({ text }: { text: string }) {
   </IconButton>
 }
 
-export function useMessageScroll(update: string, targetId?: string) {
-  const [viewport, ref] = useState<HTMLDivElement | null>(null)
-  const [following, setFollowing] = useState(!targetId)
-  const reduceMotion = useReducedMotion()
-  const jump = () => {
-    if (viewport) viewport.scrollTop = viewport.scrollHeight
-    setFollowing(true)
+type MessageViewportProps = {
+  children: ReactNode
+  viewport: HTMLDivElement | null
+  bind: (node: HTMLDivElement | null) => void
+  onScroll: () => void
+  update: string
+}
+
+export class MessageViewport extends Component<MessageViewportProps> {
+  // 流式回复替换成历史消息时，WebKit 可能在旧节点移除后把滚动位置截到顶部。
+  // 在 DOM 更新前取当前位置，避免使用滞后于用户手势的上一次 scroll 事件。
+  getSnapshotBeforeUpdate(previous: MessageViewportProps) {
+    if (previous.update === this.props.update) return null
+    return this.props.viewport?.scrollTop ?? null
   }
-  const follow = useCallback(() => {
-    if (following && viewport) viewport.scrollTop = viewport.scrollHeight
-  }, [following, viewport])
+
+  componentDidUpdate(_previous: MessageViewportProps, _state: unknown, top: number | null) {
+    const { viewport } = this.props
+    if (viewport && top !== null && viewport.scrollTop < top) viewport.scrollTop = top
+  }
+
+  render() {
+    const { bind, onScroll, children } = this.props
+    return <div className="conversation-scroll" ref={bind} onScroll={onScroll}>{children}</div>
+  }
+}
+
+export function useMessageScroll(update: string, targetId?: string) {
+  const [viewport, bind] = useState<HTMLDivElement | null>(null)
+  const [following, setFollowing] = useState(!targetId)
+  const lastBottom = useRef<ScrollPosition | null>(targetId ? null : { scrollTop: 0, clientHeight: 0 })
+  const reduceMotion = useReducedMotion()
+  const syncScroll = useCallback((change: ScrollChange) => {
+    if (!viewport) return
+    const wasFollowing = lastBottom.current !== null
+    const top = messageScrollTop(viewport, lastBottom.current, change)
+    const shouldFollow = top !== null
+    if (shouldFollow && viewport.scrollTop !== top) viewport.scrollTop = top
+    lastBottom.current = shouldFollow ? { scrollTop: viewport.scrollTop, clientHeight: viewport.clientHeight } : null
+    if (wasFollowing !== shouldFollow) setFollowing(shouldFollow)
+  }, [viewport])
+  const jump = () => syncScroll('jump')
+  const follow = useCallback(() => syncScroll('update'), [syncScroll])
+  const onScroll = useCallback(() => syncScroll('scroll'), [syncScroll])
   useLayoutEffect(follow, [update, follow])
   useLayoutEffect(() => {
     if (!viewport || !following) return
@@ -67,9 +101,6 @@ export function useMessageScroll(update: string, targetId?: string) {
     observer.observe(viewport)
     return () => observer.disconnect()
   }, [viewport, following, follow])
-  const onScroll = useCallback(() => {
-    if (viewport) setFollowing(viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 48)
-  }, [viewport])
   useLayoutEffect(() => {
     if (!viewport || !targetId) return
     const target = document.getElementById(targetId)
@@ -89,5 +120,5 @@ export function useMessageScroll(update: string, targetId?: string) {
         aria-label={copy.jumpLatest} title={copy.jumpLatest} onClick={jump}><ArrowDown size={16} /></IconButton>
     </motion.div>}
   </AnimatePresence>
-  return { ref, onScroll, jump, follow, control }
+  return { list: { viewport, bind, onScroll, update }, jump, follow, control }
 }

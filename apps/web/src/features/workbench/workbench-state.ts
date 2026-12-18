@@ -2,7 +2,7 @@ import { create } from 'zustand'
 
 type View = 'workspace' | 'skills' | 'knowledge' | 'settings'
 export type TaskTab = 'plan' | 'execution' | 'code' | 'acceptance' | 'archive'
-export type SettingsTab = 'model' | 'globalRoles' | 'projectSettings' | 'memory' | 'harness' | 'skills' | 'archived' | 'runtime' | 'appearance'
+export type SettingsTab = 'model' | 'compute' | 'globalRoles' | 'projectSettings' | 'memory' | 'harness' | 'skills' | 'archived' | 'runtime' | 'appearance'
 
 interface WorkbenchState {
   view: View
