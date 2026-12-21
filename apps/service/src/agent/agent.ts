@@ -1,9 +1,11 @@
+import { protectModelPayload } from "../privacy/credentials.js";
 import { compactSession, recentBudget } from './session-context.js';
 import { hasCompactableHistory, localOverflow, preservePendingInput, requestBudget } from '../engine/context-budget.js';
-import { localModelError } from '../engine/model-stream.js';
+import { localModelError, observeModelStream } from '../engine/model-stream.js';
 import { contextPolicy, defaultContext } from '@agent-devdesk/contracts/engine/model-settings.js';
 import { openAIStandardRate } from '@agent-devdesk/contracts/engine/long-context.js';
 import { ActivityRecorder } from '../activity-trace.js';
+import { toolAction } from '../engine/activity.js';
 import type { SessionTrace } from '@agent-devdesk/contracts/engine/trace.js';
 import { compactionLabels } from '@agent-devdesk/contracts/engine/contracts.js';
 import { attachMemoryObserver, memoryExtension, type MemoryContext } from '../resources/memory-context.js';
@@ -24,6 +26,7 @@ import {
 import { Type } from 'typebox';
 import { AppError, type ModelSettings } from '../domain/domain.js';
 import type { Role } from '@agent-devdesk/contracts';
+import { scopeParameters } from '../workflow/task-plan.js';
 import { delegationParameters, prepareDelegation } from '../workflow/orchestration.js';
 import { permittedTools } from '../domain/roles.js';
 import { meteredUsage, type MeteredUsage } from './model-usage.js';
@@ -130,6 +133,10 @@ function clipInline(value: unknown, apiKey: string, max = 120): string | undefin
 
 function describeToolCall(toolName: string, args: unknown, cwd: string, apiKey: string): { summary: string; text: string } {
   const rec = args && typeof args === 'object' ? args as Record<string, unknown> : {};
+  if (toolName === 'browser') {
+    const summary = toolAction(toolName, rec);
+    return { summary, text: summary };
+  }
   const lines: string[] = [];
   let summary = toolName;
 
@@ -229,10 +236,19 @@ function describeToolCall(toolName: string, args: unknown, cwd: string, apiKey: 
 
 function observeEvents(emit: Emit, apiKey: string, cwd: string, recorder: ActivityRecorder): (event: AgentSessionEvent) => void {
   let pendingText = '';
+  let draft = false;
   const activeTools = new Map<string, string>();
 
   return event => {
+    if (event.type === 'message_start' && event.message.role === 'assistant') draft = false;
+    if (event.type === 'auto_retry_start') {
+      const { attempt, maxAttempts, delayMs } = event;
+      emit('agent.retry_scheduled', `模型请求中断，${Math.ceil(delayMs / 1000)} 秒后重试（${attempt}/${maxAttempts}）`, {
+        attempt, maxAttempts, delayMs, discardDraft: draft,
+      });
+    }
     if (event.type === 'message_update' && event.assistantMessageEvent.type === 'text_delta') {
+      if (event.assistantMessageEvent.delta) draft = true;
       pendingText += event.assistantMessageEvent.delta;
       if (apiKey) pendingText = pendingText.replaceAll(apiKey, '[已隐藏]');
       let retained = Math.min(pendingText.length, Math.max(0, apiKey.length - 1));
@@ -245,7 +261,8 @@ function observeEvents(emit: Emit, apiKey: string, cwd: string, recorder: Activi
       if (pendingText) emit('agent.output_delta', safeText(pendingText, apiKey));
       pendingText = '';
       const text = messageText(event.message);
-      if (text) emit('agent.message_completed', safeText(text, apiKey));
+      if (text && event.message.stopReason !== 'error' && event.message.stopReason !== 'aborted')
+        emit('agent.message_completed', safeText(text, apiKey));
     }
     if (event.type === 'compaction_start' || event.type === 'compaction_end') {
       const trace = recorder.compact(event);
@@ -271,12 +288,15 @@ function observeEvents(emit: Emit, apiKey: string, cwd: string, recorder: Activi
       });
     }
     if (event.type === 'tool_execution_end') {
-      const summary = activeTools.get(event.toolCallId) ?? event.toolName;
+      const trace = recorder.end(event);
+      const summary = trace?.browserAction === 'handoff' && !event.isError ? '浏览器 · 交给用户验证'
+        : activeTools.get(event.toolCallId) ?? event.toolName;
       activeTools.delete(event.toolCallId);
-      const output = event.isError || event.toolName === 'bash' ? toolOutput(event.result) : '';
+      // Browser errors can echo form values, selectors and full URLs.
+      const output = event.toolName === 'bash' || (event.isError && event.toolName !== 'browser') ? toolOutput(event.result) : '';
       emit('agent.tool_completed', safeText(output, apiKey).slice(-8_000) || (event.isError ? `${summary} 执行失败` : `${summary} 执行完成`), {
         tool: event.toolName, id: event.toolCallId, summary, success: !event.isError,
-      }, recorder.end(event));
+      }, trace);
     }
   };
 }
@@ -345,12 +365,8 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
       ? builtinRoleSkills(input.extensionPaths[0], input.role) : [];
     const customTools: ToolDefinition[] = reviewScope ? [{
         name: "review_task_scope", label: "确认开发范围",
-        description: "仅对明确的开发需求整理范围和验收条件，供用户决定是否拟提案。普通咨询直接回答。",
-        parameters: Type.Object({
-          verification: Type.Optional(Type.Union([Type.Literal('web'), Type.Literal('non_application')])),
-          title: Type.String({ minLength: 1, maxLength: 120 }), goal: Type.String({ minLength: 1, maxLength: 32000 }),
-          criteria: Type.Array(Type.String({ minLength: 1, maxLength: 2000 }), { minItems: 1, maxItems: 30 }),
-        }),
+        description: "仅对明确开发需求提交范围。小需求、紧耦合修改省略 tasks；多个可独立实现和验收的子目标必须拆为 tasks，各含 key、dependsOn、title、goal、criteria、verification。整体范围用于最终集成。自行决定分工，不询问用户数量或人员。",
+        parameters: Type.Unsafe(scopeParameters),
         execute: async (_callId, params) => {
           signal.throwIfAborted();
           reviewScope(params);
@@ -580,7 +596,7 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
           },
         })),
       });
-      if (input.compute && input.projectId) {
+      {
         const stream = session.agent.streamFunction;
         const retry = settingsManager.getRetryEnabled();
         session.agent.streamFunction = (current, context, options) => {
@@ -589,7 +605,19 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
           const routed = projectId && compute?.fetchFor(projectId, model, options?.fetch, sessionManager.getSessionId());
           if (settingsManager.getRetryEnabled() !== (routing ? false : retry))
             settingsManager.applyOverrides({ retry: { enabled: routing ? false : retry } });
-          return stream(current, context, routed ? { ...options, fetch: routed, ...(routing ? { maxRetries: 0 } : {}) } : options);
+          const run = () => stream(current, context, {
+            ...options,
+            ...(routed ? { fetch: routed } : {}),
+            ...(routing ? { maxRetries: 0 } : {}),
+            onPayload: async (payload, currentModel) => {
+              const transformed = await options?.onPayload?.(payload, currentModel);
+              return protectModelPayload(transformed ?? payload, model.apiKey);
+            },
+          });
+          if (routing || current.api !== 'openai-responses' || !options?.signal || options.signal !== session.agent.signal) return run();
+          return observeModelStream({
+            model: current, parentSignal: options.signal, intervene: false, recoverResponses: true, run,
+          });
         };
       }
       attachMemoryObserver(session.agent, () => active.input.memory);

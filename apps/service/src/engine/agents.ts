@@ -1,6 +1,7 @@
+import { protectModelPayload } from "../privacy/credentials.js";
 import { compactSession } from "../agent/session-context.js";
 import { ActivityRecorder } from "../activity-trace.js";
-import type { SessionTrace } from "@agent-devdesk/contracts/engine/trace.js";
+import { isCollaborationTool, type SessionTrace } from "@agent-devdesk/contracts/engine/trace.js";
 import {
   createAgentSession,
   DefaultResourceLoader,
@@ -25,7 +26,7 @@ import { mkdir, realpath } from "node:fs/promises";
 import { join, resolve, dirname, isAbsolute, basename } from "node:path";
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { roleConfig, loadSettings, type ServerConfig, type RoleConfig } from "./config.js";
+import { roleConfig, loadSettings, type ServerConfig, type RoleConfig, type Settings } from "./config.js";
 import { AppError, newId, now, errorText, Store } from "./store.js";
 import { modelDiagnostic } from "./model-credentials.js";
 import { ModelSettingsStore, type ModelConfiguration, type StoredModel } from "./model-settings.js";
@@ -50,7 +51,7 @@ import { modelRetryFetch, type ModelAvailability, type ModelTransportProgress } 
 import { ModelActivityCollector } from "./model-activity.js";
 import { WorkerActivityCollector } from "./worker-activity.js";
 import { configureCompaction, hasCompactableHistory, localOverflow, preservePendingInput, requestBudget } from "./context-budget.js";
-import { localModelError, blockedModelStream, observeModelStream, type ModelStreamFailure } from "./model-stream.js";
+import { isResponsesDisconnect, localModelError, blockedModelStream, observeModelStream, type ModelStreamFailure } from "./model-stream.js";
 import type { ModelAttemptPurpose } from "@agent-devdesk/contracts/engine/contracts.js";
 
 const queuedInputWake = "pidone-queued-input";
@@ -80,6 +81,9 @@ export interface Actor {
   dispose(): void;
 }
 export interface ActorInput {
+  investigation?: { instructions: string; reportTokens(delta: number): void };
+  collaborationUpdates?: () => string;
+  investigations?: { start(limits?: Settings["investigations"]): void; close(): Promise<void> };
   /** This Worker will run an admitted implementation assignment. */
   implementationWorker?: boolean;
   ownedPaths?: string[];
@@ -309,7 +313,8 @@ export class AgentFactory {
       source.startsWith(".")
         ? resolve(dirname(this.config.settingsFile), source)
         : source;
-    const settingsManager = this.config.workspacePolicy
+    const isolated = input.investigation;
+    const settingsManager = isolated || this.config.workspacePolicy
       ? SettingsManager.inMemory({ cacheWarming: "off" }, { projectTrusted: false })
       : SettingsManager.create(input.cwd, this.config.piDir);
     const harness = profile.harness
@@ -322,7 +327,7 @@ export class AgentFactory {
       cwd: input.cwd,
       agentDir: sharedAgentDir,
       settingsManager: SettingsManager.inMemory({
-        packages: [
+        packages: isolated ? [] : [
           harness,
           ...profile.packages.map((pkg) => typeof pkg === "string"
             ? localPath(pkg)
@@ -337,10 +342,10 @@ export class AgentFactory {
       const primary = resources.extensions.find(
         (item) => item.enabled && item.metadata.source === harness,
       );
-      if (!primary)
+      if (!primary && !isolated)
         throw new Error("主 Harness package 没有可加载的常驻认知 extension");
       // For Git and npm the source is an identifier, not the installed directory.
-      if (primary.metadata.packageRoot) harnessRoot = await realpath(primary.metadata.packageRoot);
+      if (primary?.metadata.packageRoot) harnessRoot = await realpath(primary.metadata.packageRoot);
     } catch (error) {
       throw new AppError(
         400, "HARNESS_LOAD_FAILED",
@@ -368,7 +373,13 @@ export class AgentFactory {
       skillPaths: roleResources.skillDirs.flatMap((dir, i) => selectedTargets[i] ? [join(dir, "SKILL.md")] : []),
       includeDefaults: false,
     });
-    const workspace = actorWorkspace(this.config, this.store, input, harnessRoot, selectedTargets);
+    const workspace = isolated
+      ? {
+          tools: input.tools.map(t => t.name),
+          check: (name: string) => input.tools.some(t => t.name === name)
+            ? undefined : { block: true as const, reason: "调查工具未授权" },
+        }
+      : actorWorkspace(this.config, this.store, input, harnessRoot, selectedTargets);
     const policy = prepared.context ?? defaultContext;
     let summaryReserve: number;
     let compacted = false;
@@ -381,7 +392,7 @@ export class AgentFactory {
     const recoveryExhausted = () => consecutiveTruncations >= 2;
     let compressionFailed = false;
     let budgetError: string | undefined;
-    const memoryContext = this.memory && new MemoryContext(this.memory, input.role, input.taskId ?? undefined, input.publicAssignment);
+    const memoryContext = isolated ? undefined : this.memory && new MemoryContext(this.memory, input.role, input.taskId ?? undefined, input.publicAssignment);
     const loader = new RoleResourceLoader(settingsManager, {
       cwd: input.cwd,
       agentDir: this.config.piDir,
@@ -398,6 +409,18 @@ export class AgentFactory {
           }
         });
         if (memoryContext) pi.on("context", (event, ctx) => memoryContext.prepare(event, ctx.signal));
+        if (input.collaborationUpdates) pi.on("context", (event, ctx) => {
+          if (ctx.signal?.aborted) return;
+          const text = input.collaborationUpdates?.();
+          if (!text) return;
+          // Request-local reference data. Keep it out of saved conversation and memory extraction.
+          const index = Math.max(0, event.messages.findLastIndex(m => m.role === "user"));
+          event.messages.splice(index, 0, {
+            role: "custom", customType: "devdesk-collaboration", content: [{ type: "text", text }],
+            display: false, timestamp: Date.now(),
+          });
+          return { messages: event.messages };
+        });
         pi.on("tool_call", (event) => {
           if (workspace) return workspace.check(event.toolName, event.input);
           if (event.toolName === "powershell" && typeof event.input.command === "string") {
@@ -413,7 +436,12 @@ export class AgentFactory {
       // user, project and package skills no longer bypass that selection.
       noSkills: true,
       skillsOverride: () => selectedSkills,
+      ...(isolated && {
+        systemPromptOverride: () => isolated.instructions,
+        appendSystemPromptOverride: () => [],
+      }),
       agentsFilesOverride: (base) => {
+        if (isolated) return { agentsFiles: [] };
         if (!roleResources.instruction.trim()) return base;
         const path = join(
           this.resources.root,
@@ -489,7 +517,7 @@ export class AgentFactory {
       input.persistConversation &&
       uiSession.sdkSessionFile &&
       (await exists(uiSession.sdkSessionFile));
-    const sessionManager = saved
+    const sessionManager = isolated ? SessionManager.inMemory(input.cwd) : saved
       ? SessionManager.open(uiSession.sdkSessionFile!, sessionDir, input.cwd)
       : SessionManager.create(input.cwd, sessionDir);
     const { session } = await withModelErrors(async () => this.create({
@@ -601,10 +629,11 @@ export class AgentFactory {
       const run = (requestSignal: AbortSignal, progress?: (state: ModelTransportProgress) => void,
         providerEvent?: (data: unknown) => void) => streamFunction(model, context, {
         ...options,
-        onPayload: delivery ? async (payload, currentModel) => {
+        onPayload: async (payload, currentModel) => {
           const result = await options?.onPayload?.(payload, currentModel);
-          return delivery.prepare(result === undefined ? payload : result);
-        } : options?.onPayload,
+          const safe = protectModelPayload(result ?? payload, connection?.apiKey ?? options?.apiKey);
+          return delivery ? delivery.prepare(safe) : safe;
+        },
         onResponse: delivery ? (response, currentModel) => {
           if (response.status >= 200 && response.status < 300) delivery.confirm();
           return options?.onResponse?.(response, currentModel);
@@ -625,11 +654,12 @@ export class AgentFactory {
           if (transportActive && !signal.aborted) input.onModelAvailability?.(state);
         }, routed ?? modelFetch ?? options?.fetch, options?.timeoutMs, progress, protectRequest),
       });
-      if (!modelActivity) return run(signal);
+      const recoverResponses = turn && !routing && model.api === "openai-responses";
+      if (!modelActivity && !recoverResponses) return run(signal);
       const purpose = turn ? callPurpose : session.isCompacting ? "compaction" : "summary";
       const intervene = this.streamIntervention && turn && (purpose === "background" || purpose === "delegation");
       return observeModelStream({
-        model, parentSignal: signal, attempt: modelActivity.startAttempt(purpose, turn), intervene, run,
+        model, parentSignal: signal, attempt: modelActivity?.startAttempt(purpose, turn), intervene, recoverResponses, run,
         submission: turn ? input.submission : undefined,
         settled: outcome => {
           if (!turn) return;
@@ -759,7 +789,10 @@ export class AgentFactory {
       return id;
     };
     const sampleProjectUsage = () => {
-      try { projectUsage.sample(); }
+      try {
+        const delta = projectUsage.sample();
+        if (delta) isolated?.reportTokens(delta);
+      }
       catch (error) { console.error("Project usage sampling failed:", error); }
     };
     const saveSession = () => {
@@ -915,6 +948,9 @@ export class AgentFactory {
           break;
         case "auto_retry_start":
           if (lastAttempt) lastAttempt.retrying = true;
+          if (lastAttempt && isResponsesDisconnect(lastAttempt.message) && input.role !== "worker") {
+            this.store.delta({ sessionId: input.sessionId, actorId: record.id, segment, text: "", snapshot: true });
+          }
           modelActivity?.scheduleRetry(false);
           break;
         case "auto_retry_end":
@@ -1044,9 +1080,11 @@ export class AgentFactory {
         const trace = recorder.start(event, prototypeRead || hiddenTools.has(event.toolName));
         addReplyEvent("tool_start", toolCategory(event.toolName), trace);
         messageOutput?.flush();
-        const action = trace.skill ? `读取技能 ${trace.skill}` : hiddenTools.has(event.toolName)
+        const privateTool = isolated || isCollaborationTool(event.toolName) || hiddenTools.has(event.toolName);
+        const action = trace.skill ? `读取技能 ${trace.skill}` : privateTool
           ? event.toolName : toolAction(event.toolName, event.args);
-        if (!prototypeRead && !hiddenTools.has(event.toolName) && !trace.skill)
+        // Public traces contain only validated metadata, never collaboration payloads.
+        if (!privateTool && !prototypeRead && !trace.skill && event.toolName !== "browser")
           outputs.set(
             event.toolCallId,
             new ActivityOutput(
@@ -1076,14 +1114,16 @@ export class AgentFactory {
         const written = writeCalls.get(event.toolCallId);
         writeCalls.delete(event.toolCallId);
         if (written && !event.isError) input.onWorkerWrite?.(written);
-        addReplyEvent(event.isError ? "tool_error" : "tool_end", toolCategory(event.toolName), recorder.end(event));
+        const trace = recorder.end(event);
+        addReplyEvent(event.isError ? "tool_error" : "tool_end", toolCategory(event.toolName), trace);
         const output = outputs.get(event.toolCallId);
         output?.complete(toolText(event.result));
         outputs.delete(event.toolCallId);
         this.store.event({
           ...context,
           kind: event.isError ? "error" : "tool",
-          summary: `${event.toolName} · ${event.isError ? "失败" : "完成"}`,
+          summary: trace?.browserAction === "handoff" && !event.isError ? "浏览器 · 等待用户验证"
+            : `${event.toolName === "browser" ? "浏览器" : event.toolName} · ${event.isError ? "失败" : "完成"}`,
           data: {
             activityId: event.toolCallId,
             toolName: event.toolName,
@@ -1095,10 +1135,18 @@ export class AgentFactory {
           },
         });
       }
+      let message: AssistantMessage | undefined;
       if (event.type === "message_end" && event.message.role === "assistant") {
         if (input.role === "main") { runFinalMessageId = undefined; runFinalAnchorId = undefined; runFinalModel = undefined; }
         if (transportActive) lastAttempt = { message: event.message, retrying: false };
-        const text = event.message.content
+        // AgentSession decides its retry budget after message_end. A failed
+        // draft only belongs in chat history if this attempt is terminal.
+        if (!transportActive || !isResponsesDisconnect(event.message)) message = event.message;
+      } else if (event.type === "agent_end" && !event.willRetry && lastAttempt && isResponsesDisconnect(lastAttempt.message)) {
+        message = lastAttempt.message;
+      }
+      if (message) {
+        const text = message.content
           .filter((part) => part.type === "text")
           .map((part) => part.text)
           .join("\n");
@@ -1124,14 +1172,14 @@ export class AgentFactory {
         // readers can settle the existing activity in place. The fact carries
         // no copy of the body.
         if (input.taskId && text && activityId && !settledActivityIds.has(activityId)) {
-          const messageSettled = event.message.content.some(
+          const messageSettled = message.content.some(
             (part) => part.type === "toolCall",
           )
             ? "narration" as const
             : "public" as const;
           const oversized =
             text.length > OVERSIZED_TEXT_LENGTH ||
-            event.message.stopReason === "length";
+            message.stopReason === "length";
           settledActivityIds.add(activityId);
           settledBody = { activityId, text };
           this.store.event({
@@ -1151,7 +1199,7 @@ export class AgentFactory {
         }
         if (text && input.role !== "worker") {
           beginSegment();
-          const message = this.store.message(
+          const saved = this.store.message(
             input.sessionId,
             "assistant",
             text,
@@ -1166,15 +1214,15 @@ export class AgentFactory {
               hideFromLog,
             },
           );
-          replyMessageId = message.id;
+          replyMessageId = saved.id;
           if (input.role === "main") {
-            if (anchorUserMessageId && runInputIds.includes(anchorUserMessageId)) runAssistantIds.push(message.id);
+            if (anchorUserMessageId && runInputIds.includes(anchorUserMessageId)) runAssistantIds.push(saved.id);
             const current = session.model;
-            runFinalMessageId = event.message.stopReason === "stop" && !event.message.content.some(part => part.type === "toolCall") ? message.id : undefined;
+            runFinalMessageId = message.stopReason === "stop" && !message.content.some(part => part.type === "toolCall") ? saved.id : undefined;
             runFinalAnchorId = anchorUserMessageId;
-            runFinalModel = current && current.provider === event.message.provider && current.id === event.message.model ? current : undefined;
+            runFinalModel = current && current.provider === message.provider && current.id === message.model ? current : undefined;
           }
-          if (reply) this.store.replyActivity({ ...reply, message });
+          if (reply) this.store.replyActivity({ ...reply, message: saved });
           segment = undefined;
         }
       }
@@ -1250,7 +1298,7 @@ export class AgentFactory {
       const result = last?.content.filter(part => part.type === "text")
         .map(part => part.text).join(input.submission ? "\n" : "") ?? "";
       record.status = "completed";
-      if (!input.submission) record.result = result;
+      if (!input.submission && !isolated) record.result = result;
       return result;
     };
     const failedRun = (error: unknown) => {
@@ -1339,6 +1387,9 @@ export class AgentFactory {
       if (outcome && "error" in outcome) throw outcome.error;
       return outcome?.result ?? "";
     };
+    // A steering message must reach the active SDK turn without another
+    // settings read. It shares the budget already selected for that turn.
+    let investigationLimits: Settings["investigations"];
     const actor: Actor = {
       preparedModel: prepared,
       resources: roleResources,
@@ -1362,13 +1413,15 @@ export class AgentFactory {
         const startRun = () => {
           ownsRun = true;
           if (input.role === "main") mainRunFinished = new Promise(resolve => { releaseRun = resolve; });
+          input.investigations?.start(investigationLimits);
           beginRun(text, input.implementationWorker ? "delegation" : "unknown");
         };
         try {
           if (ordinary && session.isCompacting && !session.isStreaming) await session.waitForIdle();
           if (input.role === "main" && session.isIdle) {
-            const level = (await loadSettings(this.config)).roles.main.thinkingLevel;
-            if (session.isIdle) session.setThinkingLevel(level, { persist: false });
+            const settings = await loadSettings(this.config);
+            investigationLimits = settings.investigations;
+            if (session.isIdle) session.setThinkingLevel(settings.roles.main.thinkingLevel, { persist: false });
           }
           // The SDK reports idle while its settled event is still running.
           // Wait for our previous execution to finish publishing its reply.
@@ -1417,6 +1470,7 @@ export class AgentFactory {
         } finally {
           if (ownsRun) {
             try {
+              if (input.investigations) await input.investigations.close();
               finishRun();
               if (input.role === "main") input.onMainRunFinished?.({ inputIds: [...runInputIds], assistantIds: [...runAssistantIds], finalMessageId: runFinalMessageId, finalAnchorId: runFinalAnchorId,
                 model: runFinalModel, executionId: record.id, sdkSessionId: session.sessionManager.getSessionId(),
@@ -1441,7 +1495,7 @@ export class AgentFactory {
         transportAbort.abort();
         if (input.role === "main") holdQueuedInputs();
         try {
-          await session.abort();
+          await Promise.all([session.abort(), input.investigations?.close()]);
           if (session.isIdle && record.status === "running") {
             record.status = "paused";
             record.updatedAt = now();
@@ -1455,6 +1509,7 @@ export class AgentFactory {
       dispose: () => {
         if (disposed) return;
         disposed = true;
+        void input.investigations?.close();
         transportActive = false;
         transportAbort.abort();
         abortRevision++;

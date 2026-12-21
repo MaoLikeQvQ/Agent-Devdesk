@@ -1,8 +1,10 @@
+import { BrowserSessions } from "../browser/sessions.js";
 import { PrototypeFiles, FileMoves, fingerprint } from "./prototype-files.js";
 import { prototypeSlug, type PrototypeReference } from "@agent-devdesk/contracts/engine/prototype.js";
 import { publishPreviewSchema } from "@agent-devdesk/contracts/engine/visual-preview.js";
 import { basename, join } from "node:path";
 import { KnowledgeService } from "./knowledge.js";
+import { Collaboration } from "./collaboration.js";
 import { MemoryService } from "./memory.js";
 import { memoryCreateSchema, memoryScopeSchema, memoryTypeSchema } from "@agent-devdesk/contracts/engine/memory.js";
 import { roleSchema, sessionNameSchema } from "@agent-devdesk/contracts/engine/contracts.js";
@@ -35,6 +37,7 @@ import { browserCheckInput, Previews } from "./preview.js";
 import { buildMonitorView, deliveryEvidence } from "./monitor.js";
 import { teamSummary, executionDetail } from "./worker-observability.js";
 import { sessionModelUsage } from "./model-usage.js";
+import type { TaskAwake } from "../task-awake.js";
 import { compactError, sessionContext } from "../agent/session-context.js";
 import type { CompactBlock, SessionContext } from "@agent-devdesk/contracts/engine/session-context.js";
 import { AppError, errorText, newId, now, Store } from "./store.js";
@@ -252,6 +255,7 @@ export class Runtime {
   readonly runner: CommandRunner;
   readonly engineering: Engineering;
   readonly previews: Previews;
+  readonly browsers = new BrowserSessions();
   private readonly delivery: RuntimeDelivery;
   private readonly reviewCalls = new Map<string, ReviewCall>();
   private readonly reviewTurn = new AsyncLocalStorage<ReviewCall>();
@@ -276,6 +280,7 @@ export class Runtime {
   // One in-memory guard per task covers the delete/purge stop boundary. It is
   // not a durable operation queue: a normal restart leaves no pending removal.
   private removals = new Map<string, { kind: "delete" | "purge"; job: Promise<unknown> }>();
+  private readonly collaboration: Collaboration;
   private readonly elapsedCheckpoint: NodeJS.Timeout;
   private readonly stopPreviewListener: () => void;
   constructor(
@@ -283,6 +288,7 @@ export class Runtime {
     readonly store: Store,
     readonly factory = new AgentFactory(config, store),
     private readonly workerSlots?: 3 | 8,
+    private readonly taskAwake?: TaskAwake,
   ) {
     this.memory = new MemoryService(join(config.dataDir, "memory.sqlite"), config.globalMemoryFile ?? join(config.dataDir, "memory.sqlite"));
     this.factory.memory = this.memory;
@@ -306,6 +312,7 @@ export class Runtime {
         store.createSession("Main · 新的讨论");
       this.knowledge = new KnowledgeService(config, store, this.factory, this.memory);
       this.memory.knowledge = this.knowledge;
+      this.collaboration = new Collaboration(this.factory, this.knowledge, job => this.trackOperation(job));
       this.elapsedCheckpoint = setInterval(() => {
         try {
           this.store.checkpointElapsed();
@@ -323,6 +330,7 @@ export class Runtime {
       pendingMainActionIds,
       project: basename(this.config.project),
       sessions: this.store.visibleSessions(),
+      browserHandoffs: this.browsers.handoffs(),
       tasks: this.store.listTasks(),
       busySessionIds: [
         ...new Set([
@@ -1167,6 +1175,7 @@ export class Runtime {
   private mainTools(sessionId: string) {
     return [
       ...this.memoryTools("main"),
+      this.browsers.tool(sessionId, this.titleAbort.signal),
       ...(this.config.workspacePolicy?.previews?.(this.titleAbort.signal) ?? []),
       ...(this.config.workspacePolicy ? [this.inspectOpenSpec(sessionId)] : []),
       tool("propose_memory", "提出记忆新增、修改或删除，必须由用户确认后执行", z.object({ operation: z.enum(["create", "update", "delete"]), id: z.string().optional(), after: memoryCreateSchema.optional() }).strict(),
@@ -1586,9 +1595,12 @@ export class Runtime {
     };
   }
   private startMain(slot: ActorSlot, sessionId: string) {
-    return slot.promise ??= this.factory.createActor({
+    if (slot.promise) return slot.promise;
+    const round = this.collaboration.main(sessionId, slot.prepared, () => slot.actor);
+    return slot.promise = this.factory.createActor({
       role: "main", taskId: null, sessionId, name: "Main", cwd: this.config.project,
-      tools: this.mainTools(sessionId), persistConversation: true, preparedModel: slot.prepared,
+      tools: [...this.mainTools(sessionId), ...round.tools], persistConversation: true, preparedModel: slot.prepared,
+      investigations: round, collaborationUpdates: round.updates,
       resources: slot.resources,
       onMainRunFinished: (run) => {
         const candidate = this.titleCandidates.get(sessionId);
@@ -2065,7 +2077,7 @@ export class Runtime {
       return Promise.resolve(null);
     const waiter = this.questionWaiters.get(questionId);
     if (!waiter) return Promise.resolve(null);
-    return new Promise<Message | null>((resolve, reject) => {
+    const answer = new Promise<Message | null>((resolve, reject) => {
       const abort = () => {
         this.dropQuestionWait(questionId);
         signal.removeEventListener("abort", abort);
@@ -2078,6 +2090,9 @@ export class Runtime {
       signal.addEventListener("abort", abort, { once: true });
       waiter.promise.then(finish);
     });
+    if (!this.taskAwake || waiter.owner !== "task-run") return answer;
+    const workers = this.scope(waiter.taskId).workerJobs;
+    return this.taskAwake.waitForUser(signal, answer, workers.size ? workers.drain() : undefined);
   }
   private questionWaiterFor(sessionId: string) {
     return [...this.questionWaiters.values()].find(waiter => waiter.sessionId === sessionId);
@@ -2736,6 +2751,7 @@ export class Runtime {
     return [
       ...planningTools,
       ...teamTools,
+      this.browsers.tool(sessionId, this.titleAbort.signal),
       {
         ...tool("run_delivery", "后台交付按当前阶段执行。首次核对计划、验证来源和隔离候选，返回提交证据所需引用。获授权且同步后再次调用可独立复验正式版本。Web 提供预览命令和可选的浏览器断言。遇到阻塞后查看回执，用单步工具续办。",
           deliveryInput, (args, signal) => this.runDelivery(taskId, sessionId, args, signal).catch(gateResult)),
@@ -2851,10 +2867,12 @@ export class Runtime {
     scope.leadPrepared = slot.prepared;
     scope.leadResources = slot.resources;
     scope.leadCwd = slot.cwd ?? task.worktree ?? this.config.project;
+    const board = this.collaboration.task(task.id, task.goalRevision, "taskLead", scope.leadCwd,
+      () => !scope.stopping && scope.leadSlot === slot ? slot.actor : undefined);
     const promise = this.factory.createActor({
       role: "taskLead", taskId: task.id, sessionId: session.id, name: "TaskLead",
       cwd: scope.leadCwd,
-      tools: this.leadTools(session.id, task.id),
+      tools: [...this.leadTools(session.id, task.id), ...board.tools], collaborationUpdates: board.updates,
       endWorkerWaitTurn: () => {
         if (scope.endDeliveryTurn) { scope.endDeliveryTurn = false; return true; }
         const call = this.scheduledLead.getStore();
@@ -2885,10 +2903,12 @@ export class Runtime {
       scope.stopping = false;
       scope.workerContinuation = 0;
       scope.endDeliveryTurn = false;
+      const releaseAwake = this.taskAwake?.acquire(controller.signal);
       // Install the job before runTask publishes any state or accepts a stop.
       scope.job = Promise.resolve().then(() => {
         if (!controller.signal.aborted) return this.runTask(task.id);
       }).finally(() => {
+        releaseAwake?.();
         scope.job = undefined;
         this.schedule();
       });
@@ -3440,6 +3460,8 @@ export class Runtime {
     if (!task.worktree) throw new Error("Missing workspace");
     let actor: Actor | undefined;
     let resources: RoleResourcesLease | undefined;
+    // 同一任务的 Worker 和负责人共享聊天 ID，浏览器必须按本次分工隔离。
+    const workerBrowser = this.config.workspacePolicy?.tools("worker").includes("bash") ? new BrowserSessions({ temporary: true }) : undefined;
     const ensureCurrent = () => {
       signal.throwIfAborted();
       if (this.requireActiveExecution(taskId).task.goalRevision !== task.goalRevision)
@@ -3478,8 +3500,10 @@ export class Runtime {
             actor.record.sessionId !== workerSession.id || actor.record.status !== "running")
           throw new AppError(409, "INACTIVE_WORK_ITEM", "分工执行已失效");
       });
+      const board = this.collaboration.task(taskId, task.goalRevision, "worker", task.worktree,
+        () => !signal.aborted && actor && scope.workers.get(actor.record.id) === actor ? actor : undefined);
       actor = await this.factory.createActor({
-        preparedModel,
+        preparedModel, collaborationUpdates: board.updates,
         resources: preload?.resources ?? resources,
         implementationWorker: true, submission, ownedPaths: work?.item.ownedPaths,
         onWorkerWrite: work?.onWrite,
@@ -3492,7 +3516,8 @@ export class Runtime {
         cwd: task.worktree,
         onModelAvailability: this.modelAvailability(workerSession.id, taskId, () => actor, () => !signal.aborted && this.store.task(taskId).status === "running" && this.store.task(taskId).goalRevision === task.goalRevision),
         tools: [
-          ...this.memoryTools("worker", taskId),
+          ...this.memoryTools("worker", taskId), ...board.tools,
+          ...(workerBrowser ? [workerBrowser.tool(workerSession.id, signal)] : []),
           ...(submission ? [submission.tool] : []),
           this.scopeTool(taskId, "worker", ensureCurrent),
         ],
@@ -3561,7 +3586,7 @@ export class Runtime {
       }
       throw error;
     } finally {
-      try { await actor?.dispose(); }
+      try { await Promise.all([actor?.dispose(), workerBrowser?.shutdown()]); }
       finally {
         if (actor) scope.workers.delete(actor.record.id);
         resources?.release();
@@ -4008,6 +4033,8 @@ export class Runtime {
         phase: "已停止，正在移入回收站",
         pauseReason: current.pauseReason ?? "任务已停止并移入回收站",
       });
+    await Promise.all(this.store.sessions().filter(session => session.taskId === taskId)
+      .map(session => this.browsers.close(session.id)));
     const deleted = this.store.setTaskDeleted(taskId, now());
     const scope = this.taskLayer.scopes.get(taskId);
     if (scope) {
@@ -4040,6 +4067,7 @@ export class Runtime {
       await this.stopTaskForRemoval(taskId, "彻底删除任务");
       for (const prepared of this.store.deliveryPreparedCandidates(taskId)) await this.releaseCandidate(prepared);
       this.store.purgeTaskRecords(taskId);
+      this.collaboration.board.discardTask(taskId);
       this.cancelQuestionWaitsForTask(taskId);
       this.taskLayer.scopes.delete(taskId);
       this.mutations.delete(taskId);
@@ -4513,7 +4541,7 @@ export class Runtime {
     this.store.freezeElapsed();
     await this.config.workspacePolicy?.stopPreview?.();
     await this.runner.close();
-    try { await this.previews.close(); }
+    try { await Promise.all([this.previews.close(), this.browsers.shutdown()]); }
     finally { this.stopPreviewListener(); }
     await Promise.all([...this.taskLayer.scopes.values()].map(scope => this.takePreparedPreview(scope)?.workspace.release()));
     await this.factory.resources.close();

@@ -1,27 +1,19 @@
 import { useState, type ReactNode } from 'react'
+import { ConversationDivider } from './conversation-divider'
 import { copy } from '../../shared/i18n/zh-CN'
 
-export function ChatWindow({ children, board }: { children: ReactNode; board?: ReactNode }) {
-  const [width, setWidth] = useState(34)
-  const resize = (next: number) => setWidth(Math.min(60, Math.max(25, Math.round(next))))
-  return <div className="chat-window" data-split={!!board} style={board ? { gridTemplateColumns: 'max(284px, ' + width + '%) 1px minmax(0, 1fr)' } : undefined}>
+export function ChatWindow({ children, board, review }: { children: ReactNode; board?: ReactNode; review?: ReactNode }) {
+  const boardWidth = useState(34)
+  const proposalWidth = useState(50)
+  const [width, setWidth] = review ? proposalWidth : boardWidth
+  const panel = review ?? board
+  const columns = `max(284px, var(--drag-width, ${width}%)) 1px minmax(0, 1fr)`
+  return <div className="chat-window" data-split={!!panel} style={panel ? { gridTemplateColumns: columns } : undefined}>
     {children}
-    {board && <>
-      <div className="chat-divider" role="separator" aria-orientation="vertical" aria-label={copy.resizeChat} tabIndex={0}
-        aria-valuemin={25} aria-valuemax={60} aria-valuenow={width}
-        onPointerDown={event => { if (event.button === 0) event.currentTarget.setPointerCapture(event.pointerId) }}
-        onPointerMove={event => {
-          if (!event.currentTarget.hasPointerCapture(event.pointerId)) return
-          const box = event.currentTarget.parentElement!.getBoundingClientRect()
-          resize((event.clientX - box.left) * 100 / box.width)
-        }} onDoubleClick={() => resize(34)} onKeyDown={event => {
-          if (event.key === 'ArrowLeft') resize(width - 2)
-          else if (event.key === 'ArrowRight') resize(width + 2)
-          else if (event.key === 'Enter') resize(34)
-          else return
-          event.preventDefault()
-        }} />
-      <section className="chat-board" aria-label={copy.taskBoard}>{board}</section>
+    {panel && <>
+      <ConversationDivider className="chat-divider" label={copy.resizeChat} width={width}
+        min={25} max={60} initial={review ? 50 : 34} onChange={setWidth} />
+      <section className={review ? 'chat-board proposal-pane' : 'chat-board'} aria-label={review ? copy.proposalDetails : copy.taskBoard}>{panel}</section>
     </>}
   </div>
 }

@@ -788,3 +788,39 @@
   .connection-editor .success-text:empty { display: none; }
   .connection-summary > svg:first-child { display: none; }
 }
+
+.trash-toolbar,
+.trash-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.trash-toolbar .rt-SelectTrigger { max-width: 100%; }
+.trash-toolbar .archived-row-actions,
+.trash-row .archived-row-actions { margin-left: auto; }
+.trash-group {
+  display: grid;
+  flex: 1 1 220px;
+  min-width: 0;
+  gap: 8px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.trash-task-info small {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.trash-task-info code { min-width: 0; }
+.trash-confirm-list {
+  display: grid;
+  gap: 12px;
+  max-height: 40dvh;
+  overflow: auto;
+}

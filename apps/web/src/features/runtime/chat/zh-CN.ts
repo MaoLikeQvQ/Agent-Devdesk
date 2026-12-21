@@ -21,7 +21,7 @@ export const chat = {
   acceptSmallTask: '确认范围并执行', smallTaskExecution: '小任务 · TaskLead 独立执行',
   targetBranch: '目标分支', baseCommit: '基线提交', verification: { web: '网页验收', non_application: '命令验收' },
   unavailable: '文件无法预览', task: '查看任务', receiver: (role: string) => '发送给 ' + role,
-  pause: '停止将暂停整个任务', busy: '正在处理', system: '系统', memory: '记忆', approve: '同意',
+  pause: '暂停任务', busy: '正在处理', system: '系统', memory: '记忆', approve: '同意',
   operation: { create: '新增', update: '修改', delete: '删除' },
   scopeName: { project: '项目', global: '全局' }, before: '原内容', after: '新内容',
   progress: { started: '开始处理', tool_start: '调用工具', tool_end: '工具已返回', tool_error: '工具调用失败',

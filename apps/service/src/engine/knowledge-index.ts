@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import type { KnowledgeHit, KnowledgeQuery } from "@agent-devdesk/contracts/engine/knowledge.js";
 import type { AgentReader, KnowledgeRow } from "./knowledge-types.js";
+import { relatedTopics } from "./knowledge-topics.js";
+import { personalPreference } from "./knowledge-preferences.js";
 import { AppError } from "./store.js";
 
 export const digest = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -34,6 +36,12 @@ const stop = new Set([
   "能否",
   "问题",
   "项目",
+  "以后",
+  "今后",
+  "必须",
+  "统一",
+  "记住",
+  "帮我",
 ]);
 
 // FTS5 unicode61 treats unspaced Chinese as one token. Add overlapping
@@ -78,7 +86,12 @@ export function queryTerms(q: string) {
   const original = terms(cleaned)
     .filter((t) => !stop.has(t) && (t.length > 1 || /[a-z0-9_]/.test(t)))
     .slice(0, 32);
-  return { original, groups, fts: [...new Set([...original, ...groups.flatMap((group) => terms(group.join(" ")))])] };
+  const focus = cleaned.split(/[^\p{Script=Han}a-z0-9_]+/u).filter((part) => part.length >= 2 && !stop.has(part));
+  const subject = focus.length === 1 ? focus[0] : undefined;
+  const topics = relatedTopics(q);
+  const preferred = [...new Set(subject ? [subject, ...topics] : topics)];
+  const fts = [...new Set([...original, ...groups.flatMap((group) => terms(group.join(" ")))])];
+  return { original, groups, subject, topics, preferred, fts };
 }
 
 export function score(hit: KnowledgeHit, q: string, tokens: ReturnType<typeof queryTerms>) {
@@ -91,6 +104,9 @@ export function score(hit: KnowledgeHit, q: string, tokens: ReturnType<typeof qu
   const text = hit.content.toLowerCase();
   let rank =
     title === query ? 1000 : title.includes(query) ? 200 : header.includes(query) ? 100 : text.includes(query) ? 50 : 0;
+  if (tokens.subject && hit.topic.toLowerCase() === tokens.subject) rank += 120;
+  else if (tokens.topics.includes(hit.topic.toLowerCase())) rank += 110;
+  else if (tokens.topics.some(topic => header.includes(topic) || text.includes(topic))) rank += 35;
   if (/^[a-z0-9_]+$/.test(query) && terms(title).includes(query)) rank += 300;
   const literal = rank > 0;
   let covered = 0;
@@ -106,6 +122,9 @@ export function score(hit: KnowledgeHit, q: string, tokens: ReturnType<typeof qu
     covered++;
     rank += group.some((t) => header.includes(t)) ? 5 : 2;
   }
+  // Disconnected bigrams alone do not prove a topic match. Keep the
+  // original prefix search for incomplete English identifiers.
+  if (tokens.topics.length && !rank && !tokens.original.some(t => /^[a-z0-9_]+$/.test(t))) return -1;
   // Don't answer a compatibility question from incidental mentions of its subject.
   const target = /(?:支持|兼容)([\p{Script=Han}a-z0-9_]{2,20}?)(?:吗|么)?[？?]?$/u.exec(query)?.[1];
   if (!literal && target && !terms(target).some((t) => header.includes(t) || text.includes(t))) return -1;
@@ -127,6 +146,11 @@ export class KnowledgeIndex {
       CREATE INDEX IF NOT EXISTS knowledge_topic ON knowledge(topic,task,roles);
       CREATE INDEX IF NOT EXISTS knowledge_origin ON knowledge(origin);
       CREATE INDEX IF NOT EXISTS knowledge_recent ON knowledge(updated DESC);
+      CREATE INDEX IF NOT EXISTS knowledge_due ON knowledge(
+        coalesce(json_extract(payload,'$.reviewAt'),json_extract(payload,'$.expiresAt'))
+      ) WHERE status='active' AND (json_extract(payload,'$.reviewAt') IS NOT NULL OR json_extract(payload,'$.expiresAt') IS NOT NULL);
+      CREATE TABLE IF NOT EXISTS knowledge_personal (id TEXT PRIMARY KEY, topic TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS knowledge_personal_topic ON knowledge_personal(topic);
       CREATE TABLE IF NOT EXISTS knowledge_history (id TEXT, version INTEGER, payload TEXT, PRIMARY KEY(id,version));
       CREATE TABLE IF NOT EXISTS knowledge_applications (
         id TEXT, version INTEGER, task TEXT, goal INTEGER, session TEXT, receipt TEXT, applied TEXT, checkId TEXT,
@@ -139,6 +163,22 @@ export class KnowledgeIndex {
       INSERT OR IGNORE INTO knowledge_state VALUES('revision','0');
       CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(title, terms);
     `);
+    // A derived lookup only. Never rewrite a user's old records, grants or timestamps.
+    if (!db.prepare("SELECT 1 FROM knowledge_state WHERE key='personal-index-v1'").get()) {
+      db.transaction(() => {
+        const page = db.prepare<[number], Data & { rowid: number }>(
+          "SELECT rowid,payload FROM knowledge WHERE kind='preference' AND rowid>? ORDER BY rowid LIMIT 256",
+        );
+        let last = 0;
+        for (;;) {
+          const batch = page.all(last);
+          if (!batch.length) break;
+          for (const row of batch) this.indexPreference(parse(row));
+          last = batch[batch.length - 1].rowid;
+        }
+        db.prepare("INSERT INTO knowledge_state VALUES('personal-index-v1','1')").run();
+      })();
+    }
     if (
       db.prepare("SELECT count(*) FROM knowledge").pluck().get() !==
       db.prepare("SELECT count(*) FROM knowledge_fts").pluck().get()
@@ -214,6 +254,32 @@ export class KnowledgeIndex {
       .run(id, terms(title).join(" "), terms(row.content).join(" "));
   }
 
+  private indexPreference(row: KnowledgeRow) {
+    if (row.kind !== "preference") return;
+    const personal = personalPreference(row.content);
+    if (personal) this.db.prepare("INSERT OR REPLACE INTO knowledge_personal VALUES(?,?)").run(row.id, personal.topic);
+  }
+
+  due(at: string) {
+    return this.db.prepare<[string], Data>(`
+      SELECT payload FROM knowledge WHERE status='active'
+        AND (json_extract(payload,'$.reviewAt') IS NOT NULL OR json_extract(payload,'$.expiresAt') IS NOT NULL)
+        AND coalesce(json_extract(payload,'$.reviewAt'),json_extract(payload,'$.expiresAt'))<=?
+    `).all(at).map(parse);
+  }
+
+  // Only Main uses personal defaults without an explicit search. Match the
+  // extracted subject, never a user-supplied tag or an arbitrary model title.
+  personal(topics: string[]) {
+    const lookup = this.db.prepare<[string, string], Data>(`
+      SELECT k.payload FROM knowledge_personal p JOIN knowledge k ON k.id=p.id
+      WHERE p.topic GLOB ? AND k.task IS NULL AND k.status='active'
+        AND instr(k.roles,?)>0 ORDER BY k.updated DESC,k.id LIMIT 12
+    `);
+    return topics.flatMap(topic =>
+      lookup.all(topic === "饮食偏好" ? "饮食偏好·*" : topic, JSON.stringify("main")).map(parse));
+  }
+
   markEdited(id: string) {
     this.db.prepare("INSERT OR IGNORE INTO knowledge_edits VALUES(?)").run(id);
   }
@@ -266,10 +332,12 @@ export class KnowledgeIndex {
         JSON.stringify(row),
       );
     this.insertTerms(lastInsertRowid, row);
+    this.indexPreference(row);
     this.changed();
   }
 
   private erase(id: string) {
+    this.db.prepare("DELETE FROM knowledge_personal WHERE id=?").run(id);
     this.db.prepare("DELETE FROM knowledge_fts WHERE rowid=(SELECT rowid FROM knowledge WHERE id=?)").run(id);
     this.db.prepare("DELETE FROM knowledge WHERE id=?").run(id);
   }
@@ -296,9 +364,9 @@ export class KnowledgeIndex {
       .map(parse);
   }
 
-  candidates(query: KnowledgeQuery, reader?: AgentReader) {
+  candidates(query: KnowledgeQuery, reader?: AgentReader, plan = queryTerms(this.canonical(query.q)), shareChecks = false) {
     const { q, kind, tag, topic, taskId, history, offset = 0 } = query;
-    const tokens = queryTerms(this.canonical(q)).fts;
+    const { fts: tokens, topics, preferred } = plan;
     const where: string[] = [];
     const args: (string | number)[] = [];
     const filter = (sql: string, value: string) => {
@@ -306,10 +374,22 @@ export class KnowledgeIndex {
       args.push(value);
     };
     if (reader) filter("instr(k.roles,?)>0", JSON.stringify(reader.role));
-    if (reader?.taskId) filter("(k.task IS NULL OR k.task=?)", reader.taskId);
+    if (!shareChecks && (reader || (query.view ? query.view !== "review" : !history)))
+      where.push("json_extract(k.payload,'$.autoCheck') IS NOT 1");
+    if (query.view && query.view !== "review") where.push("k.task IS NULL");
+    else if (reader?.taskId) filter("(k.task IS NULL OR k.task=?)", reader.taskId);
     else if (taskId && !reader) filter("k.task=?", taskId);
-    else if (!history || reader) where.push("k.task IS NULL");
-    if (!history || reader) where.push(reader ? "k.status='active'" : "k.status IN ('active','conflict')");
+    else if (reader || (query.view !== "review" && !history)) where.push("k.task IS NULL");
+    if (reader || (query.view && query.view !== "review")) where.push("k.status='active'");
+    else if (query.view === "review") where.push("k.status='pending'");
+    else if (!history) where.push("k.status IN ('active','conflict')");
+    if (query.view === "user") where.push("k.id IN (SELECT id FROM knowledge_personal)");
+    if (query.view === "project") where.push(
+      "k.kind IN ('fact','decision','procedure','preference')",
+      "k.id NOT IN (SELECT id FROM knowledge_personal)",
+      "json_extract(k.payload,'$.experience') IS NOT 1",
+    );
+    if (query.view === "experience") where.push("json_extract(k.payload,'$.experience')=1");
     if (kind) filter("k.kind=?", kind);
     if (query.source) filter("json_extract(k.payload,'$.source.kind')=?", query.source);
     if (query.module) filter("instr(lower(json_extract(k.payload,'$.module')),lower(?))>0", query.module);
@@ -320,10 +400,13 @@ export class KnowledgeIndex {
     let order = "k.updated DESC,k.id";
     if (tokens.length && (q.length > 1 || this.canonical(q) !== q)) {
       from += " JOIN knowledge_fts ON knowledge_fts.rowid=k.rowid";
-      filter(
-        "knowledge_fts MATCH ?",
-        tokens.map((t) => '"' + t + '"' + (/^[a-z0-9_]+$/.test(t) ? "*" : "")).join(" OR "),
-      );
+      const matches = tokens.map((t) => '"' + t + '"' + (/^[a-z0-9_]+$/.test(t) ? "*" : ""));
+      // The index holds a set of bigrams, not word positions. Require all
+      // parts of an alternative, then check the complete phrase in score().
+      for (const topic of topics) {
+        matches.push("(" + terms(topic).map(t => '"' + t + '"').join(" AND ") + ")");
+      }
+      filter("knowledge_fts MATCH ?", matches.join(" OR "));
       order = "bm25(knowledge_fts,5,1),k.updated DESC,k.id";
     } else if (q) {
       filter(
@@ -333,6 +416,12 @@ export class KnowledgeIndex {
     }
     const clause = where.length ? " WHERE " + where.join(" AND ") : "";
     // Rank a bounded window instead of materialising the entire library per keystroke.
+    // Preserve the exact topic before truncation, even when hundreds of
+    // recently updated module-specific records contain every search token.
+    if (preferred.length && tokens.length) {
+      order = `(lower(k.topic) IN (${preferred.map(() => "?").join(",")})) DESC,` + order;
+      args.push(...preferred);
+    }
     const sql = "SELECT k.payload FROM " + from + clause + " ORDER BY " + order + " LIMIT ?";
     return this.db
       .prepare<(string | number)[], Data>(sql)

@@ -15,7 +15,8 @@ export const runtime = {
 export const work = {
   refreshFiles: '刷新项目文件',
   library: '全局技能库', discover: '发现本机技能', later: '暂不设置', chooseSkills: '选择要加载的外部技能，再到角色设置分配给 Main、TaskLead 或 Worker。',
-  hit: '缓存命中率', share: '用量占比', files: '项目文件', search: '搜索文件名或路径', choose: '选择文件查看源码', ignored: 'Git 已忽略',
+  hit: '缓存命中率', share: '用量占比', files: '项目文件', search: '搜索文件名或路径', choose: '选择文件查看内容', ignored: 'Git 已忽略',
+  source: '源码', preview: '预览',
   noFiles: '没有可显示的文件', limited: '仅显示部分结果，请缩小搜索范围', up: '返回目录', refresh: '重新读取', readonly: '只读',
   graph: '任务演进', latest: '回到最新', fit: '查看全图', zoomIn: '放大', zoomOut: '缩小', projectLine: '项目版本',
   unavailable: '部分版本历史不可用', detached: '无可用分支记录', integrated: '已合入', working: '执行关联',

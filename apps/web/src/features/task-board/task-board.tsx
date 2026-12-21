@@ -1,31 +1,22 @@
 import { AutoHeight } from '@animate-ui/react/primitives/effects/auto-height'
 import { Highlight, HighlightItem } from '@animate-ui/react/primitives/effects/highlight'
 import { SlidingNumber } from '@animate-ui/react/primitives/texts/sliding-number'
-import { Badge, Button, IconButton, SegmentedControl, Select, TextField, Tooltip } from '@radix-ui/themes'
-import { CalendarDays, ChartNoAxesCombined, CheckCheck, CheckCircle2, Circle, Columns3, Inbox, List, Play, Plus, Search, SlidersHorizontal, X } from 'lucide-react'
+import { Button, IconButton, SegmentedControl, Select, TextField, Tooltip } from '@radix-ui/themes'
+import { CalendarDays, ChartNoAxesCombined, CheckCircle2, Circle, CircleAlert, CirclePause, Clock3, Columns3, Inbox, List, Play, Plus, Search, SlidersHorizontal, X } from 'lucide-react'
 import { useState, type Ref } from 'react'
-import type { Project, BoardTask, TaskStatus } from '../../shared/api/types'
-import { copy, date, statusLabel } from '../../shared/i18n/zh-CN'
-import { Status } from '../../shared/ui/ui'
-import { shortId, TaskCard, TaskContextMenu } from './task-card'
+import type { Project, BoardTask } from '../../shared/api/types'
+import { copy, date } from '../../shared/i18n/zh-CN'
+import { BoardStatusBadge, shortId, TaskCard, TaskContextMenu, TaskMetrics, TaskPlan } from './task-card'
 import { TaskCalendar } from './task-calendar'
-import { groupIds, taskGroup, type Group } from './task-sections'
+import { boardStatus, boardStatusLabel, groupIds, groupTone, runningAgents, taskGroup, type BoardStatus, type Group } from './task-sections'
 
-const groupIcons = { queued: Circle, progress: Play, done: CheckCircle2 }
+const groupIcons = { queued: Circle, progress: Play, blocked: Clock3, failed: CircleAlert, interrupted: CirclePause, done: CheckCircle2 }
 const views = [
   { id: 'board', title: copy.boardView, Icon: Columns3 },
   { id: 'list', title: copy.listView, Icon: List },
   { id: 'calendar', title: copy.calendarView, Icon: CalendarDays },
   { id: 'statistics', title: copy.statisticsView, Icon: ChartNoAxesCombined },
 ] as const
-
-function statusTone(status: TaskStatus): 'done' | 'risk' | 'waiting' | 'running' | 'idle' {
-  if (status === 'delivered') return 'done'
-  if (status === 'failed' || status === 'interrupted' || status === 'cancelling') return 'risk'
-  if (status === 'review' || status === 'ready') return 'waiting'
-  if (status === 'planning' || status === 'implementing' || status === 'verifying' || status === 'archiving') return 'running'
-  return 'idle'
-}
 
 export function TaskBoard({ tasks, projects, showProject, awaitingAnswerTaskIds, addSession, openTask, headingRef, embedded }: {
   tasks: BoardTask[]
@@ -42,17 +33,22 @@ export function TaskBoard({ tasks, projects, showProject, awaitingAnswerTaskIds,
   const pendingAnswers = new Set(awaitingAnswerTaskIds)
   const projectNames = new Map(projects.map((project) => [project.id, project.name]))
   const [group, setGroup] = useState<Group | 'all'>('all')
-  const [status, setStatus] = useState<TaskStatus | 'all'>('all')
+  const [status, setStatus] = useState<BoardStatus | 'all'>('all')
   const [searchOpen, setSearchOpen] = useState(false)
   const [search, setSearch] = useState('')
   const needle = search.trim().toLocaleLowerCase()
   const hasActiveFilter = group !== 'all' || status !== 'all' || !!needle
-  const shown = tasks.filter((task) =>
-    (group === 'all' || taskGroup(task) === group) &&
-    (status === 'all' || task.status === status) &&
-    (!needle || [task.title, task.goal, task.id, shortId(task.id)].some((text) => text.toLocaleLowerCase().includes(needle))),
+  const groupFor = (task: BoardTask) => taskGroup(task, pendingAnswers.has(task.id))
+  const statusFor = (task: BoardTask) => boardStatus(task, pendingAnswers.has(task.id))
+  const matching = tasks.filter((task) =>
+    (status === 'all' || statusFor(task) === status) &&
+    (!needle || [task.title, task.goal, task.id, shortId(task.id), task.plan?.title, task.plan?.key, task.plan?.id]
+      .some((text) => text?.toLocaleLowerCase().includes(needle))),
   )
-  const groups = group === 'all' ? groupIds : [group]
+  const shown = group === 'all' ? matching : matching.filter(task => groupFor(task) === group)
+  const groups: Group[] = group !== 'all' ? [group] : shown.length
+    ? groupIds.filter(id => shown.some(task => groupFor(task) === id))
+    : ['queued']
   const clearFilters = () => {
     setGroup('all')
     setStatus('all')
@@ -60,15 +56,15 @@ export function TaskBoard({ tasks, projects, showProject, awaitingAnswerTaskIds,
   }
 
   const totalCount = shown.length
-  const statusEntries = (Object.entries(statusLabel) as [TaskStatus, string][])
-    .map(([id, label]) => ({ id, label, count: shown.filter((task) => task.status === id).length }))
+  const statusEntries = (Object.entries(boardStatusLabel) as [BoardStatus, string][])
+    .map(([id, label]) => ({ id, label, count: shown.filter((task) => statusFor(task) === id).length }))
   const activeStatuses = statusEntries.filter((item) => item.count > 0).sort((a, b) => b.count - a.count)
   const zeroStatusCount = statusEntries.length - activeStatuses.length
   const projectDistribution = showProject && projects.length > 1
     ? projects
         .map((project) => {
           const items = shown.filter((task) => task.projectId === project.id)
-          const runningCount = items.filter((task) => taskGroup(task) === 'progress').length
+          const runningCount = items.filter((task) => groupFor(task) === 'progress').length
           return { id: project.id, name: project.name, count: items.length, runningCount }
         })
         .filter((item) => item.count > 0)
@@ -106,7 +102,7 @@ export function TaskBoard({ tasks, projects, showProject, awaitingAnswerTaskIds,
             transition={{ type: 'spring', stiffness: 420, damping: 34 }}
           >
             {(['all', ...groupIds] as const).map((id) => {
-              const count = id === 'all' ? tasks.length : tasks.filter((task) => taskGroup(task) === id).length
+              const count = id === 'all' ? matching.length : matching.filter((task) => groupFor(task) === id).length
               return <HighlightItem key={id} value={id} asChild>
                 <Button
                   type="button"
@@ -159,14 +155,14 @@ export function TaskBoard({ tasks, projects, showProject, awaitingAnswerTaskIds,
           >
             <TextField.Slot><Search size={14} aria-hidden="true" /></TextField.Slot>
           </TextField.Root>
-          <Select.Root value={status} onValueChange={(value) => setStatus(value as TaskStatus | 'all')} size="2">
+          <Select.Root value={status} onValueChange={(value) => setStatus(value as BoardStatus | 'all')} size="2">
             <Select.Trigger aria-label={copy.stateFilter} className="board-status-select">
-              <SlidersHorizontal size={13} aria-hidden="true" />
-              <span>{status === 'all' ? copy.allStatuses : statusLabel[status]}</span>
+              <span className="board-status-label"><SlidersHorizontal size={13} aria-hidden="true" />
+                {status === 'all' ? copy.allStatuses : boardStatusLabel[status]}</span>
             </Select.Trigger>
             <Select.Content>
               <Select.Item value="all">{copy.allStatuses}</Select.Item>
-              {Object.entries(statusLabel).map(([value, label]) => <Select.Item key={value} value={value}>{label}</Select.Item>)}
+              {Object.entries(boardStatusLabel).map(([value, label]) => <Select.Item key={value} value={value}>{label}</Select.Item>)}
             </Select.Content>
           </Select.Root>
         </div>}
@@ -175,7 +171,7 @@ export function TaskBoard({ tasks, projects, showProject, awaitingAnswerTaskIds,
 
     {view === 'board' && <div className="board-columns" data-filtered={group !== 'all'}>
       {groups.map((id) => {
-        const items = shown.filter((task) => taskGroup(task) === id)
+        const items = shown.filter((task) => groupFor(task) === id)
         const canExpand = id === 'done' && group === 'all' && !needle && status === 'all' && items.length > 5
         const visibleItems = canExpand && !completedExpanded ? items.slice(0, 5) : items
         const Icon = groupIcons[id]
@@ -221,47 +217,33 @@ export function TaskBoard({ tasks, projects, showProject, awaitingAnswerTaskIds,
       {shown.length > 0 && <div className="board-list-head" aria-hidden="true">
         <span>{copy.taskTitle}</span>
         <span>{copy.runStatus}</span>
-        <span>{copy.checklist}</span>
+        <span>{copy.boardProgress}</span>
         <span>{copy.updated}</span>
       </div>}
       {shown.map((task) => {
         const project = showProject ? projectNames.get(task.projectId) : undefined
-        const running = task.activity?.agents.filter((agent) => agent.running) ?? []
-        const percent = task.progress && task.progress.total > 0
-          ? Math.floor(task.progress.complete * 100 / task.progress.total)
-          : undefined
-        const totalChecks = task.verification === 'non_application' ? 2 : 3
-        const passed = task.activity?.passed ?? 0
-        const failure = task.activity?.failed
-        const hasChecks = passed > 0 || !!failure
+        const category = groupFor(task)
+        const running = runningAgents(task, category)
         return <TaskContextMenu key={task.id} task={task} openTask={openTask}>
           <Button type="button" variant="ghost" className="board-list-row" onClick={() => openTask(task.id)}>
-            <span className="board-list-main">
-              <span
-                className={'list-status-dot tone-' + statusTone(task.status)}
-                data-live={running.length > 0 || undefined}
-                aria-hidden="true"
-              />
-              <code className="board-list-id">{shortId(task.id)}</code>
-              <span className="board-list-title">{task.title}</span>
-              {running.length > 0 && <span className="board-list-live">{running.map((agent) => agent.name).join(', ')}</span>}
-              {project && <span className="board-list-project" title={project}>{project}</span>}
+            <span className="board-list-task">
+              <span className="board-list-main">
+                <span
+                  className={'list-status-dot tone-' + groupTone[category]}
+                  data-live={running.length > 0 || undefined}
+                  aria-hidden="true"
+                />
+                <code className="board-list-id">{shortId(task.id)}</code>
+                <span className="board-list-title">{task.title}</span>
+                {running.length > 0 && <span className="board-list-live">{running.map((agent) => agent.name).join(', ')}</span>}
+                {project && <span className="board-list-project" title={project}>{project}</span>}
+              </span>
+              <TaskPlan plan={task.plan} planBlockers={task.planBlockers} />
             </span>
             <span className="board-list-status">
-              <Status status={task.status} />
-              {pendingAnswers.has(task.id) && <Badge className="status status-waiting" variant="soft">{copy.waitingForAnswer}</Badge>}
+              <BoardStatusBadge task={task} awaitingAnswer={pendingAnswers.has(task.id)} />
             </span>
-            <span className="board-list-progress">
-              {percent !== undefined && <span className="task-percent" title={copy.checklist + ' · ' + percent + '%'}>
-                <progress aria-label={copy.checklist} max={100} value={percent} />
-                <span>{percent}%</span>
-              </span>}
-              {hasChecks && <span className={'task-checks' + (failure ? ' failed' : passed === totalChecks ? ' passed' : '')}>
-                <CheckCheck size={13} aria-hidden="true" />
-                <span>{failure ? copy.checkFailed : passed + '/' + totalChecks}</span>
-              </span>}
-              {percent === undefined && !hasChecks && <span className="board-list-dash" aria-hidden="true">—</span>}
-            </span>
+            <span className="board-list-progress"><TaskMetrics task={task} /></span>
             <time className="board-list-time count" dateTime={task.updatedAt}>{date(task.updatedAt)}</time>
           </Button>
         </TaskContextMenu>
@@ -273,12 +255,12 @@ export function TaskBoard({ tasks, projects, showProject, awaitingAnswerTaskIds,
       </div>}
     </div>}
 
-    {view === 'calendar' && <TaskCalendar tasks={shown} openTask={openTask} />}
+    {view === 'calendar' && <TaskCalendar tasks={shown} pendingAnswers={pendingAnswers} openTask={openTask} />}
 
     {view === 'statistics' && <div className="board-statistics-view">
       <div className="stats-strip">
-        {(['all', 'progress', 'queued', 'done'] as const).map((id) => {
-          const count = id === 'all' ? totalCount : shown.filter((task) => taskGroup(task) === id).length
+        {(['all', ...groupIds] as const).map((id) => {
+          const count = id === 'all' ? totalCount : shown.filter((task) => groupFor(task) === id).length
           const doneRate = id === 'done' && totalCount > 0 ? Math.round((count / totalCount) * 100) : undefined
           return <div key={id} className={'stats-strip-cell stats-strip-' + id}>
             <span className="stats-strip-head">

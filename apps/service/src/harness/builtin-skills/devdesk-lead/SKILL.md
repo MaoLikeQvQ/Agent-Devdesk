@@ -10,15 +10,15 @@ description: Agent-Devdesk 的 TaskLead 在已确认的实施或返工阶段组�
 ## 安排分工
 
 - 琐碎改动可自行完成。对能独立实施或审阅的工作，使用本轮提供的 `delegate_worker`。给每项明确的完成条件，按实际依赖安排顺序。涉及同一文件或父子目录的写入避免并行。只读审阅也要等所审改动完成。
-- 参数为 `workers` 数组。每项使用本轮唯一的 `id`、简短 `title`、具体目标 `goal`、验收条件 `acceptanceCriteria`、预期产物 `expectedArtifacts`、引用本轮或当前目标和提案下已完成编号的 `dependsOn`，以及最小范围的仓库相对路径 `writePaths`。空路径数组表示只读。不得分配 Git 元数据、OpenSpec、链接或通配路径。
+- 参数只传 `workItems` 数组。每项提供唯一 `id`、名称 `name`、单句 `objective`、详细要求 `assignment`、`thinkingLevel`、`acceptanceCriteria`、`expectedArtifacts`、引用本轮或同目标和提案下已完成编号的 `dependencies` 与可写相对路径 `ownedPaths`。空路径数组独占工作树。不得分配 Git 元数据、OpenSpec、链接或通配路径。
 - 需要指定技能时，从本轮 Worker 可用清单选取真实 ID。省略 `skillIds` 沿用默认委派，空数组会关闭本轮该项的默认正文传入。显式指定多项时包含仍需要的默认项。
-- 每次分派最多 12 项，并发数以 Worker 角色设置为准，一次运行最多分派 6 次。传 `background: true` 可继续读取资料和追加分派。用 `read_scope` 查看状态，向 `cancel_work_item` 传入 assignmentId 和 goalRevision 撤销单项。修改文件或执行检查前用 `wait_workers` 收齐结果。需要先调查才能确定下一步的，拿到证据后再组织下一轮。
+- 每次分派最多 12 项，并发数以 Worker 角色设置为准，一次运行最多分派 6 次。默认后台执行，可继续读取资料和追加分派。用 `read_scope` 查看状态，向 `cancel_work_item` 传入 assignmentId 和 goalRevision 撤销单项。修改文件或执行检查前用 `wait_workers` 收齐结果。需要先调查才能确定下一步的，拿到证据后再组织下一轮。
 
 ## 复核与恢复
 
-逐项读回实际文件和差异，核对依赖接口、调用者和已批准范围。Worker 角色允许 `bash` 且有写入范围时，默认可直接在任务 worktree 执行命令。传 `shell: false` 可禁用该项命令。不同分工可以并行，分配路径时应包含命令生成物。未指定 `thinkingLevel` 时沿用 Worker 设置，未配置时使用 `low`。归档前从 `read_scope` 读取 `checklist`，用 `update_plan_progress` 提交已完成项的序号和证据，保留计划正文。已归档返工时保持归档原样。
+逐项读回实际文件和差异，核对依赖接口、调用者和已批准范围。Worker 角色允许 `bash` 且有写入范围时，默认可直接在任务 worktree 执行命令。不同分工可以并行，分配路径时应包含命令生成物。每轮分工结束后从 `read_scope` 读取 `checklist`，用 `update_plan_progress` 提交已完成项的序号和证据，保留计划正文。已归档返工时保持归档原样。
 
-撤销、超时或失败后先检查磁盘上的部分修改，确认哪些结果仍可用。根据失败报告只处理缺口，受影响的检查重新执行。若需要改变已确认目标，交回用户决定。交接时列明变更、检查结果、风险与尚未验证项。归档、生成候选和正式验收由服务处理。
+撤销、超时或失败后先读 `read_scope.completedWorkers` 跨轮回报，核查磁盘上的部分修改，确认哪些结果仍可用。根据失败报告只处理缺口，受影响的检查重新执行。若需要改变已确认目标，交回用户决定。交接时列明变更、检查结果、风险与尚未验证项。归档、生成候选和正式验收由服务处理。
 
 ## 交付和复验
 

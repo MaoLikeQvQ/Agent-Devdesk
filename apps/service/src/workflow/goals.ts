@@ -10,6 +10,7 @@ type GoalChange = {
 export function changeGoal(workflow: Workflow, id: string, input: GoalChange) {
   const { store } = workflow;
   const task = store.task(id);
+  if (task.plan) throw new AppError(409, "PLAN_LOCKED", "当前目标属于已确认的方案，请在主会话重新规划");
   const version = task.goalVersion ?? 1;
   if (workflow.isActive(id) || workflow.isConsulting(id) || activeStates.has(task.status)) {
     throw new AppError(409, "GOAL_BUSY", "请先停止当前执行或咨询，等待所有成员退出后更改目标");

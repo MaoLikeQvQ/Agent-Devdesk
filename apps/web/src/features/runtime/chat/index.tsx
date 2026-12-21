@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Button } from '@radix-ui/themes'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import type { ChatSession, ReplyActivity, Snapshot } from '@agent-devdesk/contracts/engine/contracts.js'
+import type { ChatSession, Snapshot } from '@agent-devdesk/contracts/engine/contracts.js'
 import type { EngineEvent, EngineProject } from '../../../engine'
 import { ErrorBox, Loading, MarkdownBody } from '../../../shared/ui/ui'
 import { copy } from '../../../shared/i18n/zh-CN'
@@ -10,7 +10,9 @@ import { MessagePreview } from '../prototype'
 import { ContextPanel, ContextTrigger, useContextCommand } from '../../session/context-panel'
 import { SessionMemory, Records } from '../task/memory-records'
 import { ReplyLog, AttachmentItem } from './transcript'
+import { replyBuffer, type LiveReplyState } from './reply-buffer'
 import { referencesForSend } from './references'
+import { BrowserHandoff } from '../../session/browser-handoff'
 import { CopyMessage, MessageViewport, useMessageScroll } from '../../session/message-controls'
 import { messageBody } from '../../session/drafts'
 import { Answer, MemoryCard, ProposalCard } from './cards'
@@ -38,26 +40,33 @@ export function publishChatEvent(project: EngineProject, event: EngineEvent) {
   listeners.get(project)?.forEach(listener => listener(event))
 }
 
-function useReply(project: EngineProject, id: string) {
-  const [activity, setActivity] = useState<ReplyActivity>()
-  const [stream, setStream] = useState({ id: '', text: '' })
+function LiveReply({ project, sessionId, role, busy, keepReply, saved }: {
+  project: EngineProject
+  sessionId: string
+  role: string
+  busy: boolean
+  keepReply: boolean
+  saved: ReadonlySet<string>
+}) {
+  const [{ activity, id, text }, setReply] = useState<LiveReplyState>({ id: '', text: '' })
   useEffect(() => {
     const handlers = listeners.get(project) ?? new Set<Listener>()
     listeners.set(project, handlers)
-    const handle: Listener = event => {
-      if (event.type === 'reply_activity' && event.data.sessionId === id) setActivity(event.data)
-      if (event.type !== 'delta' || event.data.sessionId !== id) return
-      const delta = event.data
-      const segment = delta.segment?.id ?? delta.actorId
-      setStream(current => ({
-        id: segment,
-        text: delta.snapshot || current.id !== segment ? delta.text : current.text + delta.text,
-      }))
+    const buffer = replyBuffer(sessionId, setReply)
+    handlers.add(buffer.receive)
+    return () => {
+      handlers.delete(buffer.receive)
+      buffer.cancel()
     }
-    handlers.add(handle)
-    return () => { handlers.delete(handle) }
-  }, [project, id])
-  return { activity, stream }
+  }, [project, sessionId])
+  const live = (busy || keepReply) && !!text && !saved.has(id) &&
+    (!activity?.segment || activity.segment.id === id)
+  if (!busy && !live) return null
+  return <article className="message">
+    <header role="status">{role}{busy && ' · ' + chat.busy}</header>
+    {busy && activity?.status === 'running' && <ReplyLog activity={activity} />}
+    {live && <MarkdownBody key={id} streaming>{text}</MarkdownBody>}
+  </article>
 }
 
 export function RuntimeChat(props: Props) {
@@ -73,7 +82,6 @@ function Conversation({ project, snapshot, sessionId, refresh, onTask, session, 
   const busy = snapshot.busySessionIds.includes(sessionId)
   const running = !!session.taskId && snapshot.tasks.some(task => task.id === session.taskId && task.status === 'running')
   const draftKey = 'runtime/' + project.id + '/' + sessionId
-  const { activity, stream } = useReply(project, sessionId)
   const context = useQuery({
     queryKey: ['session-context', project.runtimeId, draftKey, busy, session.updatedAt],
     queryFn: ({ signal }) => client.context(signal),
@@ -121,17 +129,23 @@ function Conversation({ project, snapshot, sessionId, refresh, onTask, session, 
   const run = (operation: () => Promise<unknown>) => {
     if (!pending) action.mutate(operation)
   }
-  const messages = project.history.orderChatHistory(history.data ?? [])
-  const taskLinks = new Map(messages.filter(item => item.taskId).map(item => [item.taskId, item.id]))
+  const { messages, taskLinks, saved } = useMemo(() => {
+    const messages = project.history.orderChatHistory(history.data ?? [])
+    const taskLinks = new Map(messages.filter(item => item.taskId).map(item => [item.taskId, item.id]))
+    return { messages, taskLinks, saved: new Set(messages.map(item => item.id)) }
+  }, [project, history.data])
   const proposals = memory.data?.filter(item => item.status === 'pending') ?? []
-  const live = (busy || keepReply) && !!stream.text && !messages.some(message => message.id === stream.id) &&
-    (!activity?.segment || activity.segment.id === stream.id)
-  const found = !!messageId && messages.some(item => item.id === messageId)
+  const found = !!messageId && saved.has(messageId)
   const scroll = useMessageScroll(
-    [messages.length, stream.text.length, busy, live, proposals.length, session.pendingQuestionId].join('/'),
+    [messages.length, busy, keepReply, proposals.length, session.pendingQuestionId].join('/'),
     found ? 'runtime-message-' + messageId : undefined,
   )
-  return <section className="conversation runtime-chat" aria-label={chat.receiver(role)}>
+  return <section className="conversation runtime-chat" aria-label={main ? chat.receiver(role) : copy.taskMessages}>
+    {!main && (busy || running) && <div className="session-tools">
+      <Button size="1" variant="ghost" color="red" disabled={pending} onClick={() => run(client.stop)}>
+        {running ? chat.pause : copy.stopConsult}
+      </Button>
+    </div>}
     <MessageViewport {...scroll.list}>
       {main && <SessionMemory project={project} sessionId={sessionId} />}
       {history.isPending ? <Loading label={copy.loadingSession} /> : main && !messages.length && !history.error &&
@@ -168,11 +182,8 @@ function Conversation({ project, snapshot, sessionId, refresh, onTask, session, 
             </Button></div>}
         </article>
       })}
-      {(busy || live) && <article className="message">
-        <header role="status">{role}{busy && ' · ' + chat.busy}</header>
-        {busy && activity?.status === 'running' && <ReplyLog activity={activity} />}
-        {live && <MarkdownBody>{stream.text}</MarkdownBody>}
-      </article>}
+      <LiveReply project={project} sessionId={sessionId} role={role} busy={busy}
+        keepReply={keepReply} saved={saved} />
       <ErrorBox error={memory.error} retry={() => void reloadMemory()} />
       {proposals.map(item => <fieldset key={item.id} disabled={pending}>
         <MemoryCard proposal={item} decide={accept => run(() => project.memory.decide(sessionId, item.id, accept))} />
@@ -180,10 +191,12 @@ function Conversation({ project, snapshot, sessionId, refresh, onTask, session, 
     </MessageViewport>
     <div className="composer-wrap">
       {scroll.control}
+      <BrowserHandoff id={snapshot.browserHandoffs?.[sessionId]} disabled={pending || busy}
+        resume={handoffId => run(() => client.resumeBrowser(handoffId))} />
       <ErrorBox error={action.error} />
-      <Composer onContext={onContext} project={project} snapshot={snapshot} draftKey={draftKey} session={session} model={model}
-        running={running} pending={pending} onSession={onSession} onNew={onNew} onModel={onModel}
-        onStop={busy || running ? () => run(client.stop) : undefined}
+      {main && <Composer onContext={onContext} project={project} snapshot={snapshot} draftKey={draftKey} session={session} model={model}
+        pending={pending} onSession={onSession} onNew={onNew} onModel={onModel}
+        onStop={busy ? () => run(client.stop) : undefined}
         send={(draft, clear) => run(async () => {
           const body = await messageBody(draft)
           await client.send({
@@ -191,7 +204,7 @@ function Conversation({ project, snapshot, sessionId, refresh, onTask, session, 
             attachments: body.attachments.map((file, i) => ({ ...file, mimeType: draft.files[i].type })),
           })
           clear()
-        })} />
+        })} />}
       <ContextTrigger data={context.data} open={onContext} />
       {command && <ContextPanel command={command} open={onContext} data={context.data} error={context.error}
         busy={pending || busy || running} compact={client.compact} refresh={() => { void context.refetch(); refresh() }}>

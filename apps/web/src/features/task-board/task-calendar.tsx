@@ -1,22 +1,15 @@
 import { Button, IconButton } from '@radix-ui/themes'
 import { CalendarDays, ChevronLeft, ChevronRight } from 'lucide-react'
 import { useState } from 'react'
-import type { Task, TaskStatus } from '../../shared/api/types'
+import type { Task } from '../../shared/api/types'
 import { copy, locale } from '../../shared/i18n/zh-CN'
 import { TaskContextMenu } from './task-card'
+import { boardStatus, boardStatusLabel, groupTone, taskGroup } from './task-sections'
 
 const monthLabel = new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'long' })
 const weekdayLabel = new Intl.DateTimeFormat(locale, { weekday: 'short' })
 
-function calendarTone(status: TaskStatus) {
-  if (status === 'failed' || status === 'interrupted') return 'risk'
-  if (status === 'review' || status === 'ready') return 'waiting'
-  if (status === 'delivered') return 'done'
-  if (status === 'draft') return 'idle'
-  return 'running'
-}
-
-export function TaskCalendar({ tasks, openTask }: { tasks: Task[]; openTask: (id: string) => void }) {
+export function TaskCalendar({ tasks, pendingAnswers, openTask }: { tasks: Task[]; pendingAnswers: Set<string>; openTask: (id: string) => void }) {
   const [month, setMonth] = useState(() => {
     const current = new Date(tasks[0]?.updatedAt ?? Date.now())
     return new Date(current.getFullYear(), current.getMonth(), 1)
@@ -81,8 +74,8 @@ export function TaskCalendar({ tasks, openTask }: { tasks: Task[]; openTask: (id
                 type="button"
                 variant="soft"
                 size="1"
-                className={'calendar-task-chip tone-' + calendarTone(task.status)}
-                title={task.title}
+                className={'calendar-task-chip tone-' + groupTone[taskGroup(task, pendingAnswers.has(task.id))]}
+                title={task.title + ' · ' + boardStatusLabel[boardStatus(task, pendingAnswers.has(task.id))]}
                 onClick={() => openTask(task.id)}
               >
                 <i aria-hidden="true" />

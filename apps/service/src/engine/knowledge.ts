@@ -22,13 +22,17 @@ import type { MemoryService } from "./memory.js";
 import { KnowledgeDocuments } from "./knowledge-documents.js";
 import { KnowledgeLearning } from "./knowledge-learning.js";
 import { KnowledgeModel } from "./knowledge-model.js";
-import { KnowledgeIndex, digest, missing, publicHit, queryTerms, score, stale } from "./knowledge-index.js";
+import { KnowledgeIndex, digest, missing, publicHit, queryTerms, score, stale, terms } from "./knowledge-index.js";
+import { bypassesControls, statementTopic } from "./knowledge-statements.js";
+import { applicablePersonalTopics, isPreferenceCorrection, personalPreference } from "./knowledge-preferences.js";
+import { awaitingReview, reviewKnowledge } from "./knowledge-lifecycle.js";
 import { sensitive } from "./knowledge-events.js";
 import type { AgentReader, KnowledgeRow, Extraction } from "./knowledge-types.js";
 
 const defaults: KnowledgeSettings = {
   enabled: false,
   recall: false,
+  shareChecks: false,
   modelPolicy: "off",
   learningModel: null,
   answerModel: null,
@@ -41,11 +45,13 @@ const clip = (text: string, q: string) => {
   if (text.length <= 650) return text;
   const lower = text.toLowerCase();
   let at = lower.indexOf(q.toLowerCase());
-  if (at < 0)
-    for (const word of queryTerms(q).original) {
+  if (at < 0) {
+    const { topics, original } = queryTerms(q);
+    for (const word of [...topics, ...original]) {
       at = lower.indexOf(word);
       if (at >= 0) break;
     }
+  }
   const start = Math.max(0, at - 120);
   return (start ? "…" : "") + text.slice(start, start + 640) + (start + 640 < text.length ? "…" : "");
 };
@@ -79,6 +85,7 @@ export class KnowledgeService {
   private settings: KnowledgeSettings;
   private policy = new AbortController();
   private readonly stop = new AbortController();
+  private readonly reviewTimer: ReturnType<typeof setInterval>;
   private get db() {
     return this.index.db;
   }
@@ -104,11 +111,65 @@ export class KnowledgeService {
         extract: (text, signal) => this.model.extract(text, this.settings, signal),
         summarize: (topic, roles, taskId, signal) => this.summarize(topic, roles, taskId, signal),
       });
+      this.reconcileLearnedStatements();
+      this.pauseDue();
       this.learning.start();
+      this.reviewTimer = setInterval(() => {
+        try {
+          this.pauseDue();
+        } catch {
+          console.error("无法检查知识期限，下次读取时重试");
+        }
+      }, 60_000);
+      this.reviewTimer.unref();
     } catch (error) {
       db.close();
       throw error;
     }
+  }
+
+  // Also run at read and write boundaries. A sleeping computer, paused
+  // learning queue or delayed timer must not extend a grant or a deadline.
+  private pauseDue() {
+    const due = this.index.due(new Date().toISOString());
+    if (!due.length) return;
+    this.db.transaction(() => {
+      for (const row of due) {
+        if (this.index.get(row.id)?.version !== row.version) continue;
+        this.invalidate(row);
+        this.index.put({ ...row, status: "pending", version: row.version + 1 });
+      }
+    })();
+  }
+
+  // Existing user-approved records keep their identity and permissions. For
+  // automatically extracted rules, archive any correction under the same ID.
+  private reconcileLearnedStatements() {
+    const keys = ["statement-policy-v1", "statement-policy-v2"];
+    if (keys.every(key => this.db.prepare("SELECT 1 FROM knowledge_state WHERE key=?").get(key))) return;
+    this.db.transaction(() => {
+      const records = this.db.prepare<[], { payload: string }>(`
+        SELECT payload FROM knowledge k WHERE k.status='active' AND k.kind IN ('preference','fact','decision','procedure','case')
+        AND json_extract(k.payload,'$.source.kind')='message'
+        AND NOT EXISTS (SELECT 1 FROM knowledge_edits e WHERE e.id=k.id)
+        ORDER BY updated, rowid
+      `).all();
+      for (const { payload } of records) {
+        const old: KnowledgeRow = JSON.parse(payload);
+        if (this.index.get(old.id)?.version !== old.version) continue;
+        if (bypassesControls([old.content, old.title, old.topic, ...old.tags].join("\n"))) {
+          this.invalidate(old);
+          this.index.put({ ...old, status: "pending", version: old.version + 1 });
+          continue;
+        }
+        if (old.kind === "case") continue;
+        const topic = statementTopic(old.content);
+        if (!topic || topic === old.topic || old.source.excerpt !== old.content || !this.valid(old)) continue;
+        const row = { ...old, topic, title: topic, version: old.version + 1 };
+        this.saveStatement(row, true);
+      }
+      for (const key of keys) this.db.prepare("INSERT OR IGNORE INTO knowledge_state VALUES(?, '1')").run(key);
+    })();
   }
 
   private get revision() {
@@ -120,6 +181,7 @@ export class KnowledgeService {
   cancel() {
     if (this.stop.signal.aborted) return;
     this.stop.abort();
+    clearInterval(this.reviewTimer);
     this.learning.close();
   }
   close() {
@@ -128,6 +190,7 @@ export class KnowledgeService {
   }
 
   status(): KnowledgeStatus {
+    this.pauseDue();
     this.documents.refresh();
     const activeTags = new Set<string>();
     const entries = this.db.prepare<[], { payload: string }>(
@@ -152,16 +215,29 @@ export class KnowledgeService {
   configure(input: KnowledgeSettings) {
     if (input.revision !== this.settings.revision) throw stale();
     const settings = { ...input, revision: input.revision + 1 };
-    this.db.prepare("INSERT OR REPLACE INTO knowledge_state VALUES('settings',?)").run(JSON.stringify(settings));
+    this.db.transaction(() => {
+      if (settings.shareChecks && !this.settings.shareChecks) {
+        // Jobs created before opt-in may still be waiting in the learning queue.
+        this.db.prepare("INSERT OR REPLACE INTO knowledge_state VALUES('share-checks-after',?)").run(String(this.store.lastSeq));
+      }
+      this.db.prepare("INSERT OR REPLACE INTO knowledge_state VALUES('settings',?)").run(JSON.stringify(settings));
+      this.index.changed();
+    })();
     this.policy.abort();
     this.policy = new AbortController();
     this.settings = settings;
-    this.index.changed();
     this.learning.changed();
   }
 
   private valid(row: KnowledgeRow): boolean {
     if (row.kind === "document") return this.documents.valid(row);
+    if (row.experience) {
+      const parent = this.index.get(row.source.id);
+      return !!parent && parent.kind === "case" && parent.status === "active"
+        && (!row.autoCheck || parent.roles.includes("taskLead"))
+        && parent.source.version === row.source.version && parent.outcome === row.outcome
+        && this.learning.valid(parent.source);
+    }
     if (row.kind === "summary")
       return (
         !!row.evidence?.length &&
@@ -176,6 +252,7 @@ export class KnowledgeService {
   }
 
   private get(id: string, reader?: AgentReader): KnowledgeHit {
+    this.pauseDue();
     if (id.startsWith("M-")) {
       const m = this.memory.get(id);
       if ((reader && m.role !== reader.role) || sensitive(m.title + "\n" + m.content)) throw missing();
@@ -185,7 +262,8 @@ export class KnowledgeService {
     if (
       !row ||
       (reader &&
-        (!row.roles.includes(reader.role) ||
+        ((row.autoCheck && !this.settings.shareChecks) ||
+          !row.roles.includes(reader.role) ||
           row.status !== "active" ||
           (row.source.taskId && row.source.taskId !== reader.taskId))) ||
       !this.valid(row)
@@ -267,18 +345,20 @@ export class KnowledgeService {
       entry,
       applications: this.applications(id, version),
       history: this.index.history(id),
-      evidence: (row?.evidence ?? []).map((e) => this.get(e.id)),
+      evidence: row?.experience ? [this.get(row.source.id)] : (row?.evidence ?? []).map((e) => this.get(e.id)),
     };
   }
 
   search(query: KnowledgeQuery, reader?: AgentReader, full = false): KnowledgeResults {
+    this.pauseDue();
     const tokens = queryTerms(this.index.canonical(query.q));
     const rows: KnowledgeHit[] = this.index
-      .candidates(query, reader)
+      .candidates(query, reader, tokens, !!this.settings.shareChecks)
       .filter((r) => this.valid(r))
       .map(publicHit);
     // Original role memories remain in their own global/project databases.
     if (
+      !query.view &&
       !query.tag &&
       !query.topic &&
       !query.taskId &&
@@ -288,7 +368,7 @@ export class KnowledgeService {
     ) {
       const roles: Role[] = reader ? [reader.role] : ["main", "taskLead", "worker"];
       for (const role of roles) {
-        const phrases = [...new Set([query.q, ...tokens.original.slice(0, 4)])];
+        const phrases = [...new Set([query.q, ...tokens.original.slice(0, 4), ...tokens.topics])];
         const matches = new Map(phrases.flatMap((q) => this.memory.search({ role, q })).map((m) => [m.id, m])).values();
         for (const match of matches) {
           if (query.kind && query.kind !== match.type) continue;
@@ -351,9 +431,10 @@ export class KnowledgeService {
 
   async ask(query: KnowledgeQuery, signal: AbortSignal): Promise<KnowledgeAnswer> {
     const q = query.q.trim();
-    if (!q || sensitive(q)) throw badInput();
+    if (!q || sensitive(q) || query.view === "review") throw badInput();
     const { hits: results, revision } = this.search({ ...query, q, offset: 0 }, undefined, true);
-    const active = results.filter((h) => h.status === "active" || h.status === "conflict");
+    const active = results.filter((h) => (!h.autoCheck || this.settings.shareChecks) &&
+      (h.status === "active" || h.status === "conflict"));
     const matches = this.observations(active);
     const hits = matches
       .slice(0, 8)
@@ -394,6 +475,7 @@ export class KnowledgeService {
       answer = fallback("extracts", error instanceof AppError ? error.message : "综合回答失败，请查阅原文或重试。");
     }
     combined.throwIfAborted();
+    this.pauseDue();
     if (revision !== this.revision || hits.some((hit) => this.get(hit.id).version !== hit.version)) throw stale();
     return answer;
   }
@@ -407,7 +489,9 @@ export class KnowledgeService {
   }
 
   save(item: Extraction, source: KnowledgeSource, roles: Role[]) {
-    if (!item.quote || sensitive([item.title, item.content, item.topic, ...item.tags, item.quote].join("\n"))) return;
+    this.pauseDue();
+    const material = [item.title, item.content, item.topic, ...item.tags, item.quote].join("\n");
+    if (!item.quote || sensitive(material) || (source.kind === "message" && bypassesControls(material))) return;
     const fingerprint =
       source.kind === "task" && source.attemptId
         ? digest(JSON.stringify([source.kind, source.taskId, source.attemptId]))
@@ -425,8 +509,8 @@ export class KnowledgeService {
         status: "active",
         updatedAt: "",
       };
-      const group = this.index.group(row.topic, row.roles, source.taskId);
       if (item.kind === "case") {
+        const group = this.index.group(row.topic, row.roles, source.taskId);
         const cases = group.filter((c) => c.kind === "case" && c.status === "active");
         const opposite = cases.some(
           (c) =>
@@ -435,53 +519,131 @@ export class KnowledgeService {
         );
         if (opposite || row.outcome === "failure") this.invalidate(row);
         this.index.put(row);
+        this.shareCheck(row);
         if (opposite || (cases.length + 1) % 3 === 0) this.learning.enqueueSummary(row.topic, row.roles, source.taskId);
       } else {
-        const comparable = group.filter(
-          (old) =>
-            old.kind !== "case" &&
-            old.kind !== "summary" &&
-            old.kind !== "document" &&
-            old.status !== "disabled" &&
-            same(old.title, row.title) &&
-            this.valid(old),
-        );
-        // A repeated statement is not another competing fact.
-        if (comparable.some((old) => same(old.content, row.content))) return;
-        const previous = comparable.length === 1 ? comparable[0] : undefined;
-        if (
-          previous &&
-          previous.status === "active" &&
-          previous.source.kind === "message" &&
-          source.kind === "message" &&
-          this.store.raw
-            .prepare(
-              "SELECT 1 FROM messages older JOIN messages newer ON newer.rowid>older.rowid WHERE older.id=? AND newer.id=?",
-            )
-            .get(previous.source.id, source.id) &&
-          previous.source.excerpt === previous.content &&
-          !same(previous.content, row.content) &&
-          /改用|改为|改成|迁移到|切换到/.test(quote) &&
-          !/不要|不再|不应|不必|不能|禁止|并未|没有/.test(quote) &&
-          (previous.kind === row.kind || row.title === "项目包管理器") &&
-          !this.index.edited(previous.id)
-        ) {
-          this.index.rememberFingerprint(previous.fingerprint);
-          this.index.put({ ...row, id: previous.id, version: previous.version + 1 });
-          return;
-        }
-        for (const old of comparable) {
-          // No silent supersession of a confirmed or user-edited fact.
-          if (old.source.kind !== "manual" && !this.index.edited(old.id) && old.status === "active")
-            this.index.put({ ...old, status: "conflict", version: old.version + 1 });
-          row.status = "conflict";
-        }
-        this.index.put(row);
+        this.saveStatement(row);
       }
     })();
   }
 
+  private supersedes(newer: KnowledgeRow, older: KnowledgeRow): boolean {
+    if (
+      newer.source.kind !== "message" ||
+      older.source.kind !== "message" ||
+      older.source.excerpt !== older.content ||
+      newer.source.excerpt !== newer.content ||
+      (older.kind !== newer.kind && newer.title !== "项目包管理器" && newer.title !== "项目数据库") ||
+      (!/改用|改为|改成|迁移到|切换到/.test(newer.content) && !isPreferenceCorrection(newer.content)) ||
+      /不要|不再|不应|不必|不能|禁止|并未|没有/.test(newer.content) ||
+      this.index.edited(older.id) ||
+      this.index.edited(newer.id)
+    ) return false;
+    return !!this.store.raw
+      .prepare(
+        "SELECT 1 FROM messages older JOIN messages newer ON newer.rowid>older.rowid WHERE older.id=? AND newer.id=?",
+      )
+      .get(older.source.id, newer.source.id);
+  }
+
+  private saveStatement(row: KnowledgeRow, existing = false) {
+    const comparable = this.index.group(row.topic, row.roles, row.source.taskId).filter(
+      (old) =>
+        old.id !== row.id &&
+        old.kind !== "case" &&
+        old.kind !== "summary" &&
+        old.kind !== "document" && !old.experience &&
+        old.module === row.module &&
+        old.applicableVersion === row.applicableVersion &&
+        old.status !== "disabled" &&
+        old.status !== "pending" &&
+        same(old.title, row.title) &&
+        this.valid(old),
+    );
+    // A repeated statement is not another competing fact.
+    const preference = row.kind === "preference" && personalPreference(row.content);
+    if (comparable.some((old) => same(old.content, row.content) ||
+      (preference && old.kind === "preference" && personalPreference(old.content)?.value === preference.value))) {
+      if (existing) this.index.put({ ...row, status: "disabled" });
+      return;
+    }
+    // A retry of an earlier message can finish after its explicit correction.
+    // Order by original input, never by the background job's completion time.
+    if (comparable.some((old) => old.status === "active" && this.supersedes(old, row))) {
+      this.index.put({ ...row, status: "disabled" });
+      return;
+    }
+    if (comparable.length && comparable.every((old) => this.supersedes(row, old))) {
+      const previous = comparable[0];
+      if (!existing && comparable.length === 1) {
+        this.index.rememberFingerprint(previous.fingerprint);
+        this.index.put({
+          ...row, id: previous.id, version: previous.version + 1,
+          reviewAt: previous.reviewAt, expiresAt: previous.expiresAt,
+        });
+      } else {
+        // Multiple IDs may already be referenced by historical receipts.
+        for (const old of comparable)
+          this.index.put({ ...old, status: "disabled", version: old.version + 1 });
+        this.index.put(row);
+      }
+      return;
+    }
+    for (const old of comparable) {
+      // No silent supersession of a confirmed or user-edited fact.
+      if (old.source.kind !== "manual" && !this.index.edited(old.id) && old.status === "active")
+        this.index.put({ ...old, status: "conflict", version: old.version + 1 });
+      row.status = "conflict";
+    }
+    this.index.put(row);
+  }
+
+  private shareCheck(row: KnowledgeRow) {
+    if (!this.settings.shareChecks || !this.settings.enabled || row.source.kind !== "task" ||
+        !row.source.attemptId?.startsWith("check:") || !row.source.taskId ||
+        !row.roles.includes("taskLead") || (row.outcome !== "success" && row.outcome !== "failure")) return;
+    const after = this.db.prepare("SELECT value FROM knowledge_state WHERE key='share-checks-after'").pluck().get();
+    const seq = Number(row.source.id.replace(/^event:/, ""));
+    if (typeof after !== "string" || !(seq > Number(after))) return;
+    const name = row.topic.replace(/^检查 /, "").trim();
+    if (!name || name.length > 100 || /[\n\r<>]/.test(name) || bypassesControls(name)) return;
+    this.publishExperience(row, {
+      action: "publishExperience", id: row.id, expectedVersion: row.version,
+      title: row.title, topic: row.topic, tags: ["检查历史"], roles: ["taskLead"],
+      content: "历史检查「" + name + "」" + (row.outcome === "success" ? "通过" : "失败") + "。",
+    }, true);
+  }
+
+  private publishExperience(row: KnowledgeRow, input: Extract<KnowledgeMutation, { action: "publishExperience" }>, automatic = false) {
+    if (
+      row.kind !== "case" || row.status !== "active" || row.source.kind !== "task" ||
+      !row.source.taskId || !row.source.attemptId?.startsWith("check:") ||
+      (row.outcome !== "success" && row.outcome !== "failure") || !this.valid(row)
+    ) throw badInput();
+    const { action, id, expectedVersion, ...fields } = input;
+    if (bypassesControls([fields.title, fields.content, fields.topic, ...fields.tags].join("\n"))) throw badInput();
+    // A separate entry grants access only to the lesson.
+    // The original task, check, raw output and role grants never travel with it.
+    const fingerprint = digest(JSON.stringify([automatic ? "check" : "experience", id, fields.title, fields.content]));
+    if (this.index.seen(fingerprint)) throw stale();
+    this.index.put({
+      ...fields,
+      id: "K-" + randomUUID(),
+      fingerprint,
+      version: 1,
+      status: "active",
+      updatedAt: "",
+      experience: true,
+      autoCheck: automatic || undefined,
+      kind: "procedure",
+      outcome: row.outcome,
+      reviewAt: new Date(Date.now() + 90 * 86400_000).toISOString(),
+      source: { id, kind: automatic ? "task" : "manual", label: automatic ? "自动提取的检查结果" : "用户提炼的检查经验", version: row.source.version },
+    });
+  }
+
   manage(input: KnowledgeMutation) {
+    this.pauseDue();
     if (
       "content" in input &&
       sensitive(
@@ -513,6 +675,7 @@ export class KnowledgeService {
       const row = this.index.get(input.id);
       if (!row || row.kind === "document" || row.kind === "summary") throw missing();
       if (row.version !== input.expectedVersion) throw stale();
+      if (input.action === "publishExperience") return this.publishExperience(row, input);
       if (input.action === "summarize") {
         if (row.kind !== "case" || !this.settings.enabled || !this.valid(row)) throw badInput();
         this.learning.enqueueSummary(row.topic, row.roles, row.source.taskId);
@@ -520,25 +683,49 @@ export class KnowledgeService {
       }
       this.invalidate(row);
       if (input.action === "forget") {
+        if (row.kind === "case") {
+          for (const derived of this.index.byOrigin(row.id)) {
+            if (derived.experience) this.index.remove(derived, true);
+          }
+        }
         this.index.remove(row, true);
         return;
       }
       if (!this.valid(row)) throw stale();
+      if (input.action === "schedule" || input.action === "verify") {
+        const reviewed = reviewKnowledge(row, input, new Date().toISOString());
+        if (input.action === "verify" && awaitingReview(row) && row.source.kind === "message" &&
+            row.kind !== "case" && this.index.group(row.topic, row.roles, row.source.taskId).some(other =>
+              other.status === "active" && other.module === row.module && other.applicableVersion === row.applicableVersion &&
+              same(other.title, row.title) && this.valid(other))) {
+          throw new AppError(409, "KNOWLEDGE_REVIEW_CONFLICT", "已有同主题的有效约定，请先核对现行版本");
+        }
+        if (input.action === "verify") this.index.markEdited(row.id);
+        this.index.put(reviewed);
+        return;
+      }
+      if (input.action === "restore" && row.status !== "disabled") throw badInput();
       this.index.markEdited(row.id);
       const next = { ...row, version: row.version + 1 };
       if (input.action === "edit") {
+        if (row.autoCheck) throw badInput();
         const { action, id, expectedVersion, ...fields } = input;
         Object.assign(next, fields);
-        if (row.status === "conflict" || row.status === "pending") next.status = "active";
+        delete next.lastVerifiedAt;
+        if (row.status === "conflict" || (row.status === "pending" && !awaitingReview(row))) next.status = "active";
         if (row.kind === "case" && fields.content !== row.content) next.outcome = "unknown";
-      } else next.status = input.action === "disable" ? "disabled" : "active";
+      } else {
+        if (input.action === "disable" && awaitingReview(row)) throw badInput();
+        next.status = input.action === "disable" ? "disabled" : "active";
+      }
       if (next.kind === "case" && next.status === "active") this.invalidate(next);
-      if (row.source.kind === "manual") next.source = { ...row.source, version: String(next.version) };
+      if (row.source.kind === "manual" && !row.experience) next.source = { ...row.source, version: String(next.version) };
       this.index.put(next);
     })();
   }
 
   private async summarize(topic: string, roles: Role[], taskId: string | undefined, signal: AbortSignal) {
+    this.pauseDue();
     const group = this.index.group(topic, roles, taskId);
     const cases = group.filter((c) => c.kind === "case" && c.status === "active" && this.valid(c));
     if (!cases.length) return;
@@ -567,6 +754,7 @@ export class KnowledgeService {
     }
     signal.throwIfAborted();
     if (sensitive(content)) throw badInput();
+    this.pauseDue();
     if (revision !== this.index.revision || selected.some((c) => !this.valid(c))) throw stale();
     const id = "KS-" + randomUUID();
     this.db.transaction(() => {
@@ -595,7 +783,10 @@ export class KnowledgeService {
     if (hit.source.kind === "memory") return this.memory.get(hit.id);
     const scope = [hit.module, hit.applicableVersion].filter(Boolean).join(" · ");
     const context =
-      kind === "case" || kind === "summary"
+      hit.autoCheck ? "仅供规划回归范围，须重新验证。"
+      : hit.experience
+        ? "用户提炼的历史经验，原检查" + (hit.outcome === "success" ? "通过" : "失败") + "。需在当前版本重新验证。"
+        : kind === "case" || kind === "summary"
         ? "历史经验，须按本次条件重新验证。" +
           (kind === "case" ? { success: "成功", failure: "失败", unknown: "未验证" }[hit.outcome ?? "unknown"] : "")
         : "";
@@ -621,20 +812,67 @@ export class KnowledgeService {
     return entry;
   }
   contextForAgent(reader: AgentReader, q: string) {
-    if (!this.recall) return [];
-    // Preserve a few explicit preferences even when the new task uses
-    // different vocabulary. Tool searches stay restricted to matching rows.
-    const preferences = this.index
-      .candidates({ q: "", kind: "preference" }, reader)
-      .filter((row) => this.valid(row))
-      .slice(0, 3)
-      .map((row) => this.forAgent(row, reader.role));
-    return [...preferences, ...this.agentMatches(reader, q)];
+    if (!this.recall || !q.trim()) return [];
+    // TaskLead wakes on structured lifecycle events too. Their first 500
+    // characters often contain IDs instead of the work to be verified.
+    if (reader.role === "taskLead" && reader.taskId && q.trimStart().startsWith("{")) {
+      const task = this.store.task(reader.taskId);
+      if (task.deletedAt) return [];
+      q = task.title + "\n" + task.confirmedGoal;
+    }
+    // Keywords alone must not pull personal details into unrelated tasks.
+    // Direct authorised search remains available independently.
+    const checks = new Set<string>();
+    const text = q.toLowerCase();
+    const hits = this.search({ q: q.slice(0, 500) }, reader, true).hits.filter(hit => {
+      if (hit.kind === "preference" && personalPreference(hit.content)) return false;
+      if (!hit.autoCheck) return true;
+      // Keep one success and one counterexample per relevant check. Don't
+      // spend the budget on every past run or on generic words like "检查".
+      const name = hit.topic.replace(/^检查 /, "").toLowerCase();
+      const key = JSON.stringify([name, hit.outcome]);
+      if (checks.has(key) || (!text.includes(name) && !terms(name).some(token =>
+        token.length > 1 && !["检查", "回归", "验证", "测试", "test"].includes(token) && text.includes(token)))) return false;
+      checks.add(key);
+      return checks.size <= 4;
+    });
+    const entries = this.agentEntries(reader, hits);
+    const { subject, topics } = queryTerms(q.slice(0, 500));
+    const preferences = entries.filter(e => e.type === "preference");
+    const preferred = subject && preferences.some(e => same(e.title, subject)) ? [subject] : topics;
+    const matches = (entry: MemoryEntry) => preferred.includes(entry.title.trim().toLowerCase());
+    const relevant = preferences.some(matches)
+      ? entries.filter(e => e.type !== "preference" || matches(e)) : entries;
+
+    const defaults: MemoryEntry[] = [];
+    if (reader.role === "main") {
+      const selected = new Set<string>();
+      for (const row of this.index.personal(applicablePersonalTopics(q))) {
+        const topic = personalPreference(row.content)?.topic;
+        if (!topic || selected.has(topic) || row.module || row.applicableVersion || !this.valid(row)) continue;
+        selected.add(topic);
+        defaults.push(this.forAgent(row, reader.role));
+      }
+    }
+
+    // Never keep a second unversioned profile in the prompt. Resolve project
+    // facts from current grants only when the question calls for an overview.
+    const overview = /项目(?:概况|概览|架构|画像|约定|规范|技术栈)|(?:介绍|熟悉)(?:一下)?(?:当前|这个|本)?项目/.test(q);
+    const context = overview
+      ? this.search({ q: "", view: "project" }, reader, true).hits
+          .filter(hit => !hit.source.taskId).slice(0, 6).map(hit => this.forAgent(hit, reader.role))
+      : [];
+    const ordered = [...defaults, ...relevant, ...context];
+    return [...new Map(ordered.map(entry => [entry.id, entry])).values()];
   }
 
   agentMatches(reader: AgentReader, q: string) {
     if (!this.recall) return [];
     const hits = this.search({ q: q.slice(0, 500) }, reader, true).hits;
+    return this.agentEntries(reader, hits);
+  }
+
+  private agentEntries(reader: AgentReader, hits: KnowledgeHit[]) {
     const selected = this.observations(hits);
     return selected.map((h, i) => {
       const entry = this.forAgent(h, reader.role);

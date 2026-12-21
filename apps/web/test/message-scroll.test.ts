@@ -30,6 +30,14 @@ test('resizing the viewport or shrinking content at the bottom keeps following',
   assert.equal(messageScrollTop(view, { scrollTop: 500, clientHeight: 500 }, 'update'), 300)
 })
 
+test('a queued scroll from the previous resize keeps following when the next wrap arrives first', () => {
+  const last = { scrollTop: 8899, clientHeight: 600 }
+  const view = { ...last, scrollHeight: 9740 }
+  assert.equal(messageScrollTop(view, last, 'scroll'), 9140)
+  assert.equal(messageScrollTop({ ...view, scrollTop: 8898 }, last, 'scroll'), null)
+  assert.equal(messageScrollTop(view, null, 'scroll'), null)
+})
+
 test('WebKit can keep the old bottom in view before the resized table finishes wrapping', () => {
   const last = { scrollTop: 416, clientHeight: 517 }
   const view = { scrollTop: 329, clientHeight: 604, scrollHeight: 947 }

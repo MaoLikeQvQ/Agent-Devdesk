@@ -1,5 +1,8 @@
 import { mkdir, realpath, lstat, stat } from "node:fs/promises";
+import { lstatSync, realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import Database from "better-sqlite3";
+import type { Project, RecentEngineSession } from "@agent-devdesk/contracts";
 import { projectConfig, loadSettings, type ServerConfig, type ServiceConfig } from "./config.js";
 import { ProjectRegistry, samePath, type ProjectRegistration } from "./project-registry.js";
 import { inspectProjectDirectory } from "./project-directories.js";
@@ -29,10 +32,33 @@ interface ProjectSlot {
   checked: boolean;
   inspection?: Promise<void>;
   runtime?: Runtime;
+  stoppedSessions?: SessionSummary[];
   runtimeId?: string;
   startJob?: Promise<Runtime>;
   stopJob?: Promise<void>;
   requests: Set<RequestLease>;
+}
+
+type SessionSummary = Pick<RecentEngineSession, "id" | "name" | "target" | "lastMessageAt">;
+
+function sessionSummaries(db: Database.Database) {
+  return db.prepare(`SELECT s.id, s.name, s.target, m.lastMessageAt
+    FROM sessions s JOIN (
+      SELECT sessionId, MAX(createdAt) AS lastMessageAt FROM messages
+      WHERE role IN ('user','assistant') GROUP BY sessionId HAVING MAX(role='user')=1
+    ) m ON m.sessionId=s.id
+    WHERE s.archived=0 AND (s.target='main' OR EXISTS (
+      SELECT 1 FROM tasks t WHERE t.id=s.taskId AND t.deletedAt IS NULL
+    ))`).all() as SessionSummary[];
+}
+
+// A home-page refresh must never start a scheduler or migrate a stopped project.
+function stoppedSessions(config: ServiceConfig, record: ProjectRegistration) {
+  const file = join(projectConfig(config, record).dataDir, "pidone.sqlite");
+  if (!lstatSync(file, { throwIfNoEntry: false })?.isFile() || realpathSync.native(file) !== file) return [];
+  const db = new Database(file, { readonly: true, fileMustExist: true, timeout: 0 });
+  try { return sessionSummaries(db); }
+  finally { db.close(); }
 }
 
 async function prepareData(config: ServerConfig) {
@@ -165,6 +191,24 @@ export class ProjectRuntimeManager {
   list() { return Promise.all(this.registry.list().map(record => this.describe(record))); }
   get(id: string) { return this.describe(this.registry.get(id)); }
 
+  recentSessions(workspace: Project[]): RecentEngineSession[] {
+    return this.registry.list().flatMap(record => {
+      const project = workspace.find(item => samePath(item.path, record.root));
+      if (!project) return [];
+      const slot = this.slot(record);
+      try {
+        const rows = slot.runtime
+          ? sessionSummaries(slot.runtime.store.raw)
+          : (slot.stoppedSessions ??= stoppedSessions(this.config, record));
+        return rows.map(row => ({ ...row, projectId: project.id, engineProjectId: record.id }));
+      } catch {
+        // One inaccessible or older project must not prevent the rest of the workspace loading.
+        console.warn("无法读取项目最近会话", record.id);
+        return [];
+      }
+    });
+  }
+
   start(id: string): Promise<Runtime> {
     this.ensureOpen();
     const slot = this.slot(this.registry.get(id));
@@ -206,6 +250,7 @@ export class ProjectRuntimeManager {
       store.markInterrupted();
       const runtime = this.createRuntime(config, store);
       slot.runtime = runtime;
+      slot.stoppedSessions = undefined;
       slot.runtimeId = newId("R");
       slot.status = "running";
       return runtime;

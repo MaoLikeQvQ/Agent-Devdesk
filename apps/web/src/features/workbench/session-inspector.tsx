@@ -1,22 +1,25 @@
 import { Button, IconButton } from '@radix-ui/themes'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Bot, CheckCheck, Clock, Folder, FolderTree, GitBranch, GitCommitHorizontal, Plus, RefreshCw } from 'lucide-react'
+import { Bot, Clock, Folder, FolderTree, GitBranch, GitCommitHorizontal, Plus, RefreshCw } from 'lucide-react'
 import { useState } from 'react'
 import { ApiError, api } from '../../shared/api/client'
 import type { BoardTask, Project } from '../../shared/api/types'
 import { copy, date } from '../../shared/i18n/zh-CN'
-import { Empty, ErrorBox, Loading, Status } from '../../shared/ui/ui'
+import { Empty, ErrorBox, Loading } from '../../shared/ui/ui'
 import { ProjectFiles } from '../runtime/views/files'
 import { work } from '../runtime/zh-CN'
-import { shortId } from '../task-board/task-card'
+import { BoardStatusBadge, shortId, TaskMetrics, TaskPlan } from '../task-board/task-card'
+import { groupTone, runningAgents, taskGroup } from '../task-board/task-sections'
 
-export function SessionEvolutionPanel({ tasks, project, openTask, addSession }: {
+export function SessionEvolutionPanel({ tasks, awaitingAnswerTaskIds, project, openTask, addSession }: {
   tasks: BoardTask[]
+  awaitingAnswerTaskIds: string[]
   project?: Project
   openTask: (id: string) => void
   addSession: () => void
 }) {
   const ordered = [...tasks].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+  const pending = new Set(awaitingAnswerTaskIds)
   return <div className="side-inspector evolution-inspector">
     <header className="side-inspector-head">
       <div className="side-inspector-title">
@@ -36,35 +39,24 @@ export function SessionEvolutionPanel({ tasks, project, openTask, addSession }: 
       </Empty>
     </div> : <ol className="evolution-timeline">
       {ordered.map((task) => {
-        const running = task.activity?.agents.filter(a => a.running) ?? []
-        const totalChecks = task.verification === 'non_application' ? 2 : 3
-        const passed = task.activity?.passed ?? 0
-        const failure = task.activity?.failed
-        const percent = task.progress && task.progress.total > 0
-          ? Math.floor(task.progress.complete * 100 / task.progress.total)
-          : undefined
-        const commitSha = task.mergeSha ?? task.candidateSha ?? task.baseSha
-        const tone = task.status === 'delivered' ? 'done'
-          : (task.status === 'failed' || task.status === 'interrupted') ? 'risk'
-            : (task.status === 'review' || task.status === 'ready') ? 'waiting'
-              : task.status === 'draft' ? 'idle' : 'running'
-        return <li className={'evolution-step tone-' + tone} key={task.id}>
+        const group = taskGroup(task, pending.has(task.id))
+        const running = runningAgents(task, group)
+        const commitSha = task.plan?.deliveredIn ?? task.mergeSha ?? task.candidateSha ?? task.baseSha
+        return <li className={'evolution-step tone-' + groupTone[group]} key={task.id}>
           <span className="evolution-node" aria-hidden="true" />
           <button type="button" className="evolution-card" onClick={() => openTask(task.id)}>
             <span className="evolution-card-top">
               <code className="task-card-id">{shortId(task.id)}</code>
-              <Status status={task.status} />
+              <BoardStatusBadge task={task} awaitingAnswer={pending.has(task.id)} />
               <time className="count" dateTime={task.updatedAt}><Clock size={11} aria-hidden="true" />{date(task.updatedAt)}</time>
             </span>
             <strong className="evolution-card-title">{task.title}</strong>
+            <TaskPlan plan={task.plan} planBlockers={task.planBlockers} />
             {(task.activity?.latest || task.goal) && <span className="evolution-card-summary">{task.activity?.latest ?? task.goal}</span>}
             <span className="evolution-card-meta">
               {commitSha && <span className="evolution-sha"><GitCommitHorizontal size={12} aria-hidden="true" /><code>{commitSha.slice(0, 7)}</code></span>}
               {running.length > 0 && <span className="evolution-live"><Bot size={12} aria-hidden="true" />{running.map(a => a.name).join(', ')}</span>}
-              <span className={'task-checks' + (failure ? ' failed' : passed === totalChecks ? ' passed' : '')}>
-                <CheckCheck size={12} aria-hidden="true" />{failure ? copy.checkFailed : passed ? passed + '/' + totalChecks : copy.checkWaiting}
-              </span>
-              {percent !== undefined && <span className="evolution-pct count">{percent}%</span>}
+              <TaskMetrics task={task} />
             </span>
           </button>
         </li>

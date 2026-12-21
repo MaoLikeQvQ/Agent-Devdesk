@@ -5,28 +5,24 @@ import { api } from '../../shared/api/client'
 import type { Detail, Task } from '../../shared/api/types'
 import { copy } from '../../shared/i18n/zh-CN'
 import { ErrorBox, LoadingLabel, Modal } from '../../shared/ui/ui'
-import type { Draft } from '../session/drafts'
 
-type Feedback = { base: Task; text: string; original?: Draft }
+type Feedback = { base: Task; text: string }
 
-export function RequestChanges({ detail, source, draft, onSent }: {
-  detail: Detail; source: 'task_chat' | 'workbench'; draft?: Draft; onSent?: (draft: Draft) => void
+export function RequestChanges({ detail, source }: {
+  detail: Detail; source: 'task_chat' | 'workbench'
 }) {
   const { task } = detail
   const client = useQueryClient()
   const [form, setForm] = useState<Feedback>()
   const mutation = useMutation({
     mutationFn: ({ base, text }: Feedback) => api.requestChanges(base, text, source),
-    onSuccess: (_, sent) => {
-      if (sent.original && sent.original.text === sent.text) onSent?.(sent.original)
-      setForm(undefined)
-    },
+    onSuccess: () => setForm(undefined),
     onSettled: () => Promise.all([
       client.invalidateQueries({ queryKey: ['task', task.id] }),
       client.invalidateQueries({ queryKey: ['snapshot'] }),
     ]),
   })
-  const available = task.status === 'ready' && !task.mergeSha && !task.mergeIntent &&
+  const available = (!task.plan || task.plan.integration) && task.status === 'ready' && !task.mergeSha && !task.mergeIntent &&
     task.deliveryPolicy?.approval !== 'auto' && task.candidateSha && task.verificationId && task.archivePath && task.worktree
   const busy = !!detail.question || detail.runs.some(run => run.status === 'running')
   const stale = form && (!available || task.id !== form.base.id || task.revision !== form.base.revision ||
@@ -36,8 +32,7 @@ export function RequestChanges({ detail, source, draft, onSent }: {
   return <>
     <Button size="1" type="button" variant="soft" disabled={busy || mutation.isPending} onClick={() => {
       mutation.reset()
-      const original = draft?.files.length ? undefined : draft
-      setForm({ base: task, text: original?.text ?? '', original })
+      setForm({ base: task, text: '' })
     }}>{copy.requestChanges}</Button>
     {form && <Modal title={copy.requestChanges} onClose={() => { if (!mutation.isPending) setForm(undefined) }}>
       <form className="form-stack" onSubmit={event => {

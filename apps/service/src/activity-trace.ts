@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isAbsolute, relative, sep } from "node:path";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import type { CompactionTrace, ToolTrace } from "@agent-devdesk/contracts/engine/trace.js";
+import { isBrowserAction } from "@agent-devdesk/contracts/engine/browser.js";
 import { sdkToolPath } from "./engine/activity.js";
 import { sensitive } from "./engine/knowledge-events.js";
 
@@ -12,6 +13,26 @@ type Compact = Extract<AgentSessionEvent, { type: "compaction_start" | "compacti
 const searches = new Set(["find", "ls", "grep"]);
 const elapsed = (start: number) => Math.max(0, Math.round(performance.now() - start));
 const natural = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+// wait_agent can address a single investigator. Count only the agents returned
+// by this call, not the token total for the whole group.
+function investigationCounts(result: End["result"]): ToolTrace["investigations"] {
+  const text = result?.content?.[0]?.text;
+  if (typeof text !== "string" || text.length > 100_000) return;
+  try {
+    const agents: unknown = JSON.parse(text)?.agents;
+    if (!Array.isArray(agents) || agents.length > 3) return;
+    const counts = { running: 0, completed: 0, failed: 0, cancelled: 0, tokens: 0 };
+    for (const agent of agents) {
+      const status: unknown = agent?.status;
+      if (status !== "running" && status !== "completed" && status !== "failed" && status !== "cancelled") return;
+      if (!natural(agent.tokens) || !natural(counts.tokens + agent.tokens)) return;
+      counts[status]++;
+      counts.tokens += agent.tokens;
+    }
+    return counts;
+  } catch { /* No public summary for partial or malformed tool output. */ }
+}
 
 // Count returned entries only when the SDK supplies a complete list. Never
 // persist a snippet of the result (which can include source code and memory).
@@ -57,6 +78,19 @@ export class ActivityRecorder {
     this.tools.set(event.toolCallId, { trace, start: performance.now() });
     if (hidden) return trace;
     const args = event.args ?? {};
+    if (name === "spawn_agent") {
+      const label = typeof args.name === "string" ? args.name.trim() : "";
+      const goal = typeof args.goal === "string" ? args.goal.trim() : "";
+      if (this.visible(label, 32) && label !== goal &&
+          /^[\p{Script=Han}A-Za-z0-9 _.-]+$/u.test(label) &&
+          !/凭据|密码|密钥|令牌|token|\d{7,}|[a-z0-9_-]{24,}/i.test(label))
+        trace.investigationName = label;
+      return trace;
+    }
+    if (name === "browser") {
+      if (isBrowserAction(args.action)) trace.browserAction = args.action;
+      return trace;
+    }
     if (name === "bash" || name === "run_check") {
       const command = args.command;
       // Only simple local commands. Drop credentials, assignments, shell
@@ -92,8 +126,11 @@ export class ActivityRecorder {
     if (!call) return;
     this.tools.delete(event.toolCallId);
     const trace: ToolTrace = { ...call.trace, status: event.isError ? "failed" : "completed", elapsedMs: elapsed(call.start) };
+    if (trace.name === "browser" && event.result?.details?.requiresHuman === true) trace.browserAction = "handoff";
     const count = !event.isError && countResults(trace.name, event.result);
     if (natural(count)) trace.count = count;
+    if (!event.isError && (trace.name === "list_agents" || trace.name === "wait_agent"))
+      trace.investigations = investigationCounts(event.result);
     const exitCode = event.result?.details?.exitCode;
     if ((trace.name === "bash" || trace.name === "run_check") && natural(exitCode)) trace.exitCode = exitCode;
     return trace;

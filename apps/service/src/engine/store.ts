@@ -453,11 +453,12 @@ export class Store {
   }
   delta(event: TextDelta) {
     const { text } = event;
-    if (!text) return;
+    if (!text && !event.snapshot) return;
     if (event.segment) {
       const previous = this.activeChatText.get(event.sessionId);
-      const snapshot = previous?.segment?.id === event.segment.id ? previous.text + text : text;
-      this.activeChatText.set(event.sessionId, { ...event, text: snapshot, snapshot: true });
+      const snapshot = !event.snapshot && previous?.segment?.id === event.segment.id ? previous.text + text : text;
+      if (snapshot) this.activeChatText.set(event.sessionId, { ...event, text: snapshot, snapshot: true });
+      else this.activeChatText.delete(event.sessionId);
     }
     for (const fn of this.deltaListeners) fn(event);
   }

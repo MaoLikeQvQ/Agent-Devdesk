@@ -1,8 +1,12 @@
 # Agent-Devdesk
 
+[开发文档总目录](docs/agent-devdesk/README.md) · [记忆提取](docs/agent-devdesk/modules/memory/extraction.md) · [召回率回归](docs/agent-devdesk/modules/memory/regression.md) · [任务分派](docs/agent-devdesk/modules/tasks/dispatch.md) · [审查与验收](docs/agent-devdesk/modules/tasks/review.md)
+
 Agent-Devdesk 是面向软件开发任务的本地桌面工作台。你可以在主会话（Main）讨论需求、试用原型和审阅提案。确认后，每个任务由自己的 TaskLead 负责，按需分派给 Worker。同一项目可并行推进多个任务，每个任务使用独立的 Git worktree。任务详情保留 OpenSpec 提案、代码差异、运行记录和验收证据。
 
 普通文件夹可以讨论需求、生成和查看提案草稿。执行任务前需要本地 Git 分支和首次提交。新版项目运行时及接入方式见[项目业务引擎](docs/agent-devdesk/business-engine.md)。
+
+下一阶段计划支持从一条业务规则追到实现和验证记录，帮助维护者在修改前评估影响，在交付后核对哪些结论依然成立。详见[项目理解与持续演进规划](docs/agent-devdesk/project-evolution.md)。
 
 ## 打开 Git 工程
 
@@ -61,6 +65,22 @@ Web 源码按功能分布在 `apps/web/src/features`，共享 UI、接口、语�
 - 从任务通知进入 TaskLead 会话，发送「现在进度怎么样了？」可直接查看进度。只读追问和补充实施要求分开处理。展开分工可以查看每项结果或撤销单项。
 - 在任务详情更改目标前，先结束执行和咨询。旧工作区和历史记录会保留。新目标从项目当前提交重新规划，需再次确认提案。
 
+### 在主会话审阅提案
+
+确认开发范围后，点「按此范围拟提案」。提案卡片会列出任务、验收条件、目标分支、基线提交和合入方式。点「查看完整提案」可在右侧核对任务依赖、规格和原始文件。窄窗口下关闭详情即可回到会话。点「调整方案」会保留草稿并定位到输入框，发送补充要求后旧提案失效。
+
+卡片和右栏共用合入方式。选择「人工验收后合入」时，点「创建并执行」只授权实施。选择「自动合入」时，点「授权自动合入并执行」会允许验收通过后合入所示本地分支。缺少 Git 分支或初始提交的目录只能审阅草稿，准备好 Git 后需重新拟提案。
+
+执行后可从原会话的进度卡片查看每项任务的分工、清单和验收记录，展开「任务动态」查看连续通知。点任务标题打开执行记录，点「任务会话」进入对应的 TaskLead 会话。合入、复验与恢复操作仍在对应任务中进行。
+
+### 删除和恢复任务
+
+在任务面板右键点击任务，选择「移入回收站」。也可以点击任务卡片、任务会话或详情上的垃圾桶图标。确认前请核对任务名称和 ID。同一方案的任务会一起处理。任务仍在执行、等待答复、咨询或预览时，先结束相关活动再操作。
+
+打开「工作区设置 → 任务回收站」，选择项目，可单独或批量恢复、永久删除。恢复会保留任务原来的状态和会话归档设置，不会自动执行。
+
+永久删除需再次确认，任务管理记录和执行日志将无法恢复。来源会话、附件、用量、工作树文件和 Git 分支保留。任务对话仍保存在本地，工作台不再提供打开入口。
+
 ## 会话附件
 
 工程运行时的 Main 和 TaskLead 会话每条消息最多 5 个附件，合计不超过 10 MiB。支持 PNG、JPEG、WebP（每张最多 5 MiB），以及 UTF-8 文本和代码（单个最多 1 MiB）。
@@ -85,7 +105,13 @@ PNG、JPEG、GIF 和 WebP 以图片形式传给当前模型，需要模型支持
 
 ## Agent 协作
 
-Main 负责讨论和提案。确认实施后，TaskLead 自主决定分工、检查和返工，Worker 在分配的路径内实施或只读核验。
+在 Git 工程的 Main 会话中，直接描述问题即可。遇到跨模块问题，Main 可以自主分派最多 3 名只读调查员，分别查证后汇总。简单问题通常直接处理。是否分派由当前模型判断，无需预先指定人数。
+
+例如，问“退款金额为什么偶尔少了两个零？请核对接口和页面换算，只调查，不改代码。”展开回复的活动记录，查看「发起只读调查」是否成功。若有「等待调查结果」，还可查看完成情况和已报告用量。调查不创建任务，也不能改代码。详见[并行调查和共享发现](docs/agent-devdesk/collaboration.md)。
+
+用户确认实施后，小任务由 TaskLead 独立执行。团队任务中，TaskLead 决定[如何分派 Worker](docs/agent-devdesk/modules/tasks/dispatch.md)，核对产物并组织[回归和交付](docs/agent-devdesk/modules/tasks/review.md)。成员可以提前分享证据和反例。共享发现按任务目标版本隔离，不会自动写入[工程知识库](docs/agent-devdesk/knowledge.md)。
+
+### 原工作台的分工设置
 
 Worker 默认思考强度为 `low`。角色允许 `bash` 且分工有写入范围时，默认直接在任务工作树执行命令。可用 `shell: false` 禁用单项命令。不同分工可并行执行，命令使用精简环境，仍有本机用户的文件和网络权限。
 
@@ -121,4 +147,4 @@ pnpm build:desktop --ci
 
 集成测试使用临时 Git 仓库及真实 OpenSpec CLI。验收记录按实际执行方式记录受控测试、浏览器操作和真实模型场景，桌面安装包需要单独核对启动和退出。详见 [验收记录](docs/agent-devdesk/live-acceptance.md)。
 
-[产品与实施方案](docs/agent-devdesk/implementation-plan.md) · [能力与规格](docs/agent-devdesk/capability-map.md) · [任务分工与验收](docs/agent-devdesk/orchestration.md) · [运行与原型](docs/agent-devdesk/previews.md) · [记忆、Harness 和 Skills](docs/agent-devdesk/resources.md) · [内置技能与开发技能](docs/agent-devdesk/skills.md) · [真实模型与浏览器验收](docs/agent-devdesk/live-acceptance.md) · [前端第三方组件说明](apps/web/THIRD_PARTY_NOTICES.md)
+[按模块查看开发文档](docs/agent-devdesk/README.md) · [能力与规格](docs/agent-devdesk/capability-map.md) · [产品与实施方案](docs/agent-devdesk/implementation-plan.md) · [验收记录](docs/agent-devdesk/live-acceptance.md)

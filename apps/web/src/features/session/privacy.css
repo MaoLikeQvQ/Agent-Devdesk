@@ -1,0 +1,49 @@
+.radix-themes .modal.privacy-dialog {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.privacy-dialog .form-stack {
+  overflow: auto;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.privacy-dialog .dialog-actions {
+  padding: 12px 18px;
+  border-top: 1px solid var(--line);
+  align-items: center;
+  flex-wrap: wrap;
+}
+.privacy-dialog .privacy-row,
+.privacy-dialog .privacy-env {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.privacy-dialog .privacy-row { justify-content: space-between; }
+.privacy-dialog p,
+.privacy-dialog .privacy-env {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--secondary);
+  overflow-wrap: anywhere;
+}
+.privacy-dialog pre {
+  max-height: 35dvh;
+  padding: 12px;
+  border-radius: var(--round-sm);
+  background: var(--well);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
+}
+
+.privacy-dialog .privacy-copy textarea {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  max-height: 30dvh;
+}
+.privacy-dialog .privacy-row .rt-Button { flex: none; }

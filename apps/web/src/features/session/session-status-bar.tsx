@@ -1,7 +1,7 @@
 import { contextCopy } from './context-zh-CN'
 import { Popover, Button } from '@radix-ui/themes'
 import { Sparkles } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { memo, useEffect, useState } from 'react'
 import type { SessionStats } from '../../shared/api/types'
 import { copy, locale } from '../../shared/i18n/zh-CN'
 import { formatModelDisplayName } from '../../shared/model-catalog'
@@ -72,7 +72,7 @@ function contextTone(pct: number): 'risk' | 'attention' | 'normal' {
   return 'normal'
 }
 
-export function SessionStatusBar({
+export const SessionStatusBar = memo(function SessionStatusBar({
   stats,
   modelLabelOverride,
   contextWindowOverride,
@@ -336,4 +336,4 @@ export function SessionStatusBar({
       </Popover.Root>
     </div>
   </div>
-}
+})

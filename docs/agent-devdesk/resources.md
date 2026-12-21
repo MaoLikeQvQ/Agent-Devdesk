@@ -1,5 +1,9 @@
 # 记忆、Agent Harness 和 Skills
 
+[开发文档](README.md) · [Git 工程的角色与权限](modules/runtime/roles.md) · [知识召回与角色记忆预算](modules/memory/retrieval.md)
+
+本页的「设置 → 角色配置」、主包路径和分工参数对应原工作台。Git 工程请从「运行设置 → 角色与技能」进入。
+
 ## 替换角色主包
 
 在「设置 → 角色配置」选择全局或项目范围，再选择 Main、TaskLead 或 Worker。「Pi 主包来源」留空时使用对应的[内置 Pi 包](../../apps/service/src/harness/)。自定义主包替换内置包，角色补充指令继续生效。项目的角色字段默认继承全局设置。当全局使用自定义包时，项目可以清空主包来源并保存，改用内置包。补充包与扩展每行填写一个来源。

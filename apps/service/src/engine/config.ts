@@ -33,6 +33,10 @@ const roleConfigSchema = z.object({
   prompt: z.string().optional(),
 });
 const schema = z.object({
+  investigations: z.object({
+    tokenBudget: z.number().int().min(1).max(120_000).optional(),
+    timeoutMs: z.number().int().min(1000).max(180_000).optional(),
+  }).optional(),
   roles: z
     .object({
       main: roleConfigSchema.extend({

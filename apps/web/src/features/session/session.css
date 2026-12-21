@@ -6,6 +6,11 @@
   color: var(--ink);
   overflow-wrap: anywhere;
 }
+.markdown-equation { display: block; overflow-x: auto; }
+@media (prefers-reduced-motion: no-preference) {
+  .markdown-arrival { animation: markdown-arrive 140ms ease-out; }
+}
+@keyframes markdown-arrive { from { opacity: .55; } to { opacity: 1; } }
 .markdown > * + * { margin-top: 12px; }
 .markdown h1 { font-size: 18px; font-weight: 640; margin-top: 20px; }
 .markdown h2 { font-size: 16px; font-weight: 630; letter-spacing: -.015em; margin-top: 18px; }
@@ -74,12 +79,14 @@
   --gutter: clamp(16px, 4cqi, 32px);
   --chat-inset: max(var(--gutter), (100% - var(--chat-width)) / 2);
 }
-.conversation-scroll {
+.conversation-content {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   justify-items: start;
   align-content: start;
   gap: 28px;
+}
+.conversation-scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -88,8 +95,8 @@
   overscroll-behavior: contain;
   padding: 24px var(--chat-inset) 40px;
 }
-.conversation-scroll > * { min-width: 0; max-width: 100%; }
-.conversation-scroll > .empty { justify-self: center; }
+.conversation-content > * { min-width: 0; max-width: 100%; }
+.conversation-content > .empty { justify-self: center; }
 
 .message {
   display: grid;
@@ -395,7 +402,7 @@
   background: var(--action-hover);
   color: var(--action-ink);
 }
-.composer-actions :is(.composer-access, .task-mode) + .composer-send { margin-left: auto; }
+.composer-actions .composer-access + .composer-send { margin-left: auto; }
 
 .composer[data-dragging]::after {
   content: attr(data-drop-label);
@@ -922,7 +929,7 @@
 .scope-content { display: grid; gap: 8px; margin: 10px 0 4px 24px; }
 .scope-content li { margin: 4px 0; }
 .scope-review ul { list-style: disc; padding-left: 18px; }
-.scope-review small, .proposal-review small { color: var(--muted); display: block; }
+.scope-review small { color: var(--muted); display: block; }
 .scope-actions { display: flex; align-items: center; gap: 8px; justify-content: end; }
 .scope-actions .rt-Button { border-radius: 999px; margin: 0; height: 30px; padding-inline: 12px; font-size: 12.5px; }
 .scope-actions .rt-Button:last-child { color: var(--action-ink); background: var(--composer-action); }
@@ -930,9 +937,6 @@
   .scope-review { grid-template-columns: minmax(0, 1fr); }
   .scope-actions { justify-content: start; }
 }
-.proposal-review .form-details { overflow-wrap: anywhere; min-width: 0; }
-.proposal-review .markdown, .proposal-review pre { padding-block: 8px 14px; font-size: 13px; }
-
 /* 会话与看板分屏布局及拖拽把手 */
 .chat-window { display: grid; height: 100%; min-height: 0; overflow: hidden; grid-template-rows: minmax(0, 1fr); }
 .chat-window > .conversation { min-width: 0; min-height: 0; }
@@ -1196,7 +1200,18 @@
 }
 
 .composer-wrap aside { margin-bottom: 10px; max-height: 22vh; overflow: auto; }
-.composer-actions .task-mode { font-size: 12px; color: var(--muted); padding: 0 7px; }
+.browser-handoff {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--round-sm);
+  background: var(--well);
+  color: var(--ink);
+  font-size: 13px;
+}
+.browser-handoff > span { flex: 1 1 220px; }
 .queued-messages {
   display: grid;
   gap: 5px;
@@ -1238,7 +1253,7 @@
 
 .goal-messages, .worker-report { color: var(--secondary); font-size: 13px; width: 100%; }
 .goal-messages article, .worker-report .markdown { padding: 10px 16px; }
-.conversation-scroll > details summary, .file-changes summary { cursor: pointer; }
+.conversation-content > details summary, .file-changes summary { cursor: pointer; }
 @container conversation (max-width: 340px) {
   .composer-actions .composer-model-thinking { display: none; }
 }
@@ -1250,6 +1265,7 @@
 }
 
 /* 底部对话状态栏（轮次 / Token / 上下文）与详情浮卡 */
+.composer-wrap:not(:has(.composer)) { padding-block: 0; }
 .composer-wrap:has(.session-status-wrap) {
   padding-bottom: 10px;
 }

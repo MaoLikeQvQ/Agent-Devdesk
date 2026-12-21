@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { BackgroundModelFailure } from "../src/engine/agents.js";
 import { Runtime } from "../src/engine/runtime.js";
+import { fakeAwake } from "../test/task-awake-fixture.js";
 import { IntegrationBlocked } from "../src/engine/engineering.js";
 import { AppError, Store, newId, now } from "../src/engine/store.js";
 import { loadSettings } from "../src/engine/config.js";
@@ -2012,7 +2013,8 @@ it("waits a running TaskLead for exactly one answer while Workers finish", async
       return "继续实现";
     },
   );
-  const runtime = new Runtime(config, store, controlled.factory);
+  const { awake, processes } = fakeAwake();
+  const runtime = new Runtime(config, store, controlled.factory, undefined, awake);
   vi.spyOn(runtime.engineering, "requirePlan").mockResolvedValue();
   stubTaskPreparation(runtime);
   const main = store.sessions()[0]!;
@@ -2046,6 +2048,8 @@ it("waits a running TaskLead for exactly one answer while Workers finish", async
       controlled.runs.some((run) => run.text.includes("task_continue")),
     ).toBe(false);
     expect(store.session(taskSession.id).pendingQuestionId).toBe(question.id);
+    await runtime.scope(task.id).workerJobs.drain();
+    expect(processes.map(child => child.kills)).toEqual([1]);
     const accepted = await runtime.answer(taskSession.id, {
       questionId: question.id,
       optionIds: ["yes"],
@@ -2062,6 +2066,7 @@ it("waits a running TaskLead for exactly one answer while Workers finish", async
     expect(answered[0]?.input.role).toBe("taskLead");
     expect(answered[0]?.text).toContain(question.content);
     expect(answered[0]?.text).not.toContain("task_continue");
+    expect(processes.map(child => child.kills)).toEqual([1, 0]);
     expect(
       controlled.inputs.filter((input) => input.role === "taskLead"),
     ).toHaveLength(1);
@@ -2071,6 +2076,7 @@ it("waits a running TaskLead for exactly one answer while Workers finish", async
     await runtime.close();
     store.close();
   }
+  expect(processes.map(child => child.kills)).toEqual([1, 1]);
 });
 
 it.each(["answer first", "worker first", "together"] as const)(

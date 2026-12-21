@@ -1,15 +1,31 @@
 // Prompt Kit Prompt Input and ChatGPT example, adapted for Radix Themes. See THIRD_PARTY_NOTICES.md.
 import { Button, IconButton, Popover, TextArea, Tooltip } from '@radix-ui/themes'
-import { ArrowUp, Plus, Square } from 'lucide-react'
+import { ArrowUp, Plus, ShieldCheck, Square } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type TextareaHTMLAttributes } from 'react'
 import { copy } from '../../shared/i18n/zh-CN'
 import { desktop } from '../../shared/platform/desktop'
+import type { PrivacyScope } from '@agent-devdesk/contracts'
+import { PrivacyDialog } from './privacy-dialog'
+import { privacyCopy } from './privacy-zh-CN'
 import { DraftAttachments } from './attachments'
 
 const defaultLimits = { count: 8, totalBytes: 12 * 1024 * 1024, message: copy.attachmentLimits }
 
+function adjustHeight(field: HTMLTextAreaElement) {
+  const wrapper = field.parentElement
+  if (!wrapper) return
+  // 测量时保留原有占位，避免临时缩短输入框改变消息列表的滚动位置。
+  wrapper.style.height = wrapper.offsetHeight + 'px'
+  field.style.flex = 'none'
+  field.style.height = 'auto'
+  field.style.height = Math.min(field.scrollHeight, 176) + 'px'
+  field.style.flex = ''
+  wrapper.style.height = ''
+}
+
 type PromptInputProps = {
   value: string
+  privacyScope?: PrivacyScope
   files: File[]
   onFilesChange: (files: File[]) => void
   onValueChange: (value: string, field: HTMLTextAreaElement) => void
@@ -18,7 +34,6 @@ type PromptInputProps = {
   onSubmit: () => void
   onStop?: () => void
   queue?: boolean
-  extra?: ReactNode
   disabled: boolean
   label: string
   placeholder: string
@@ -31,10 +46,12 @@ type PromptInputProps = {
   autoFocus?: boolean
 }
 
-export function PromptInput({ value, files, onFilesChange, onValueChange, onSubmit, onStop, queue, extra, disabled, label, sessionModel, ungrouped, maxLength = 32000, attachmentLimits = defaultLimits, access, accessControl, suggestions, ...props }: PromptInputProps) {
+export function PromptInput({ value, privacyScope, files, onFilesChange, onValueChange, onSubmit, onStop, queue, disabled, label, sessionModel, ungrouped, maxLength = 32000, attachmentLimits = defaultLimits, access, accessControl, suggestions, ...props }: PromptInputProps) {
   const { count: maxFiles, totalBytes: maxBytes, message: limitMessage } = attachmentLimits
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const form = useRef<HTMLFormElement>(null)
+  const privacyTrigger = useRef<HTMLButtonElement>(null)
+  const [privacyOpen, setPrivacyOpen] = useState(false)
   const [reading, setReading] = useState(false)
   const canSend = !disabled && !reading && (!!value.trim() || files.length > 0)
   const fileInput = useRef<HTMLInputElement>(null)
@@ -53,32 +70,29 @@ export function PromptInput({ value, files, onFilesChange, onValueChange, onSubm
 
   useLayoutEffect(() => {
     const field = textareaRef.current
-    const wrapper = field?.parentElement
-    if (!field || !wrapper) return
-    const adjustHeight = () => {
-      // 测量时保留输入框原有占位，避免临时缩短输入框把消息列表的滚动位置挤上去。
-      wrapper.style.height = wrapper.offsetHeight + 'px'
-      field.style.flex = 'none'
-      field.style.height = 'auto'
-      field.style.height = Math.min(field.scrollHeight, 176) + 'px'
-      field.style.flex = ''
-      wrapper.style.height = ''
-    }
-    adjustHeight()
+    if (!field) return
+    if (!composing.current) return adjustHeight(field)
+    const frame = requestAnimationFrame(() => adjustHeight(field))
+    return () => cancelAnimationFrame(frame)
+  }, [value, props.placeholder])
+
+  useLayoutEffect(() => {
+    const field = textareaRef.current
+    if (!field) return
     let width = field.clientWidth
     let frame = 0
     const observer = new ResizeObserver(() => {
       if (width === field.clientWidth) return
       width = field.clientWidth
       cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(adjustHeight)
+      frame = requestAnimationFrame(() => adjustHeight(field))
     })
     observer.observe(field, { box: 'border-box' })
     return () => {
       observer.disconnect()
       cancelAnimationFrame(frame)
     }
-  }, [value, props.placeholder])
+  }, [])
 
   function addFiles(incoming: File[]) {
     if (!incoming.length || disabled || reading) return
@@ -124,7 +138,8 @@ export function PromptInput({ value, files, onFilesChange, onValueChange, onSubm
     onSubmit()
   }
 
-  return <form ref={form} className="composer" data-drop-label={copy.dropFiles}
+  return <>
+  <form ref={form} className="composer" data-drop-label={copy.dropFiles}
     onPaste={event => {
       if (!event.clipboardData.files.length) return
       event.preventDefault()
@@ -178,6 +193,11 @@ export function PromptInput({ value, files, onFilesChange, onValueChange, onSubm
         <IconButton type="button" variant="ghost" aria-label={copy.addAttachments} disabled={disabled || reading}
           onClick={() => fileInput.current?.click()}><Plus size={19} /></IconButton>
       </Tooltip>
+      {privacyScope && <Tooltip content={privacyCopy.title}>
+        <IconButton ref={privacyTrigger} type="button" variant="ghost" aria-label={privacyCopy.title} aria-haspopup="dialog" onClick={() => setPrivacyOpen(true)}>
+          <ShieldCheck size={16} />
+        </IconButton>
+      </Tooltip>}
       {accessControl ?? (!ungrouped && <Popover.Root>
         <Popover.Trigger>
           <Button type="button" variant="ghost" className="composer-access">{access?.label ?? (sessionModel ? copy.readOnly : copy.taskAccess)}</Button>
@@ -186,7 +206,6 @@ export function PromptInput({ value, files, onFilesChange, onValueChange, onSubm
           <p>{access?.hint ?? (sessionModel ? copy.readOnlyHint : copy.taskAccessHint)}</p>
         </Popover.Content>
       </Popover.Root>)}
-      {extra}
       {sessionModel}
       {queue && !stopping && onStop && <IconButton type="button" variant="ghost" aria-label={copy.stop} onClick={onStop}><Square size={12} fill="currentColor" /></IconButton>}
       <Tooltip content={action}>
@@ -197,4 +216,9 @@ export function PromptInput({ value, files, onFilesChange, onValueChange, onSubm
       </Tooltip>
     </div>
   </form>
+  {privacyOpen && privacyScope && <PrivacyDialog scope={privacyScope} initial={value} onClose={() => {
+    setPrivacyOpen(false)
+    requestAnimationFrame(() => privacyTrigger.current?.focus())
+  }} />}
+  </>
 }

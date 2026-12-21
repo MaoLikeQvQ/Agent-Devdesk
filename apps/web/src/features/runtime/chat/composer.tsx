@@ -20,7 +20,6 @@ type Props = {
   draftKey: string
   session: ChatSession
   model?: string
-  running: boolean
   pending: boolean
   onStop?: () => void
   onContext: (action: ContextCommand) => void
@@ -41,9 +40,8 @@ function validateFiles(files: File[]) {
   return ''
 }
 
-export function Composer({ project, snapshot, session, model, running, pending, draftKey, send, onStop, onContext, onNew, onSession, onModel }: Props) {
-  const main = session.target === 'main'
-  const role = main ? 'Main' : 'TaskLead'
+export function Composer({ project, snapshot, session, model, pending, draftKey, send, onStop, onContext, onNew, onSession, onModel }: Props) {
+  const role = 'Main'
   const { draft, save, clear, warning } = useRuntimeDraft(draftKey)
   const [error, setError] = useState('')
   const [resume, setResume] = useState(false)
@@ -51,7 +49,7 @@ export function Composer({ project, snapshot, session, model, running, pending, 
   const cache = useQueryClient()
   const settingsKey = ['runtime-settings', project.id, project.runtimeId, 'thinking', 'main']
   const settings = useQuery({
-    queryKey: settingsKey, queryFn: ({ signal }) => project.mainSettings(signal), enabled: main, retry: false,
+    queryKey: settingsKey, queryFn: ({ signal }) => project.mainSettings(signal), retry: false,
   })
   const change = useMutation({
     mutationFn: project.setMainThinking,
@@ -68,7 +66,7 @@ export function Composer({ project, snapshot, session, model, running, pending, 
 
   const current = settings.data
   const level = current?.effectiveThinkingLevel
-  const control = main && <DropdownMenu.Root open={thinking} onOpenChange={setThinking}>
+  const control = <DropdownMenu.Root open={thinking} onOpenChange={setThinking}>
     <DropdownMenu.Trigger>
       <Button type="button" variant="ghost" className="composer-model" disabled={pending || change.isPending}
         title={chat.thinkingScope} aria-label={copy.thinking + (level ? ' · ' + copy.thinkingLevels[level] : '')}>
@@ -100,9 +98,10 @@ export function Composer({ project, snapshot, session, model, running, pending, 
     </Modal>}
     {warning && <p className="composer-error" role="status">{warning}</p>}
     <ErrorBox error={error || change.error} />
-    {main && <ErrorBox error={settings.error} retry={() => void settings.refetch()} />}
+    <ErrorBox error={settings.error} retry={() => void settings.refetch()} />
     <SuggestedPrompt autoFocus maxLength={50000} draft={draft} save={save} clear={clear}
-      scope={project.runtimeId + '/' + draftKey} commands={availableCommands(main)} onCommand={command}
+      privacyScope={{ projectId: project.id, runtimeId: project.runtimeId, sessionId: session.id }}
+      scope={project.runtimeId + '/' + draftKey} commands={availableCommands(true)} onCommand={command}
       candidates={(kind, query, signal) => project.session(session.id).candidates(kind, query, signal)}
       onFilesChange={files => {
         const error = validateFiles(files)
@@ -111,8 +110,7 @@ export function Composer({ project, snapshot, session, model, running, pending, 
       }}
       disabled={pending} label={chat.receiver(role)} placeholder={chat.placeholder(role)} onSubmit={() => send(draft, () => clear(draft))}
       attachmentLimits={{ ...attachmentLimits, message: chat.attachments }}
-      access={main ? chat.mainAccess : undefined} sessionModel={control}
-      extra={!main && <small>{running ? chat.pause : model}</small>}
+      access={chat.mainAccess} sessionModel={control}
       queue={!!onStop} onStop={onStop} />
   </>
 }

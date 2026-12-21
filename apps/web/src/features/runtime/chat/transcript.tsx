@@ -1,5 +1,6 @@
 import { Button } from '@radix-ui/themes'
 import { useQuery } from '@tanstack/react-query'
+import { memo } from 'react'
 import type { Attachment, ReplyActivity } from '@agent-devdesk/contracts/engine/contracts.js'
 import { imageMimeTypes } from '@agent-devdesk/contracts/engine/chat.js'
 import type { EngineProject } from '../../../engine'
@@ -8,7 +9,7 @@ import { ImagePreview } from '../../session/attachments'
 import { SessionActivity } from '../../session/session-trace'
 import { chat } from './zh-CN'
 
-export function ReplyLog({ activity }: { activity: Omit<ReplyActivity, 'message'> }) {
+export const ReplyLog = memo(function ReplyLog({ activity }: { activity: Omit<ReplyActivity, 'message'> }) {
   const { status, events, thinkingLevel } = activity
   const latest = status === 'running' ? events.at(-1)?.kind ?? 'started' : status
   const entries = events.flatMap(event => event.trace ? [event.trace] : [])
@@ -26,7 +27,7 @@ export function ReplyLog({ activity }: { activity: Omit<ReplyActivity, 'message'
     </details>
     <SessionActivity entries={entries} live={status === 'running'} />
   </>
-}
+})
 
 export function AttachmentItem({ project, file }: { project: EngineProject; file: Attachment }) {
   const image = imageMimeTypes.includes(file.mimeType)

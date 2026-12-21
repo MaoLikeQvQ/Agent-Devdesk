@@ -26,7 +26,10 @@ import { readMaterial } from "./delivery-materials.js";
 import { requiredChecks, reviewEvidence } from "./review-evidence.js";
 import { workerControls, workerResult, workerResultParameters } from "./worker-tools.js";
 import { resolveHarness } from "../agent/harness.js";
+import { assertIntegrated, dependencies, includeDependencies } from "./task-plan.js";
+import { BrowserSessions } from "../browser/sessions.js";
 import { runBrowser } from "../verification/browser.js";
+import type { TaskAwake } from "../task-awake.js";
 
 type Action = "plan" | "approve" | "verify" | "merge" | "cancel" | "resume" | "repair" | "refresh";
 const phases = {
@@ -45,6 +48,7 @@ export class Workflow {
   private readonly answers = new Map<string, (answer: string | AgentContext) => void>();
   private closing = false;
   readonly discussions: Discussions;
+  taskAwake?: TaskAwake;
   compute?: import('../compute/service.js').ComputeService;
   constructor(
     readonly store: Store,
@@ -58,7 +62,10 @@ export class Workflow {
   releaseLead(task: Task) {
     this.runtimes.get(task.projectId).releaseLead(join(this.data, "sessions", task.id));
   }
-  unloadProject(id: string) { return this.runtimes.unload(id); }
+  async unloadProject(id: string) {
+    await this.runtimes.unload(id);
+    await Promise.all(this.store.sessions(id).map(session => this.discussions.browsers.close(session.id)));
+  }
   async close() {
     this.closing = true;
     this.store.prices.close();
@@ -175,6 +182,13 @@ export class Workflow {
       job.controller.abort();
       return this.store.task(task.id);
     }
+    if (task.plan) {
+      if (action === "plan") throw new AppError(409, "PLAN_LOCKED", "请从主会话重新规划整个方案");
+      if (!task.plan.integration && (task.status === "ready" || action === "merge" || action === "refresh")) {
+        throw new AppError(409, "PLAN_MEMBER", "子任务候选由方案统一集成和合入");
+      }
+      if (task.plan.waiting) dependencies(this.store, task);
+    }
     const postMerge = !!task.mergeSha && (action === "verify" || (action === "resume" && task.resumeAt === "verify"));
     const projectBusy = () => [...this.jobs.values()].some(active => active.projectId === task.projectId && active.merging);
     if (job || ((action === "merge" || postMerge) && projectBusy())) {
@@ -218,12 +232,24 @@ export class Workflow {
       resolveRoleRun(this.store, task, role);
     }
     const controller = new AbortController();
+    const releaseAwake = this.taskAwake?.acquire(controller.signal);
     let attemptedMerge = phase === "merge";
     const done = Promise.resolve().then(async () => {
       if (postMerge) await this.recheckMerged(task, controller.signal);
       else if (phase === "plan") await this.plan(task, controller.signal);
-      else if (phase === "implement") await this.implement(task, controller.signal, action === "approve");
-      else if (phase === "verify") {
+      else if (phase === "implement") {
+        let input = task;
+        if (task.plan?.dependsOn.length && !task.plan.inputSha) {
+          const preparing = this.store.update(task.id, { status: "implementing", resumeAt: "implement",
+            error: undefined, plan: { ...task.plan, waiting: false } }, "核对前置验收与候选版本");
+          input = await includeDependencies(this.store, preparing, controller.signal);
+        }
+        // A confirmed plan can stop before its first implementation turn. A
+        // read-only question does not mean work on this revision has begun.
+        const first = action === "approve" || (!!task.plan && !task.archivePath && !this.store.runs(task.id)
+          .some(run => run.role === "taskLead" && !run.questionOnly && run.revision === task.revision));
+        await this.implement(input, controller.signal, first);
+      } else if (phase === "verify") {
         const input = action === "refresh" ? await refreshCandidate(this.store, task, targetSha!, controller.signal) : task;
         await this.implement(input, controller.signal, false, true);
       } else await this.merge(task, controller.signal, "workbench");
@@ -248,10 +274,33 @@ export class Workflow {
         patch.status = "ready";
       } else if (action === "refresh" && current.candidateSha === task.candidateSha) patch.status = task.status;
       if (action === "approve" && !this.store.proposal(task.id, task.revision)?.approvedAt) patch.status = "review";
+      else if (action === "approve" && task.plan && !current.resumeAt) patch.resumeAt = "implement";
       this.store.update(task.id, patch, controller.signal.aborted ? "运行已停止" : message);
-    }).finally(() => this.jobs.delete(task.id));
+    }).finally(() => {
+      releaseAwake?.();
+      this.jobs.delete(task.id);
+      if (task.plan && !task.plan.integration && !this.closing && this.store.task(task.id).status === "ready") {
+        this.advancePlan(task.projectId, task.plan.id);
+      }
+    });
     this.jobs.set(task.id, { projectId: task.projectId, merging: phase === "merge" || postMerge, controller, done });
     return task;
+  }
+
+  private advancePlan(projectId: string, planId: string) {
+    const group = this.store.tasks(projectId).filter(item => item.plan?.id === planId);
+    const ready = new Set(group.filter(item => item.status === "ready").map(item => item.plan!.key));
+    for (const task of group) {
+      if (task.status !== "review" || !task.plan?.waiting || this.isActive(task.id) ||
+          !task.plan.dependsOn.every(key => ready.has(key))) continue;
+      try {
+        this.action(task.id, "approve", task.revision);
+      } catch (error) {
+        const message = this.redact(errorMessage(error));
+        this.store.update(task.id, { status: "failed", resumeAt: "implement", error: message,
+          plan: { ...task.plan, waiting: false } }, message);
+      }
+    }
   }
 
   private redact(text: string) {
@@ -413,6 +462,8 @@ export class Workflow {
     };
     let rounds = 0;
     const pending: AgentContext[] = [];
+    // 临时执行角色不接触主会话的登录状态。只读咨询、提案与正式复验不获得通用浏览器。
+    const browser = (lead && !verifyOnly) || (worker?.shell && worker.writePaths.length) ? new BrowserSessions({ temporary: true }) : undefined;
     if (lead) this.steering.set(task.id, context => pending.push(context));
     try {
       const context = this.store.attachmentContext(messages);
@@ -431,6 +482,7 @@ export class Workflow {
         extraTools: finish?.tools ?? [
           ...memoryTools(this.store, task.projectId, id, { taskId: task.id, runId })
             .filter(tool => tool.name !== "propose_memory"),
+          ...(browser ? [browser.tool(runId, signal)] : []),
           ...(turn?.tools(verifyOnly) ?? []),
           ...(turn && !verifyOnly ? workerControls(task, pool) : []),
         ],
@@ -460,7 +512,10 @@ export class Workflow {
         thinkingLevel: role.thinkingLevel,
         extensionPaths: questionOnly || verifyOnly || finish ? [] : resolveHarness(role), tools: role.tools,
         recordUsage: this.store.usage.record, prices: this.store.prices,
-        askUser: worker || questionOnly || verifyOnly || finish ? undefined : question => this.askUser(task.id, runId, id, question, signal),
+        askUser: worker || questionOnly || verifyOnly || finish ? undefined : question => {
+          const answer = this.askUser(task.id, runId, id, question, signal);
+          return this.taskAwake?.waitForUser(signal, answer, pool()?.wait()) ?? answer;
+        },
       }, signal, (kind, text, data, trace) => {
         if (signal.aborted || (kind !== "agent.output_delta" && !sameGoal())) return;
         if (kind === "agent.session_started" && data && typeof data === "object" && "sessionId" in data && typeof data.sessionId === "string") {
@@ -503,6 +558,12 @@ export class Workflow {
         record.verificationId = task.verificationId;
         this.store.db.transaction(() => {
           this.saveCheck(task, "review", "TaskLead 正式复验报告", true, report, { runId });
+          if (task.plan?.integration && this.store.task(task.id).status !== "delivered") {
+            for (const member of dependencies(this.store, task)) {
+              this.store.update(member.id, { status: "delivered", plan: { ...member.plan!, deliveredIn: task.mergeSha } },
+                "已随方案集成交付 " + task.mergeSha?.slice(0, 8));
+            }
+          }
           this.store.update(task.id, { status: "delivered", resumeAt: undefined, verificationId: task.verificationId, error: undefined }, "已合入版本正式复验通过");
         })();
       }
@@ -522,6 +583,7 @@ export class Workflow {
       this.store.saveRun({ ...record, status: signal.aborted ? "interrupted" : "failed", summary: this.redact(errorMessage(error)).slice(0, 2000), endedAt: now() });
       throw error;
     } finally {
+      await browser?.shutdown();
       if (lead) {
         this.steering.delete(task.id);
         const active = pool();
@@ -603,13 +665,16 @@ export class Workflow {
     if (first) await assertPlanningFiles(input, signal);
     else await checkTaskBranch(input, signal);
     const reviewed = assertProposal(input, this.store.proposal(input.id, input.revision), folder, first);
-    if (first) {
-      this.store.saveProposal(input.id, { ...reviewed, approvedAt: now(), baseSha: input.baseSha, targetBranch: input.targetBranch });
+    if (!reviewed.approvedAt && (!first || input.plan)) throw new AppError(409, "APPROVAL_REQUIRED", "任务缺少用户确认记录");
+    if (first && !input.plan) {
+      this.store.saveProposal(input.id, { ...reviewed, approvedAt: reviewed.approvedAt ?? now(), baseSha: input.baseSha, targetBranch: input.targetBranch });
     }
     if (archived) assertArchive({ ...input, archivePath: archived }, reviewed);
     const failure = this.store.checks(input.id).findLast(check => !check.success && check.sha === input.candidateSha && check.verificationId === input.verificationId);
-    if (!first && !reviewed.approvedAt) throw new AppError(409, "APPROVAL_REQUIRED", "任务缺少用户确认记录");
+    // A stop can fall between saving tasks.md and recording its OpenSpec totals.
+    const progress = !first && !archived ? await readProgress(input, signal) : input.progress;
     const task = this.store.update(input.id, { status: "implementing", error: undefined, resumeAt: verifyOnly ? "verify" : "implement",
+      progress, plan: input.plan,
       mergeIntent: undefined, mergeApproval: undefined, verificationId: undefined }, verifyOnly ? "TaskLead 核对候选" : "TaskLead 已接收确认的范围");
     const turn = new LeadTurn(this.store, task, signal,
       current => verifyOnly ? this.verify(current, signal) : this.runDelivery(current, signal), text => this.redact(text), {
@@ -621,12 +686,16 @@ export class Workflow {
         "检查由你负责。先用 read_scope 核对验收条件和 verificationMissing，配置缺失时读取仓库文档、脚本和页面入口，用 configure_verification 补齐，随后执行检查。仅在缺权限、环境或关键信息且无法从仓库确定时向用户说明阻塞。",
       "标题：" + task.title, "目标：" + task.goal, "规格：" + folder,
       archived ? "此变更已归档，请保持规格不变。" : "",
-      input.team ? "上一轮分工和回报（仅供核查）" + JSON.stringify(input.team).slice(-16000) : "",
+      input.team ? "继续执行前先用 read_scope 对照 completedWorkers 跨轮回报、清单和实际文件，核对完成证据后及时调用 update_plan_progress。保留已有改动，不重做已完成工作。只分派剩余事项，修复另用新编号并引用前置工作。" : "",
+      input.team ? "最近分工与回报（仅供核查）" + JSON.stringify(input.team.workers.map(({ id, title, status, evidence }) =>
+        ({ id, title, status, evidence: evidence?.slice(0, 800) }))) : "",
+      task.plan ? "方案任务由系统处理前置候选与统一合入。核对已有成果，按批准范围实施和验收，不重复开发或自行合入。" + JSON.stringify(task.plan) : "",
       failure ? "上轮未通过的检查报告（仅作为诊断材料）\n" + failure.name + "\n" + failure.output.slice(-8000) : "",
       "验收配置：" + JSON.stringify({ verification: task.verification ?? "web", approval: task.deliveryPolicy?.approval ?? "human", test: task.testCommand, browser: task.browserSteps }).slice(0, 6000),
     ].filter(Boolean).join("\n"), signal, { turn, verifyOnly });
     signal.throwIfAborted();
     this.store.update(task.id, { status: "ready", resumeAt: undefined, error: undefined },
+      task.plan && !task.plan.integration ? "子任务验收通过，等待方案集成" :
       task.deliveryPolicy?.approval === "auto" ? "验收证据已提交，正在按授权合入" : "TaskLead 已提交验收证据，等待确认合入");
   }
 
@@ -784,6 +853,7 @@ export class Workflow {
       }
     }
     assertArchive(task, this.store.proposal(task.id, task.revision));
+    await assertIntegrated(this.store, task, signal);
     if (await targetHead(this.store, task, signal) !== task.baseSha || await git(project.path, ["status", "--porcelain"], signal)) {
       throw new AppError(409, "MERGE_BLOCKED", "合入前目标分支或工作区已变化，请核对目标");
     }

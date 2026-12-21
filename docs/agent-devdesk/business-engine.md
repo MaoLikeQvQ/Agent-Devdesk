@@ -1,5 +1,7 @@
 # 项目业务引擎
 
+[开发文档](README.md) · [工程身份和本地存储](modules/runtime/projects.md) · [会话与事件](modules/runtime/sessions.md) · [任务开发](modules/tasks/dispatch.md)
+
 Agent-Devdesk 的本机服务保留原工作台接口，同时在同一端口注册 `/api/v2`。工作台的「打开项目」入口对 Git 工程启动新版运行时。未绑定过运行时且没有 .git 的普通文件夹直接进入原会话。原有会话和任务也保留各自的入口。新版功能可通过 [Web 客户端](../../apps/web/src/engine/index.ts) 和 [服务端入口](../../apps/service/src/http/engine.ts) 使用。
 
 ## 普通文件夹与工程项目
@@ -38,6 +40,8 @@ const events = project.subscribe(controller.signal, snapshot.lastSeq, onEvent)
 | --- | --- | --- |
 | 项目菜单与标签页 | 打开其他项目、切回原项目，浏览器还可在新标签页打开运行中的项目 | 关闭标签页保留运行实例。刷新只恢复已有实例，停止项目需要确认 |
 | 会话与并排查看 | 用 `@` 选择文件，`$` 选择技能，`/resume` 切换会话，`/model` 打开模型设置。宽度足够时可并排查看文件、看板或任务演进 | Main 另支持 `/new` 和 `/thinking`。同一标签页刷新保留输入文字与引用，待发送的附件只保存在内存中 |
+| [Main 并行调查](collaboration.md) | 直接提问或指定并行调查，在回复活动中查看调查短名、状态和用量 | Main 按需分派临时只读调查员，停止回复会取消尚未结束的调查 |
+| [工程知识库](knowledge.md) | 搜索原文、查看引用、管理文档和约定，分别设置自动学习和 Agent 知识召回 | 工程资料按来源和角色授权，临时调查发现不会自动成为长期规则 |
 | 会话中的原型 | 切换方案、放大、查看源码、打开独立预览。目录原型还可导出 ZIP | 原型可用 `window.piPreview.setView({ page: 'details' })` 报告浏览位置，重新打开时从 `window.piPreview.view` 读取。切换方案会清空位置。独立预览链接临时有效，停止项目后失效 |
 | 任务看板与演进图 | 按标题、编号或标签定位任务，进入详情查看成员、日志、记忆和技能使用 | 消息中心的待审提醒保留交付版本。仅在目标版本一致时显示采用的原型供对照 |
 | 运行设置 | 管理模型、角色、用量和提醒，恢复回收站任务，选择任务导出执行记录 | 执行记录可能含项目内容，分享前请检查。恢复任务后需手动继续 |
@@ -66,6 +70,8 @@ const events = project.subscribe(controller.signal, snapshot.lastSeq, onEvent)
 | --- | --- | --- |
 | 登记、启动、停止、移除、重新打开、文件查询 | project-registry、project-runtime、project-files | 同一 Git 元数据不能重复登记，核对实例身份、请求释放和数据隔离 |
 | 主会话、附件、排队、提问、原型和提案 | runtime、attachments、prototype-files、change-reader | 范围确认、原型快照、提案身份、队列恢复与取消 |
+| 只读调查与共享发现 | collaboration、investigation、shared-board、project-files | 并发和预算、定向补充、停止传播、目标版本隔离、文件变化后证据失效 |
+| 工程知识库 | knowledge、knowledge-learning、knowledge-statements、knowledge-index | 版本更新与冲突、召回相关性、来源权限、遗忘后防止同一来源重放 |
 | 三角色、技能、记忆与模型 | agents、agent-resources、memory、model-settings、workspace-policy | Main 仅能写当前范围草稿与本会话编辑中的原型。项目启动工具要求原项目绑定和命令授权。只读复核 Worker 不可写文件或执行 Shell |
 | 分工、取消、依赖、并行和结算 | worker-dispatch、work-item-result、worker-observability | 采用工作台配置的工具及 Worker 并发数。独占与并行分工分别检查，文件工具核对分工路径 |
 | 交付、返工与恢复 | engineering、runtime-delivery、delivery-store、delivery-verification | 独立工作树、候选预览、证据、版本审批、合入、正式复验及中断恢复 |

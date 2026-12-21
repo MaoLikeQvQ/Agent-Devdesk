@@ -1,4 +1,4 @@
-import type { CompactionTrace, SessionTrace, ToolTrace } from '@agent-devdesk/contracts/engine/trace.js'
+import { isCollaborationTool, type CompactionTrace, type SessionTrace, type ToolTrace } from '@agent-devdesk/contracts/engine/trace.js'
 import { ChevronRight, CircleAlert, FoldVertical, LoaderCircle } from 'lucide-react'
 import { copy, toolLabel } from '../../shared/i18n/zh-CN'
 import { traceCopy as t } from './trace-zh-CN'
@@ -22,6 +22,9 @@ function Compression({ item }: { item: CompactionTrace }) {
 }
 
 function target(item: ToolTrace) {
+  if (item.name === 'spawn_agent') return item.investigationName || t.hidden
+  if (isCollaborationTool(item.name)) return item.investigations ? t.investigationProgress(item.investigations) : ''
+  if (item.name === 'browser') return item.browserAction ? t.browserAction[item.browserAction] : t.hidden
   if (item.skill) return item.skill
   if (item.command) return item.command
   if (item.path) return [item.pattern && '“' + item.pattern + '”', item.path, item.glob].filter(Boolean).join(' · ')
@@ -36,12 +39,13 @@ function ToolGroup({ items, outputs }: { items: ToolTrace[]; outputs?: Map<strin
     ?? items.find(item => item.status === 'cancelled')?.status ?? latest.status
   const label = latest.skill ? t.skill : Object.hasOwn(toolLabel, latest.name)
     ? toolLabel[latest.name as keyof typeof toolLabel] : copy.toolCall
-  const title = items.length === 1 ? label : t.summary(latest.name, items.length)
-  const preview = target(latest) || latest.name
+  const collaboration = isCollaborationTool(latest.name)
+  const title = items.length === 1 ? label : collaboration ? t.repeated(label, items.length) : t.summary(latest.name, items.length)
+  const preview = latest.name === 'spawn_agent' ? items.map(target).join(' · ') : target(latest) || (collaboration ? '' : latest.name)
   return <details className="session-trace-group">
     <summary data-status={status}>
       <StatusIcon status={status} />
-      <span>{title}</span><code title={preview}>{preview}</code>
+      <span>{title}</span>{preview && <code title={preview}>{preview}</code>}
       {status !== 'completed' && <span>{t.status[status]}</span>}
       <ChevronRight className="trace-chevron" size={14} aria-hidden />
     </summary>
@@ -51,7 +55,7 @@ function ToolGroup({ items, outputs }: { items: ToolTrace[]; outputs?: Map<strin
           item.limit !== undefined && t.max(item.limit), item.count !== undefined && t.matches(item.count),
           item.exitCode !== undefined && t.exit(item.exitCode), t.status[item.status],
           item.elapsedMs !== undefined && t.elapsed(item.elapsedMs)].filter(Boolean)
-        const output = outputs?.get(item.id)
+        const output = !collaboration && outputs?.get(item.id)
         return <li key={item.id} data-status={item.status}>
           <code>{target(item) || label}</code>
           <small>{facts.join(' · ')}</small>

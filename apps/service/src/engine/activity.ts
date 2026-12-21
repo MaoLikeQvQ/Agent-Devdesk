@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { prototypePath } from "@agent-devdesk/contracts/engine/prototype.js";
+import { browserActionLabels, isBrowserAction } from "@agent-devdesk/contracts/engine/browser.js";
 import type { ActivityData, TaskEvent } from "@agent-devdesk/contracts/engine/contracts.js";
 import type { Store } from "./store.js";
 
@@ -120,6 +121,8 @@ export function readsPrototypeFile(dataDir: string, cwd: string, input: unknown)
 }
 
 export function toolAction(name: string, args: Record<string, unknown>) {
+  if (name === "browser")
+    return isBrowserAction(args?.action) ? "浏览器 · " + browserActionLabels[args.action] : "操作浏览器";
   const path = args.path ?? args.file_path ?? "";
   const actions: Record<string, string> = {
     read: "读取",

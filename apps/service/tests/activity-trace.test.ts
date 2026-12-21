@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ActivityRecorder } from "../src/activity-trace.js";
+import { toolAction } from "../src/engine/activity.js";
 
 function fixture() {
   const recorder = new ActivityRecorder("/workspace", "private-model-key", [{ name: "ui", filePath: "/skills/ui/SKILL.md" }]);
@@ -13,6 +14,30 @@ function fixture() {
 }
 
 describe("projected public activity", () => {
+  it("projects only known browser actions, including when the call fails", () => {
+    const { start, end } = fixture();
+    const args = { action: "fill", selector: "#PRIVATE", text: "PRIVATE", url: "https://mock.example/?q=PRIVATE" };
+    const first = start("browser", args);
+    const failed = end("browser", "PRIVATE", true);
+    expect(first).toMatchObject({ browserAction: "fill", status: "running" });
+    expect(failed).toMatchObject({ id: first.id, browserAction: "fill", status: "failed" });
+    expect(toolAction("browser", args)).toBe("浏览器 · 填写表单");
+    for (const action of ["PRIVATE", "constructor", ["open"]]) {
+      expect(start("browser", { action }).browserAction).toBeUndefined();
+      expect(toolAction("browser", { action })).toBe("操作浏览器");
+    }
+    expect(JSON.stringify([first, failed])).not.toContain("PRIVATE");
+  });
+
+  it("records a paused action as a handoff without exposing the verification page", () => {
+    const { recorder, start } = fixture();
+    start("browser", { action: "screenshot" });
+    const paused = recorder.end({ type: "tool_execution_end", toolCallId: "browser", toolName: "browser", isError: false,
+      result: { content: [{ type: "text", text: "PRIVATE" }], details: { requiresHuman: true } } });
+    expect(paused?.browserAction).toBe("handoff");
+    expect(JSON.stringify(paused)).not.toContain("PRIVATE");
+  });
+
   it("pairs concurrent calls by ID without copying tool output", () => {
     const { start, end } = fixture();
     const grep = start("grep", { path: "/workspace/src", pattern: "render", glob: "**/*.tsx" }, "first");

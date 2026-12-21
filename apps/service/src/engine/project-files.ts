@@ -124,10 +124,11 @@ export async function listProjectFiles(config: ServerConfig, path: string, workt
 
 // Search is intentionally separate from the directory listing: a large directory
 // must be scanned incrementally rather than rejected or loaded into memory.
-export async function searchProjectFiles(config: ServerConfig, query: string, worktrees: string[] = []) {
-  const entries: { name: string; path: string }[] = [];
+export async function searchProjectFiles(config: ServerConfig, query: string, worktrees: string[] = [],
+  scan?: { signal: AbortSignal; accept(path: string): boolean; match(line: string): boolean }) {
+  const entries: { name: string; path: string; line?: number }[] = [];
   const needle = query.trim().toLowerCase();
-  if (!needle) return { entries, limited: false };
+  if (!needle && !scan) return { entries, limited: false };
   const deadline = Date.now() + 3000;
   const maxScanned = 10000, maxResults = 200, batchSize = 64;
   let scanned = 0;
@@ -150,13 +151,14 @@ export async function searchProjectFiles(config: ServerConfig, query: string, wo
         while (!done) {
           const batch: { name: string; path: string; kind: "directory" | "file" }[] = [];
           while (batch.length < batchSize) {
+            scan?.signal.throwIfAborted();
             if (Date.now() >= deadline || scanned >= maxScanned) throw new SearchDeadline();
             const item = await dir.read();
             if (!item) { done = true; break; }
             scanned++;
             if ((!item.isDirectory() && !item.isFile()) || item.name === ".git" || item.name === ".pidone" || item.name === ".agent-devdesk" || item.name.includes("\\")) continue;
             const childPath = path ? `${path}/${item.name}` : item.name;
-            if (childPath.length > 4096) continue;
+            if (childPath.length > 4096 || (scan && !scan.accept(childPath))) continue;
             try { await checked(config, childPath, worktrees, context, item.isDirectory() ? "directory" : "file"); }
             catch (error) {
               if (error instanceof AppError && error.code === "PROJECT_FILE_NOT_FOUND" || (error as NodeJS.ErrnoException).code === "ENOENT") continue;
@@ -169,8 +171,19 @@ export async function searchProjectFiles(config: ServerConfig, query: string, wo
             if (!allowed.has(item.path)) continue;
             if (item.kind === "directory") pending.push(item.path);
             else if (item.path.toLowerCase().includes(needle)) {
-              entries.push({ name: item.name, path: item.path });
-              if (entries.length >= maxResults) throw new SearchDeadline();
+              if (scan) {
+                scan.signal.throwIfAborted();
+                if (Date.now() >= deadline) throw new SearchDeadline();
+                try {
+                  const { target } = await checked(config, item.path, worktrees, context, "file");
+                  const { text } = await readCheckedFile(target, true);
+                  const index = text.split("\n").findIndex(scan.match);
+                  if (index >= 0) entries.push({ name: item.name, path: item.path, line: index + 1 });
+                } catch (error) {
+                  if (!(error instanceof AppError && [404, 413, 415].includes(error.status))) throw error;
+                }
+              } else entries.push({ name: item.name, path: item.path });
+              if (entries.length >= (scan ? 40 : maxResults)) throw new SearchDeadline();
             }
           }
         }
@@ -184,29 +197,46 @@ export async function searchProjectFiles(config: ServerConfig, query: string, wo
 }
 
 export async function readProjectFile(config: ServerConfig, path: string, worktrees: string[] = []) {
+  return readWorkspaceFile(config, path, worktrees, undefined, false);
+}
+
+/** Only the runtime may supply the admitted task worktree, never an HTTP/tool argument. */
+export async function readWorkspaceFile(config: ServerConfig, path: string, worktrees: string[], taskWorktree?: string, singleLink = true) {
   try {
     if (!path) throw failure(400, "PROJECT_FILE_INVALID_PATH");
-    const { root, target } = await checked(config, path, worktrees);
+    let context;
+    if (taskWorktree) {
+      const root = await realpath(taskWorktree);
+      if (root !== resolve(taskWorktree)) throw failure(404, "PROJECT_FILE_NOT_FOUND");
+      // Legacy worktrees may live inside the application data directory.
+      const protectedRoots = (await projectProtectedPaths(config, worktrees)).filter(p => !within(p, root));
+      context = { root, protectedRoots };
+    }
+    const { root, target } = await checked(config, path, worktrees, context);
     await ensureVisible(root, path, "file");
-    const handle = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    try {
-      const info = await handle.stat();
-      if (!info.isFile()) throw failure(404, "PROJECT_FILE_NOT_FOUND");
-      if (info.size > maxBytes) throw failure(413, "PROJECT_FILE_TOO_LARGE");
-      const buffer = Buffer.alloc(maxBytes + 1);
-      let size = 0;
-      while (size < buffer.length) {
-        const { bytesRead } = await handle.read(buffer, size, buffer.length - size, size);
-        if (!bytesRead) break;
-        size += bytesRead;
-      }
-      if (size > maxBytes) throw failure(413, "PROJECT_FILE_TOO_LARGE");
-      const bytes = buffer.subarray(0, size);
-      if (bytes.includes(0)) throw failure(415, "PROJECT_FILE_UNSUPPORTED");
-      let text: string;
-      try { text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); }
-      catch { throw failure(415, "PROJECT_FILE_UNSUPPORTED"); }
-      return { text };
-    } finally { await handle.close(); }
+    return await readCheckedFile(target, singleLink);
   } catch (error) { translate(error); }
+}
+
+async function readCheckedFile(target: string, singleLink: boolean) {
+  const handle = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = await handle.stat();
+    if (!info.isFile() || (singleLink && info.nlink !== 1)) throw failure(404, "PROJECT_FILE_NOT_FOUND");
+    if (info.size > maxBytes) throw failure(413, "PROJECT_FILE_TOO_LARGE");
+    const buffer = Buffer.alloc((singleLink ? info.size : maxBytes) + 1);
+    let size = 0;
+    while (size < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, size, buffer.length - size, size);
+      if (!bytesRead) break;
+      size += bytesRead;
+    }
+    if (size === buffer.length) throw failure(413, "PROJECT_FILE_TOO_LARGE");
+    const bytes = buffer.subarray(0, size);
+    if (bytes.includes(0)) throw failure(415, "PROJECT_FILE_UNSUPPORTED");
+    let text: string;
+    try { text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); }
+    catch { throw failure(415, "PROJECT_FILE_UNSUPPORTED"); }
+    return { text };
+  } finally { await handle.close(); }
 }

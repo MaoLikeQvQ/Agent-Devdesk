@@ -1,5 +1,7 @@
 # Agent-Devdesk 能力与规格
 
+[开发文档总目录](README.md) · [运行时设计](README.md#工程与运行时) · [记忆设计与回归](README.md#记忆与知识库) · [任务开发与验收](README.md#任务开发与交付)
+
 开发当前工作台时，从下表进入对应的正式规格。涉及多个角色或交付步骤时，沿表中的代码入口核对实际调用和验收场景。每个领域的 `spec.md` 定义应当满足的行为，实际通过情况以对应版本的运行记录为准。
 
 正文结合本项目代码、共享契约和测试编写。这里的规格属于工作台自身，与用户项目中的 OpenSpec 变更分开维护。
@@ -16,8 +18,13 @@
 | [模型配置](../../openspec/specs/model-configuration/spec.md) | 工作区连接、项目角色字段覆盖、Main 会话偏好，测试和保存分开 | `http/api.ts`、`workflow/role-run.ts` | `agent.test.ts`、`roles.test.ts` |
 | [角色运行机制](../../openspec/specs/agent-harness/spec.md) | 默认 Main 按阶段使用 Explore 与 Propose，角色主包可替换，工具权限由服务校验 | `engine/agents.ts`、`harness/`、`engine/workspace-policy.ts`、`agent/harness.ts` | `tests/agents.test.ts`、`tests/git-agent.test.ts`、`engine-policy.test.ts`、`harness-packages.test.ts`、`harness-sources.test.ts` |
 | [角色记忆](../../openspec/specs/agent-memory/spec.md) | 项目与全局记忆分组，跨组维护由原 Main 会话确认 | `resources/memory-context.ts`、`resources/memory-tools.ts` | `memory-tools.test.ts` |
+| [工程知识库](../../openspec/specs/agent-memory/spec.md) | [自动学习与召回](knowledge.md)分别控制，按来源更新约定，保护人工编辑，过滤无关偏好 | `engine/knowledge-learning.ts`、`engine/knowledge-statements.ts`、`engine/knowledge.ts`、`engine/knowledge-index.ts` | `tests/knowledge-reliability.test.ts`、`tests/knowledge-runtime.test.ts` |
+| [用户偏好与项目经验](../../openspec/specs/agent-memory/spec.md) | [按场景召回、跨任务分享、到期复核与撤销](modules/memory/profiles.md) | `engine/knowledge-preferences.ts`、`engine/knowledge-lifecycle.ts`、`engine/knowledge.ts` | `tests/knowledge-preferences.test.ts`、`tests/knowledge.test.ts` |
+| [记忆效果评估](modules/memory/regression.md) | 分开统计搜索排名、自动选取、正文接收和最终采用 | `engine/memory.ts`、`engine/memory-context.ts`、`engine/memory-history.ts` | [万条片段基准](../../apps/service/scripts/knowledge-benchmark.ts)、[自动选取回放](modules/memory/recall-sample.md) |
+| [自主调查与共享发现](../../openspec/specs/task-runtime/spec.md) | [Git 工程 Main 并行调查](collaboration.md)按轮次隔离，正式分工按任务目标版本共享，确认前复核证据 | `engine/collaboration.ts`、`engine/investigation.ts`、`engine/shared-board.ts`、`engine/agents.ts` | `tests/collaboration-runtime.test.ts`、`tests/investigation.test.ts`、`tests/shared-board.test.ts`、`tests/investigation-trace.test.ts` |
 | [项目技能](../../openspec/specs/project-skills/spec.md) | 保留 13 个可选内置技能，区分自管副本、外部引用和角色分配 | `resources/`、`agent/agent.ts`、Web `resources/` | `external-skills.test.ts`、`bundled-skills.test.ts`、`resources.test.ts` |
 | [任务运行时](../../openspec/specs/task-runtime/spec.md) | 主会话排队、按目标版本独立运行、分工互斥与依赖、只读咨询 | `http/engine.ts`、`engine/project-runtime.ts`、`engine/runtime.ts`、`engine/worker-dispatch.ts`、`workflow/orchestration.ts` | `project-engine.test.ts`、`tests/runtime.test.ts`、`tests/worker-dispatch.test.ts`、`worker-pool.test.ts`、`worker-result.test.ts` |
+| [Git 工程交付](../../openspec/specs/openspec-delivery/spec.md) | [小任务与团队分派](modules/tasks/dispatch.md)、[来源检查、候选与正式复验](modules/tasks/review.md)、[执行记录](modules/tasks/monitoring.md) | `engine/runtime.ts`、`engine/engineering.ts`、`engine/delivery-verification.ts`、`engine/monitor.ts` | `tests/delivery-confirm-api.test.ts`、`tests/runtime-delivery.test.ts`、`tests/monitor-delivery.test.ts` |
 | [Git 操作](../../openspec/specs/git-execution/spec.md) | 系统 Git、每任务独立工作树、目标更新时刷新候选、本地快进合入 | `workspace/commands.ts`、`workflow/delivery.ts` | `workflow.test.ts` |
 | [提案与交付](../../openspec/specs/openspec-delivery/spec.md) | 以清单、提案版本、候选及批次为准，新策略任务合入后正式复验 | `workflow/proposals.ts`、`workflow/workflow.ts`、`workflow/review-evidence.ts` | `workflow.test.ts`、`delivery-tools.test.ts` |
 | [任务监控](../../openspec/specs/task-execution-monitor/spec.md) | 分工与工具回执按运行身份关联，历史检查分批展示 | `workflow/review-evidence.ts`、Web `task-detail/` | `review-evidence.test.ts`、`resources.test.ts` |

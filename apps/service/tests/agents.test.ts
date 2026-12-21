@@ -1016,6 +1016,14 @@ it("publishes live Worker text and tool output with identity, without leaking th
     expect(JSON.stringify(store.eventList(task.id))).not.toContain("PROTOTYPE_SOURCE");
     expect(store.eventList(task.id).findLast(e => e.data.activityId === "project-read")?.data.output).toBe("PROJECT_READ_OK");
 
+    const browser = { toolName: "browser", toolCallId: "browser-click", args: { action: "click", selector: "#PRIVATE_SELECTOR" } };
+    emit({ type: "tool_execution_start", ...browser });
+    emit({ type: "tool_execution_update", ...browser, partialResult: result("PRIVATE_PAGE") });
+    emit({ type: "tool_execution_end", ...browser, result: result("PRIVATE_ERROR"), isError: true });
+    const browserEvents = store.eventList(task.id).filter(e => e.data.activityId === browser.toolCallId);
+    expect(browserEvents.map(e => e.summary)).toEqual(["浏览器 · 点击", "浏览器 · 失败"]);
+    expect(JSON.stringify(browserEvents)).not.toContain("PRIVATE_");
+
     emit({
       type: "tool_execution_update",
       ...tool,

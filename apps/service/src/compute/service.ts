@@ -1,3 +1,4 @@
+import { protectModelPayload } from "../privacy/credentials.js";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { randomUUID, createHash } from 'node:crypto'
 import { dirname, join } from 'node:path'
@@ -462,7 +463,7 @@ export class ComputeService {
       // Reserve before sending so simultaneous requests cannot overspend the allowance.
       this.spent = this.usedToday + 1
       this.persist()
-      const res = await upstream(model, payload, flight.signal)
+      const res = await upstream(model, protectModelPayload(payload, model.apiKey), flight.signal)
       quota.observe(res.headers)
       if (!res.ok || !res.body || !res.headers.get('content-type')?.includes('text/event-stream')) {
         const status = res.ok || res.status < 400 ? 502 : res.status
@@ -633,7 +634,7 @@ export class ComputeService {
             body: JSON.stringify({
               resourceId: node.id,
               protocol: node.protocol,
-              payload: { ...payload, model: node.modelId },
+              payload: { ...protectModelPayload(payload, model.apiKey), model: node.modelId },
             }),
           })
           if (

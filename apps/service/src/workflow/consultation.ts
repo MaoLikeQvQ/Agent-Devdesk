@@ -13,15 +13,21 @@ export function isProgressQuery(text: string) {
 }
 
 export function progressReport(store: Store, task: Task) {
-  const state = task.mergeSha && task.status !== "delivered"
+  const state = task.plan?.waiting ? "等待前置任务验收"
+    : task.plan && !task.plan.integration && task.status === "ready" ? "候选通过验收，等待方案集成"
+    : task.mergeSha && task.status !== "delivered"
     ? (task.status === "verifying" ? "已合入，正在正式复验" : "已合入，正式复验尚未通过")
     : task.status === "ready" && task.deliveryPolicy?.approval === "auto" ? "候选通过验收，等待自动合入" : stage[task.status];
   const lines = [task.title + " · " + state];
+  const reasons = { failed: "运行失败", interrupted: "已中断", awaitingAnswer: "等待答复" };
+  for (const blocker of store.planBlockers(task) ?? []) {
+    lines.push("前置任务 " + blocker.title + "（" + blocker.key + "） · " + reasons[blocker.reason]);
+  }
   if (task.progress) lines.push("OpenSpec 最近核对完成 " + task.progress.complete + "/" + task.progress.total + " 项");
-  const workers = task.team?.workers ?? [];
-  if (task.team) {
+  const workers = store.workerResults(task);
+  if (workers.length) {
     const labels = { blocked: "受阻", queued: "等待", running: "执行中", completed: "已回报", failed: "失败", cancelled: "已撤销" };
-    lines.push("第 " + task.team.round + " 轮分工");
+    lines.push("分工完成 " + workers.filter(worker => worker.status === "completed").length + "/" + workers.length + " · 截至第 " + task.team?.round + " 轮分工");
     for (const worker of workers) lines.push("- " + worker.title + " · " + labels[worker.status]);
   }
   for (const run of store.runs(task.id)) {

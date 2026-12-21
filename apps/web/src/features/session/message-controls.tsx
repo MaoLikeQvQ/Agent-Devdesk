@@ -1,11 +1,11 @@
 import { IconButton } from '@radix-ui/themes'
 import { ArrowDown, Check, Copy } from 'lucide-react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { Component, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { Component, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { copy } from '../../shared/i18n/zh-CN'
-import { messageScrollTop, type ScrollChange, type ScrollPosition } from './message-scroll'
+import { messageScrollTop, preserveReadingPosition, type ScrollChange, type ScrollPosition } from './message-scroll'
 
-export function CopyMessage({ text }: { text: string }) {
+export const CopyMessage = memo(function CopyMessage({ text }: { text: string }) {
   const [label, setLabel] = useState('')
   const reduceMotion = useReducedMotion()
   const timerRef = useRef<number | null>(null)
@@ -47,7 +47,7 @@ export function CopyMessage({ text }: { text: string }) {
       </motion.span>
     </AnimatePresence>
   </IconButton>
-}
+})
 
 type MessageViewportProps = {
   children: ReactNode
@@ -72,7 +72,9 @@ export class MessageViewport extends Component<MessageViewportProps> {
 
   render() {
     const { bind, onScroll, children } = this.props
-    return <div className="conversation-scroll" ref={bind} onScroll={onScroll}>{children}</div>
+    return <div className="conversation-scroll" ref={bind} onScroll={onScroll}>
+      <div className="conversation-content">{children}</div>
+    </div>
   }
 }
 
@@ -95,10 +97,13 @@ export function useMessageScroll(update: string, targetId?: string) {
   const onScroll = useCallback(() => syncScroll('scroll'), [syncScroll])
   useLayoutEffect(follow, [update, follow])
   useLayoutEffect(() => {
-    if (!viewport || !following) return
+    if (!viewport) return
+    if (!following) return preserveReadingPosition(viewport)
     // 分栏或输入框改变可视区域时，换行后的最后一条消息仍应可见。
     const observer = new ResizeObserver(follow)
     observer.observe(viewport)
+    // 文字换行、图表解码等真正改变内容高度时才跟随，不在每个增量后强制布局。
+    if (viewport.firstElementChild) observer.observe(viewport.firstElementChild)
     return () => observer.disconnect()
   }, [viewport, following, follow])
   useLayoutEffect(() => {

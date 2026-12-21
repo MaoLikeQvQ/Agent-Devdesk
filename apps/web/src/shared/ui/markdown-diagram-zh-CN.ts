@@ -1,0 +1,18 @@
+export const diagramCopy = {
+  name: 'Mermaid 图表',
+  rendering: '正在绘制图表…',
+  unsafe: '图表含有外部资源、交互或配置指令，已显示源码。',
+  large: '图表过大，已显示源码。',
+  invalid: '图表绘制失败，已显示源码。',
+  source: '查看源码',
+  preview: '查看图表',
+  copy: '复制图表源码',
+  copied: '源码已复制',
+  failed: '复制失败，请手动复制源码。',
+  download: '下载 SVG',
+  expand: '放大查看',
+  zoomIn: '放大',
+  zoomOut: '缩小',
+  fit: '适应窗口',
+  close: '关闭图表',
+}

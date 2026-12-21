@@ -6,6 +6,7 @@ import { readMaterial } from "../workflow/delivery-materials.js";
 import { targetHead } from "../workflow/delivery.js";
 import { registerPreviewRoutes } from "../previews/routes.js";
 import { registerResourceRoutes } from "../resources/resources.js";
+import { changeTaskTrash } from "../workflow/task-trash.js";
 import { changeGoal } from "../workflow/goals.js";
 import { registerRoleRoutes } from "./roles.js";
 import Fastify from "fastify";
@@ -35,6 +36,13 @@ const TaskConfig = TaskInput.pick({ testCommand: true, previewCommand: true, bro
 function checkGoal(task: { goalVersion?: number }, expected = 1) {
   if ((task.goalVersion ?? 1) !== expected) throw new AppError(409, "GOAL_CHANGED", "任务目标已更新，请核对新版本");
 }
+const TaskTrashBody = z.strictObject({
+  action: z.enum(["trash", "restore", "purge"]),
+  targets: z.array(z.strictObject({
+    id: Id, goalVersion: z.number().int().positive(), deletedAt: z.string().min(1).max(64).optional(),
+  })).min(1),
+  confirmed: z.boolean().optional(),
+});
 const Sha = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
 const GoalGuard = z.object({ goalVersion: z.number().int().positive().optional() });
 const ActionBody = GoalGuard.extend({
@@ -85,15 +93,23 @@ export function createApi(workflow: Workflow, token?: string, logger: false | Wr
   });
 
   const previews = registerPreviewRoutes(app, workflow);
-  registerProjectEngine(app, workflow, previews, localOrigin, requireGit);
+  const projectEngine = registerProjectEngine(app, workflow, previews, localOrigin, requireGit);
   registerResourceRoutes(app, store, data);
   app.get("/api/health", () => ({ ok: true }));
-  app.get("/api/snapshot", () => ({
-    projects: store.projects(), sessions: store.sessions(), tasks: store.boardTasks(), skills: store.skills(), roles: store.roles(), model: store.publicModel(),
-    busySessionIds: workflow.discussions.busySessionIds(), emptySessionIds: store.emptySessionIds(),
-    connections: store.publicConnections(), usage: store.usage.summary(), ...browserAvailability(),
-    defaultConnectionId: store.defaultConnectionId(), awaitingAnswerTaskIds: store.awaitingAnswerTaskIds(),
-  }));
+  app.get("/api/snapshot", () => {
+    const awaitingAnswerTaskIds = store.awaitingAnswerTaskIds();
+    const projects = store.projects();
+    const sessions = store.sessions();
+    const recentSessions = [...store.recentSessions(sessions), ...projectEngine.recentSessions(projects)]
+      .sort((a, b) => b.lastMessageAt.localeCompare(a.lastMessageAt) || a.id.localeCompare(b.id));
+    return {
+      projects, sessions, recentSessions, tasks: store.boardTasks(awaitingAnswerTaskIds),
+      skills: store.skills(), roles: store.roles(), model: store.publicModel(),
+      busySessionIds: workflow.discussions.busySessionIds(), emptySessionIds: store.emptySessionIds(),
+      connections: store.publicConnections(), usage: store.usage.summary(), ...browserAvailability(),
+      defaultConnectionId: store.defaultConnectionId(), awaitingAnswerTaskIds,
+    };
+  });
   const FolderPath = z.string().min(1).max(32_000);
   const engineRoot = join(realpathSync(data), "engine");
   app.get("/api/project-folders", request =>
@@ -132,9 +148,11 @@ export function createApi(workflow: Workflow, token?: string, logger: false | Wr
     z.strictObject({}).parse(request.body ?? {});
     return store.createSession(null);
   });
-  app.put("/api/sessions/:id/archive", request => {
+  app.put("/api/sessions/:id/archive", async request => {
     const { archived } = z.strictObject({ archived: z.boolean() }).parse(request.body);
-    return store.setSessionArchived(TaskPath.parse(request.params).id, archived);
+    const session = store.setSessionArchived(TaskPath.parse(request.params).id, archived);
+    if (archived) await workflow.discussions.browsers.close(session.id);
+    return session;
   });
   const { discussions } = workflow;
   const liveClients = new Set<(event: MainLive) => void>();
@@ -142,6 +160,10 @@ export function createApi(workflow: Workflow, token?: string, logger: false | Wr
   app.get("/api/sessions/:id/candidates", request => {
     const { kind, q } = z.object({ kind: z.enum(["file", "skill"]), q: z.string().max(500).default("") }).parse(request.query);
     return discussionCandidates(store, TaskPath.parse(request.params).id, kind, q);
+  });
+  app.post("/api/sessions/:id/browser-resume", request => {
+    const { handoffId } = z.object({ handoffId: Id }).strict().parse(request.body);
+    return discussions.resumeBrowser(TaskPath.parse(request.params).id, handoffId);
   });
   app.post("/api/sessions/:id/queue", { bodyLimit: messageBodyLimit }, async request => {
     const { id } = TaskPath.parse(request.params);
@@ -195,6 +217,11 @@ export function createApi(workflow: Workflow, token?: string, logger: false | Wr
     const { id } = TaskPath.parse(request.params);
     discussions.cancel(id);
     return discussions.detail(id);
+  });
+  app.get("/api/task-trash", () => store.trashedTasks().sort((a, b) => b.deletedAt.localeCompare(a.deletedAt)));
+  app.post("/api/projects/:id/task-trash", request => {
+    const { id } = TaskPath.parse(request.params);
+    return changeTaskTrash(workflow, id, TaskTrashBody.parse(request.body), taskId => previews.active("tasks", taskId));
   });
   app.post("/api/projects/:id/tasks", request => workflow.createTask(store.project(TaskPath.parse(request.params).id), TaskInput.parse(request.body)));
   app.get("/api/tasks/:id", request => {
@@ -253,7 +280,7 @@ export function createApi(workflow: Workflow, token?: string, logger: false | Wr
   app.put("/api/tasks/:id/config", request => {
     const id = TaskPath.parse(request.params).id;
     const task = store.task(id);
-    if (workflow.isActive(id) || task.mergeSha || task.status === "delivered") throw new AppError(409, "NOT_EDITABLE", "当前任务状态不能修改验收配置");
+    if (workflow.isActive(id) || task.mergeSha || task.status === "delivered" || (task.plan && !task.plan.integration && task.status === "ready")) throw new AppError(409, "NOT_EDITABLE", "当前任务状态不能修改验收配置");
     const config = TaskConfig.extend(GoalGuard.shape).parse(request.body);
     checkGoal(task, config.goalVersion);
     if (task.verification === "non_application" && !config.testCommand) {
@@ -284,7 +311,7 @@ export function createApi(workflow: Workflow, token?: string, logger: false | Wr
       path: z.string().min(1), content: z.string(), version: z.string().length(64), ...GoalGuard.shape,
     }).parse(request.body);
     checkGoal(task, goalVersion);
-    if (!task.worktree || task.mergeSha || workflow.isActive(task.id) || ["delivered", "review", "planning"].includes(task.status)) {
+    if (!task.worktree || task.mergeSha || workflow.isActive(task.id) || (task.plan && !task.plan.integration && task.status === "ready") || ["delivered", "review", "planning"].includes(task.status)) {
       throw new AppError(409, "FILE_READ_ONLY", "当前工作区只读，请在任务暂停后编辑");
     }
     const saved = saveText(task.worktree, path, version, content);

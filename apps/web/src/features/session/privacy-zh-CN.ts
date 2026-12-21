@@ -1,0 +1,25 @@
+export const privacyCopy = {
+  title: '本地脱敏', hint: '仅检查本窗口内的文本，发送前请核对预览。普通会话的草稿和附件不会改变。',
+  source: '待检查文本', paste: '粘贴中英文文本或配置，可附上分析要求', load: '导入文本', replace: '用文件替换',
+  invalidFile: '请选择不超过 32,000 字符的 UTF-8 纯文本或配置文件。', tooLong: '请将文本缩减至 32,000 字符以内。',
+  env: '按环境变量保护', terms: '禁止外发的词（仅本次）', termHint: '每行一个，最多 20 个，每个不超过 120 字符',
+  preview: '本地检查', checking: '检查中…', safeText: '待发送副本', copy: '复制副本', edit: '返回修改',
+  hide: '隐藏所选内容', selectionHint: '选中漏检文本即可隐藏全部相同内容。返回修改后清除手动隐藏。',
+  invalidSelection: '请在副本中选取不含脱敏标记的文字，每项最多 240 字符。', maskLimit: '手动隐藏最多支持 20 项。',
+  unsupported: '未找到可用模型，可以复制副本。', destination: '接收方', analyze: '确认发送并分析', sending: '分析中…',
+  single: '单轮分析仅发送此副本，不带历史消息，不调用工具。自动识别可能漏检。',
+  unchanged: '未识别到敏感项，副本与原文相同。', blocked: '已阻止发送。请移除受限内容后重试。',
+  failed: '检查未完成，请重新进行本地检查。', timeout: '操作超时，请重新检查。', result: '模型回复',
+  restore: '本地还原草稿', restored: '还原后的草稿', limited: '仅在本机还原单独成行的姓名、机构和金额引用。请对照原件核实，凭据无法还原。',
+  stopped: '已停止等待。发送到模型的内容无法撤回。', canceled: '取消本次操作',
+  reasons: {
+    PRIVATE_KEY: '检测到私钥，已阻止发送。', POLICY: '包含禁止外发的词，已阻止发送。',
+    INVALID_REFERENCE: '存在无效的脱敏标记，请移除后重试。', INVALID_CONFIG: '无法安全解析配置，已阻止发送。',
+    CREDENTIAL: '包含受限凭据，已阻止发送。', DETECTION_FAILED: '检测不可用，已阻止发送。',
+  } as Record<string, string>,
+  types: {
+    IP_ADDRESS: 'IP 地址', MANUAL: '手动隐藏', PERSON: '姓名', ORG: '机构', ADDRESS: '地址', PHONE: '电话', EMAIL: '邮箱', ID_NUMBER: '证件',
+    ACCOUNT: '账户', AMOUNT: '金额', PRIVATE_URL: '内部地址', CREDENTIAL: '凭据', PRIVATE_KEY: '私钥',
+    POLICY: '禁发词', INVALID_REFERENCE: '无效标记', INVALID_CONFIG: '配置',
+  } as Record<string, string>,
+}

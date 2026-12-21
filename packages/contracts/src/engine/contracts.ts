@@ -433,6 +433,7 @@ export interface Snapshot {
   sessions: ChatSession[];
   tasks: Task[];
   busySessionIds: string[];
+  browserHandoffs?: Record<string, string>;
   lastSeq: number;
 }
 // Per-execution token facts reported by the model. `input` excludes cache,

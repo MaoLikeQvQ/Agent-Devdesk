@@ -1,5 +1,7 @@
 # 项目角色与任务交接接口
 
+本页记录原工作台 `/api`。[开发文档](README.md)另列 Git 工程的[角色加载](modules/runtime/roles.md)、[分派](modules/tasks/dispatch.md)和[审批接口](modules/tasks/review.md)。
+
 ## 保存设置
 
 全局角色沿用 GET /api/roles 与 PUT /api/roles。读取返回三个固定角色，写入提交完整的 roles 数组。每个角色的 version 代表本次读取的整组配置版本。原样带回可检测并发修改。

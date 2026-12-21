@@ -80,7 +80,12 @@ function SearchPanel(props: ProjectView & Panel & { revision: string }) {
   const [offset, setOffset] = useState(0)
   const searchRef = useRef<HTMLInputElement>(null)
   const advanced = [draft.source, draft.module?.trim(), draft.applicableVersion?.trim()].filter(Boolean).length
-  const filtered = !!(advanced || draft.taskId || draft.kind || draft.tag || draft.history || draft.topic)
+  const filtered = !!(advanced || draft.view || draft.taskId || draft.kind || draft.tag || draft.history || draft.topic)
+  const reviewing = draft.view === 'review'
+  const inputLabel = reviewing ? t.reviewSearch : t.input
+  const viewHint = draft.view && {
+    user: t.userHint, project: t.projectHint, experience: t.experienceHint, review: t.reviewHint,
+  }[draft.view]
   const typing = draft !== committed
 
   function open(item: Selection) {
@@ -136,7 +141,7 @@ function SearchPanel(props: ProjectView & Panel & { revision: string }) {
   })
   const busy = !!request && !stale && answer.isPending
   function ask() {
-    if (!draft.q.trim() || busy || composing) return
+    if (reviewing || !draft.q.trim() || busy || composing) return
     change(draft)
     setRequest({ id: ++requestId.current, revision })
   }
@@ -151,22 +156,24 @@ function SearchPanel(props: ProjectView & Panel & { revision: string }) {
     <section>
       <div className="kb-row">
         <TextField.Root autoFocus type="search" size="3" className="kb-search" ref={searchRef}
-          aria-label={t.input} placeholder={t.input} maxLength={500} {...textInput('q')}>
+          aria-label={inputLabel} placeholder={inputLabel} maxLength={500} {...textInput('q')}>
           <TextField.Slot><Search size={16} aria-hidden="true" /></TextField.Slot>
         </TextField.Root>
-        {busy ? <Button variant="soft" onClick={() => setRequest(undefined)}><Square size={13} />{t.stop}</Button>
+        {reviewing ? null : busy ? <Button variant="soft" onClick={() => setRequest(undefined)}><Square size={13} />{t.stop}</Button>
           : <Button disabled={!draft.q.trim()} onClick={ask}><ArrowUp size={15} />{t.ask}</Button>}
       </div>
       <div className="kb-row">
+        <Choice label={t.view} value={draft.view ?? ''} options={[[ '', t.allViews ], ...Object.entries(t.views)]}
+          onChange={v => change({ q: draft.q, view: v as KnowledgeQuery['view'] || undefined })} />
         <Choice label={t.kind} value={draft.kind ?? ''} onChange={v => change({ ...draft, kind: v as KnowledgeQuery['kind'] || undefined })}
           options={[[ '', t.allKinds ], ...Object.entries(t.kinds)]} />
         {!!status.tags.length && <Choice label={t.tag} value={draft.tag ?? ''} onChange={tag => change({ ...draft, tag: tag || undefined })}
           options={[[ '', t.allTags ], ...status.tags.map((tag): [string, string] => [tag, tag])]} />}
-        {!!snapshot.tasks.length && <Choice label={t.task} value={draft.taskId ?? ''}
+        {(!draft.view || reviewing) && !!snapshot.tasks.length && <Choice label={t.task} value={draft.taskId ?? ''}
           onChange={taskId => change({ ...draft, taskId: taskId || undefined })}
           options={[[ '', t.allTasks ], ...snapshot.tasks.map((task): [string, string] => [task.id, task.title])]} />}
-        <label title={t.includeHistory}><Checkbox checked={!!draft.history} aria-label={t.includeHistory}
-          onCheckedChange={on => change({ ...draft, history: on === true })} />{t.history}</label>
+        {!draft.view && <label title={t.includeHistory}><Checkbox checked={!!draft.history} aria-label={t.includeHistory}
+          onCheckedChange={on => change({ ...draft, history: on === true })} />{t.history}</label>}
         {draft.topic && <Button size="1" variant="soft" onClick={() => change({ ...draft, topic: undefined })}>{draft.topic}<X size={13}/></Button>}
         {filtered && <Button variant="ghost" size="1" onClick={() => { change({ q: draft.q }); searchRef.current?.focus() }}>{t.reset}</Button>}
       </div>
@@ -183,8 +190,10 @@ function SearchPanel(props: ProjectView & Panel & { revision: string }) {
         </div>
       </details>
       <div className="kb-row kb-info">
-        <small>{status.failed || status.error ? t.warning : status.running ? t.waiting : status.pending ? t.pending + ' ' + status.pending : t.current}</small>
-        <Button size="1" variant="soft" onClick={() => setSelected('new')}><Plus size={14}/>{t.add}</Button>
+        <small>{status.failed || status.error ? t.warning : viewHint || (status.running ? t.waiting : status.pending ? t.pending + ' ' + status.pending : t.current)}</small>
+        {draft.view === 'experience' ?
+          <Button size="1" variant="soft" onClick={() => change({ q: '', source: 'task', kind: 'case', history: true })}>{t.browseCases}</Button>
+          : !reviewing && <Button size="1" variant="soft" onClick={() => setSelected('new')}><Plus size={14}/>{t.add}</Button>}
       </div>
     </section>
     {request && (stale ? <p role="status">{t.missing}</p> : busy ? <Loading label={t.asking} />

@@ -11,16 +11,24 @@ import { ModelRepetition } from "./model-repetition.js";
 
 const silenceMs = 90_000;
 const disconnected = /network connection lost|connection (?:lost|reset)|socket (?:hang up|connection was closed)|other side closed|\bterminated\b|(?:stream|response) ended (?:without|before)|fetch failed/i;
+const gatewayDisconnect = /\bstream (?:disconnected before completion|closed before response\.completed)\b/i;
+const responsesEnded = "OpenAI Responses stream ended before a terminal response event";
 const stallMessage = "Model stream timed out after 90 seconds without progress";
 const repeatMessage = "Model stream repeated output";
 const invalidArgumentsMessage = "Model returned incomplete or invalid tool arguments";
 export type ModelStreamFailure = Extract<ModelAttemptOutcome, "stalled" | "repeated" | "disconnect" | "invalid_arguments">;
 
+export function isResponsesDisconnect(message: AssistantMessage) {
+  const detail = message.errorMessage ?? "";
+  return message.api === "openai-responses" && message.stopReason === "error" &&
+    (gatewayDisconnect.test(detail) || disconnected.test(detail));
+}
+
 function outcome(message: AssistantMessage): ModelAttemptOutcome {
   switch (message.stopReason) {
     case "toolUse": return "tool_use";
     case "aborted": return "cancelled";
-    case "error": return disconnected.test(message.errorMessage ?? "") ? "disconnect" : "error";
+    case "error": return isResponsesDisconnect(message) || disconnected.test(message.errorMessage ?? "") ? "disconnect" : "error";
     default: return message.stopReason;
   }
 }
@@ -173,15 +181,16 @@ type Attempt = ReturnType<ModelActivityCollector["startAttempt"]>;
 export function observeModelStream(options: {
   model: Model<Api>;
   parentSignal: AbortSignal;
-  attempt: Attempt;
+  attempt?: Attempt;
   intervene: boolean;
+  recoverResponses: boolean;
   submission?: WorkItemSubmission;
   run: (
     signal: AbortSignal,
     progress: (state: ModelTransportProgress) => void,
     providerEvent?: (data: unknown) => void,
   ) => AssistantMessageEventStream | Promise<AssistantMessageEventStream>;
-  settled: (outcome: ModelAttemptOutcome) => void;
+  settled?: (outcome: ModelAttemptOutcome) => void;
 }) {
   const { model, parentSignal, attempt, intervene, submission } = options;
   const checkTools = intervene || !!submission;
@@ -221,7 +230,7 @@ export function observeModelStream(options: {
   };
   const transport = (state: ModelTransportProgress) => {
     if (signal.aborted) return;
-    attempt.transport(state);
+    attempt?.transport(state);
     if (state === "response_headers") refresh();
     else clear();
   };
@@ -266,7 +275,7 @@ export function observeModelStream(options: {
     }
     if (kind) {
       block.hasContent = true;
-      attempt.progress(kind);
+      attempt?.progress(kind);
       refresh();
     }
     // Whitespace is part of the byte sequence, even when it is padding for
@@ -317,6 +326,15 @@ export function observeModelStream(options: {
     } else if (interruption) {
       ending = interruption;
       result = errorResponse(model, interruption === "stalled" ? stallMessage : repeatMessage, "error", source, blocks);
+    } else if (options.recoverResponses && isResponsesDisconnect(source)) {
+      // Pi recognises a missing terminal event, but some gateways report it
+      // as "stream closed before response.completed". Use the same SDK budget,
+      // abortable backoff and context projection, never replay session.prompt.
+      if (source.content.some(part => part.type === "toolCall") || [...blocks.values()].some(block => block.parameters)) {
+        result = { ...source, errorMessage: "生成工具调用时连接中断，已停止本次请求" };
+      } else if (gatewayDisconnect.test(source.errorMessage ?? "")) {
+        result = { ...source, errorMessage: responsesEnded + " (" + source.errorMessage + ")" };
+      }
     } else if (checkTools && (ending === "tool_use" || ending === "stop")) {
       for (const [index, part] of source.content.entries()) {
         if (part.type !== "toolCall") continue;
@@ -336,8 +354,8 @@ export function observeModelStream(options: {
     }
     try {
       submission?.observe(result, invalidReport);
-      attempt.finish(ending);
-      options.settled(ending);
+      attempt?.finish(ending);
+      options.settled?.(ending);
     } finally {
       // The SDK may retain request callbacks for cache warming.
       responses?.clear();

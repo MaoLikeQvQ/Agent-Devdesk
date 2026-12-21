@@ -246,6 +246,10 @@ test("same-project tasks execute in parallel, let the same lead choose rework fr
       assert.deepEqual(store.completedWorkers({ ...task, revision: task.revision + 1 }), []);
       await input.delegateWorkers([{ ...write, id: "repair", shell: false, dependsOn: ["write"],
         acceptanceCriteria: ["修复检查失败"], expectedArtifacts: ["output.txt"] }]);
+      const updated = await input.leadTools.readScope() as { completedWorkers: { id: string; evidence: string }[] };
+      assert.deepEqual(updated.completedWorkers.map(worker => worker.id), ["write", "repair"]);
+      assert.equal(updated.completedWorkers[0].evidence, "写入 output.txt");
+      await assert.rejects(input.delegateWorkers([write]), { code: "WORKER_COMPLETED" });
       await input.leadTools.runDelivery("重新核对修复");
       return "已汇总";
     },
@@ -277,6 +281,10 @@ test("same-project tasks execute in parallel, let the same lead choose rework fr
       const task = store.task(id);
       assert.equal(task.status, "failed", task.error);
       assert.equal(task.team?.round, 2, task.error);
+      assert.deepEqual(store.boardTasks().find(row => row.id === id)?.activity?.workers,
+        { total: 5, completed: 2, blocked: 1, cancelled: 2, failed: 0, running: 0 });
+      assert.equal(store.detail(id).workerResults.length, 5);
+      assert.deepEqual(store.workerResults({ ...task, revision: task.revision + 1 }), []);
       assert.deepEqual(task.team?.workers[0]?.expectedArtifacts, ["output.txt"]);
       assert.equal(task.team?.workers[0]?.evidence, "写入 output.txt");
       assert.equal(store.checks(id).length, 2);

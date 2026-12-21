@@ -1,4 +1,4 @@
-import type { AttachmentUpload, ChatCandidate, MainLive, Task } from '@agent-devdesk/contracts'
+import type { AttachmentUpload, ChatCandidate, MainLive, Task, TaskTrashRequest, TrashedTask } from '@agent-devdesk/contracts'
 import { createEngineApi } from '../../engine'
 import { desktop, type Connection } from '../platform/desktop'
 import { copy } from '../i18n/zh-CN'
@@ -65,6 +65,9 @@ export const api = {
   modelPrice: (modelId: string, hostname: string, signal: AbortSignal) =>
     json<ModelPriceLookup>('/api/settings/model-price', { method: 'POST', body: JSON.stringify({ modelId, hostname }), signal }),
   snapshot: (signal?: AbortSignal) => json<Snapshot>('/api/snapshot', { signal }),
+  taskTrash: (signal?: AbortSignal) => json<TrashedTask[]>('/api/task-trash', { signal }),
+  updateTaskTrash: (projectId: string, request: TaskTrashRequest) =>
+    send<{ ok: true }>(projectPath(projectId) + '/task-trash', request),
   task: (id: string, signal?: AbortSignal) => json<Detail>(taskPath(id), { signal }),
   projectFolders: (path?: string, signal?: AbortSignal) =>
     json<ProjectFolderListing>('/api/project-folders' + (path ? '?' + new URLSearchParams({ path }) : ''), { signal }),
@@ -81,7 +84,7 @@ export const api = {
   discussionCandidates: (id: string, kind: 'file' | 'skill', q: string, signal: AbortSignal) =>
     json<ChatCandidate[]>('/api/sessions/' + encodeURIComponent(id) + '/candidates?' + new URLSearchParams({ kind, q }), { signal }),
   discussion: (id: string, signal?: AbortSignal) => json<MainDetail>('/api/sessions/' + encodeURIComponent(id), { signal }),
-  discuss: (id: string, action: 'messages' | 'queue' | 'queued' | 'plan' | 'confirm' | 'reject' | 'cancel' | 'preferences', body: object) =>
+  discuss: (id: string, action: 'messages' | 'browser-resume' | 'queue' | 'queued' | 'plan' | 'confirm' | 'reject' | 'cancel' | 'preferences', body: object) =>
     send<MainDetail>('/api/sessions/' + encodeURIComponent(id) + '/' + action, body),
   action: (id: string, input: { name: TaskAction; goalVersion: number; revision?: number; candidateSha?: string; verificationId?: string; targetSha?: string }) => {
     const { name, ...version } = input

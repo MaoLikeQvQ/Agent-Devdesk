@@ -6,17 +6,19 @@ import { copy, date } from '../../../shared/i18n/zh-CN'
 import { Choice, ErrorBox, Field, Loading, LoadingLabel, Modal } from '../../../shared/ui/ui'
 import { t as labels } from '../settings/zh-CN'
 import { libraryKey, Roles, useUpdate, type ProjectView } from './common'
+import { canPublishExperience, isExpired, isTaskCheck, localTime, parseSchedule } from './lifecycle'
 import { t } from './zh-CN'
 
 type CreateKind = Extract<KnowledgeMutation, { action: 'create' }>['kind']
 const manualKinds: CreateKind[] = ['qa', 'fact', 'decision', 'preference', 'procedure']
 
-function Edit({ entry, pending, save, cancel }: {
-  entry?: KnowledgeHit
+type FormActions = {
   pending: boolean
   save: (change: KnowledgeMutation) => void
   cancel: () => void
-}) {
+}
+
+function Edit({ entry, check, pending, save, cancel }: FormActions & { entry?: KnowledgeHit; check?: KnowledgeHit }) {
   const [kind, setKind] = useState<CreateKind>('qa')
   const [title, setTitle] = useState(entry?.title ?? '')
   const [content, setContent] = useState(entry?.content ?? '')
@@ -28,16 +30,22 @@ function Edit({ entry, pending, save, cancel }: {
   const cleanTags = [...new Set(tags.split(/[,，]/).map(tag => tag.trim()).filter(Boolean))]
   const invalid = cleanTags.length > 30 || cleanTags.some(tag => tag.length > 100)
   const ready = !pending && !invalid && !!title.trim() && !!content.trim()
-  const qa = (entry?.kind ?? kind) === 'qa'
+  const qa = !check && (entry?.kind ?? kind) === 'qa'
   return <form onSubmit={event => {
     event.preventDefault()
     if (!ready) return
     const fields = { title, content, topic, tags: cleanTags, roles, module: module.trim(), applicableVersion: applicableVersion.trim() }
+    if (check) return save({ ...fields, action: 'publishExperience', id: check.id, expectedVersion: check.version })
     save(entry ? { ...fields, action: 'edit', id: entry.id, expectedVersion: entry.version }
       : { ...fields, action: 'create', kind })
   }}>
     <fieldset className="kb-fields" disabled={pending}>
-      {!entry && <Field label={t.kind}>
+      {check && <div>
+        <strong>{check.title}</strong>
+        <Description item={check} />
+        <p>{t.publishHint}</p>
+      </div>}
+      {!entry && !check && <Field label={t.kind}>
         <Choice label={t.kind} value={kind} options={manualKinds.map(id => [id, t.kinds[id]])}
           onChange={value => setKind(value as CreateKind)} />
       </Field>}
@@ -59,7 +67,36 @@ function Edit({ entry, pending, save, cancel }: {
       <Roles roles={roles} change={setRoles} />
       <div className="dialog-actions">
         <Button type="button" variant="soft" onClick={cancel}>{copy.cancel}</Button>
-        <Button type="submit" disabled={!ready}><LoadingLabel pending={pending}>{copy.save}</LoadingLabel></Button>
+        <Button type="submit" disabled={!ready}><LoadingLabel pending={pending}>{check ? t.saveExperience : copy.save}</LoadingLabel></Button>
+      </div>
+    </fieldset>
+  </form>
+}
+
+function Schedule({ item, pending, save, cancel }: FormActions & { item: KnowledgeHit }) {
+  const [review, setReview] = useState(localTime(item.reviewAt))
+  const [expiry, setExpiry] = useState(localTime(item.expiresAt))
+  const dates = parseSchedule(review, expiry)
+  const changed = review !== localTime(item.reviewAt) || expiry !== localTime(item.expiresAt)
+  return <form onSubmit={event => {
+    event.preventDefault()
+    if (pending || !changed || !dates) return
+    save({ action: 'schedule', id: item.id, expectedVersion: item.version, ...dates })
+  }}>
+    <fieldset className="kb-fields" disabled={pending}>
+      <strong>{item.title}</strong>
+      <p>{t.scheduleHint}</p>
+      {item.status === 'pending' && <small>{t.pendingSchedule}</small>}
+      <Field label={t.reviewAt}>
+        <TextField.Root type="datetime-local" autoFocus value={review} onChange={e => setReview(e.target.value)} />
+      </Field>
+      <Field label={t.expiresAt}>
+        <TextField.Root type="datetime-local" value={expiry} onChange={e => setExpiry(e.target.value)} />
+      </Field>
+      {!dates && <ErrorBox error={t.invalidSchedule} />}
+      <div className="dialog-actions">
+        <Button type="button" variant="soft" onClick={cancel}>{copy.cancel}</Button>
+        <Button type="submit" disabled={!dates || !changed}><LoadingLabel pending={pending}>{copy.save}</LoadingLabel></Button>
       </div>
     </fieldset>
   </form>
@@ -68,11 +105,11 @@ function Edit({ entry, pending, save, cancel }: {
 export function Description({ item }: { item: KnowledgeHit }) {
   const { source, kind, status, outcome, version } = item
   return <small>
-    {t.kinds[kind]} · {source.label || t.sources[source.kind]} · {t.version} {version}
+    {item.experience ? t.views.experience : t.kinds[kind]} · {source.label || t.sources[source.kind]} · {t.version} {version}
     {item.module && ' · ' + t.module + ' ' + item.module}
     {item.applicableVersion && ' · ' + t.applicableVersion + ' ' + item.applicableVersion}
     {outcome && ' · ' + t.outcomes[outcome]}
-    {status !== 'active' && <span className="kb-warning"> · {t.statuses[status]}</span>}
+    {status !== 'active' && <span className="kb-warning"> · {status === 'pending' && isExpired(item) ? t.expired : t.statuses[status]}</span>}
   </small>
 }
 
@@ -85,7 +122,7 @@ export function Detail({ selected, project, revision, learning, go, snapshot, cl
   open: (item: Selection) => void
   similar: (topic: string) => void
 }) {
-  const [edit, setEdit] = useState(false)
+  const [form, setForm] = useState<'edit' | 'publish' | 'schedule'>()
   const [confirm, setConfirm] = useState(false)
   const detail = useQuery({
     queryKey: [...libraryKey(project), 'detail', selected],
@@ -104,18 +141,27 @@ export function Detail({ selected, project, revision, learning, go, snapshot, cl
   const source = item?.source
   const manual = selected === 'new'
   const mutable = source && !['document', 'memory', 'summary'].includes(source.kind)
+  const pendingReview = item?.status === 'pending' && !!(item.reviewAt || item.expiresAt)
+  const expired = item && isExpired(item)
+  const canSchedule = item?.status === 'active' || pendingReview
   const task = snapshot.tasks.find(i => i.id === source?.taskId)
   const session = snapshot.sessions.find(i => i.id === source?.sessionId && !i.archived)
-  function change(name: 'restore' | 'disable' | 'forget' | 'summarize') {
+  function change(name: 'restore' | 'disable' | 'forget' | 'summarize' | 'verify') {
     if (item && !action.isPending) action.mutate({ action: name, id: item.id, expectedVersion: item.version })
   }
-  return <Modal className="kb-detail" title={manual ? t.add : edit ? t.edit : t.detail}
+  const formActions: FormActions = {
+    pending: action.isPending,
+    save: input => action.mutate(input),
+    cancel: () => { action.reset(); if (manual) close(); else setForm(undefined) },
+  }
+  return <Modal className="kb-detail" title={manual ? t.add : form ? t[form] : t.detail}
     onClose={() => { if (!action.isPending) close() }}>
     <div className="form-stack">
       {!manual && detail.isPending && <Loading />}
       <ErrorBox error={detail.error} retry={() => void detail.refetch()} />
-      {manual || (edit && item) ? <Edit entry={item} pending={action.isPending} save={v => action.mutate(v)}
-        cancel={() => { action.reset(); if (manual) close(); else setEdit(false) }} /> :
+      {manual || (form === 'edit' && item) ? <Edit entry={item} {...formActions} /> :
+        form === 'publish' && item ? <Edit check={item} {...formActions} /> :
+        form === 'schedule' && item ? <Schedule item={item} {...formActions} /> :
         item && source && <>
           <div>
             <h3>{item.title}</h3>
@@ -124,6 +170,12 @@ export function Detail({ selected, project, revision, learning, go, snapshot, cl
             {!!item.tags.length && <small>{item.tags.join(' · ')}</small>}
           </div>
           <div className="kb-content">{item.content}</div>
+          {(item.reviewAt || item.expiresAt || item.lastVerifiedAt) && <div>
+            {item.lastVerifiedAt && <small>{t.verifiedAt} · {localTime(item.lastVerifiedAt).replace('T', ' ')}</small>}
+            {item.reviewAt && <small>{t.reviewAt} · {localTime(item.reviewAt).replace('T', ' ')}</small>}
+            {item.expiresAt && <small>{t.expiresAt} · {localTime(item.expiresAt).replace('T', ' ')}</small>}
+            {pendingReview && <small className="kb-warning">{expired ? t.expiredHint : t.verifyHint}</small>}
+          </div>}
           <div>
             <small>{t.source} · {t.sources[source.kind]} · {source.label} · {source.version}</small>
             {source.excerpt && <blockquote>{source.excerpt}</blockquote>}
@@ -155,6 +207,8 @@ export function Detail({ selected, project, revision, learning, go, snapshot, cl
             </div>)}
           </details>}
           {source.kind === 'memory' && <small>{t.legacy}</small>}
+          {isTaskCheck(item) && <small>{t.checkHint}</small>}
+          {item.autoCheck && <small>{t.autoCheckHint}</small>}
           {mutable && <fieldset className="kb-fields" disabled={action.isPending}>
             {confirm ? <>
               <p>{t.forgetHint}</p>
@@ -163,10 +217,14 @@ export function Detail({ selected, project, revision, learning, go, snapshot, cl
                 <Button color="red" onClick={() => change('forget')}>{t.confirmForget}</Button>
               </div>
             </> : <div className="kb-row">
-              <Button onClick={() => setEdit(true)}>{t.edit}</Button>
-              {item.status === 'disabled' ?
+              {!item.autoCheck && <Button onClick={() => setForm('edit')}>{t.edit}</Button>}
+              {canPublishExperience(item) && <Button variant="soft" onClick={() => setForm('publish')}>{t.publish}</Button>}
+              {canSchedule && <Button variant="soft" onClick={() => setForm('schedule')}>{t.schedule}</Button>}
+              {canSchedule && !expired && (pendingReview || item.reviewAt) &&
+                <Button variant="soft" onClick={() => change('verify')}>{t.verify}</Button>}
+              {!pendingReview && (item.status === 'disabled' ?
                 <Button variant="soft" onClick={() => change('restore')}>{t.restore}</Button> :
-                <Button variant="soft" onClick={() => change('disable')}>{t.disable}</Button>}
+                <Button variant="soft" onClick={() => change('disable')}>{t.disable}</Button>)}
               {learning && item.kind === 'case' && item.topic && item.status === 'active' &&
                 <Button variant="soft" onClick={() => change('summarize')}>{t.summary}</Button>}
               <Button variant="soft" color="red" onClick={() => setConfirm(true)}>{t.forget}</Button>

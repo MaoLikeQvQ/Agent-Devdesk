@@ -18,6 +18,7 @@ const revise = "Verify and report 2 inventory items.";
 const competingFeedback = "Verify and report 3 inventory items.";
 const callsOf = (server: Service) => server.observations.filter(event => event.kind === "call");
 const checkout = (sha: string, ref = "HEAD") => `Checkout: ${sha} ${ref}`;
+type Progress = (stage: string) => void;
 
 function launch(data: string, port: number) {
   const origin = `http://127.0.0.1:${port}`;
@@ -38,16 +39,26 @@ function launch(data: string, port: number) {
     if (spawnError || closed || observations.some(event => event.kind === "error"))
       throw new Error(`Delivery fixture process failed: ${String(spawnError ?? "")}\n${diagnostics()}`);
   };
-  const until = async <T>(label: string, read: () => T | undefined | Promise<T | undefined>): Promise<T> => {
-    const deadline = Date.now() + 30_000;
+  const until = async <T>(label: string, read: (progress: Progress) => T | undefined | Promise<T | undefined>): Promise<T> => {
+    // Automatic delivery spans several real Git and verification stages. Only a
+    // previously unseen stage counts as progress, never a heartbeat or loop.
+    const seen = new Set<string>();
+    let lastStage = "";
+    let deadline = Date.now() + 30_000;
+    const progress: Progress = stage => {
+      lastStage = stage;
+      if (seen.has(stage)) return;
+      seen.add(stage);
+      deadline = Date.now() + 30_000;
+    };
     do {
       assertHealthy();
-      const value = await read();
+      const value = await read(progress);
       assertHealthy();
       if (value !== undefined) return value;
-      await delay(25);
+      await delay(lastStage ? 250 : 25);
     } while (Date.now() < deadline);
-    throw new Error(`Timed out waiting for ${label}\n${diagnostics()}`);
+    throw new Error(`Timed out waiting for ${label}\n${lastStage}\n${diagnostics()}`);
   };
   const request = (path: string, body?: unknown) => fetch(origin + path, {
     ...(body !== undefined && { method: "POST", headers: { origin, "content-type": "application/json" }, body: JSON.stringify(body) }),
@@ -91,13 +102,21 @@ function scoped(service: Service, projectId: string) {
   const center = () => service.json<MessageCenterPage>(`${api}/message-center`);
   const project = () => service.json<ProjectSummary>(api);
   const idle = () => service.until("idle project", async () => !(await project()).active ? true : undefined);
-  const atStatus = (id: string, status: TaskView["status"]) => service.until(`${id} ${status}`, async () => {
+  const readProgress = async (id: string, progress: Progress) => {
     const value = (await snapshot()).tasks.find(item => item.id === id);
+    const lastCall = callsOf(service).findLast(call => call.taskId === id);
+    const delivery = value?.deliverySummary;
+    progress([value?.status ?? "missing", value?.phase, delivery && `v${delivery.revision} ${delivery.phase}`,
+      lastCall && `${lastCall.role} ${lastCall.event}`].filter(Boolean).join(" / "));
+    return value;
+  };
+  const atStatus = (id: string, status: TaskView["status"]) => service.until(`${id} ${status}`, async progress => {
+    const value = await readProgress(id, progress);
     if (value?.status === "failed" && status !== "failed") throw new Error(value.pauseReason ?? value.phase);
     return value?.status === status ? value : undefined;
   });
-  const waiting = (id: string, revision: number) => service.until(`${id} delivery v${revision} ready for review`, async () => {
-    const value = (await snapshot()).tasks.find(item => item.id === id);
+  const waiting = (id: string, revision: number) => service.until(`${id} delivery v${revision} ready for review`, async progress => {
+    const value = await readProgress(id, progress);
     if (value?.status === "failed") throw new Error(value.pauseReason ?? value.phase);
     if (value?.status !== "pending_review" || (await versions(id)).currentRevision !== revision) return;
     const delivery = await detail(id, revision);

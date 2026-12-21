@@ -45,6 +45,7 @@
 }
 .engine-card:hover { border-color: var(--line-strong); }
 .engine-card .engine-card-main {
+  box-sizing: border-box;
   display: grid;
   grid-template-columns: minmax(0,1fr);
   justify-content: stretch;
@@ -67,7 +68,8 @@
 .engine-card[data-state="running"] .engine-card-heading small { color: var(--running); }
 .engine-card[data-state="completed"] .engine-card-heading small { color: var(--success); }
 .engine-card[data-state="failed"] .engine-card-heading small { color: var(--risk); }
-.engine-card[data-state="pending_review"] .engine-card-heading small, .engine-card-review { color: var(--attention); }
+.engine-card:is([data-state="pending_review"], [data-state="pausing"], [data-state="paused"]) .engine-card-heading small,
+.engine-card-review { color: var(--attention); }
 .engine-card-line { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .engine-card-tags { padding: 0 var(--space-3) var(--space-3); gap: var(--space-1); }
 .engine-card-tags button, .engine-board header button {

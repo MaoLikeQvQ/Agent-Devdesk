@@ -120,6 +120,10 @@ export function Learning({ project, status }: Panel) {
             <label><Checkbox checked={settings.recall} onCheckedChange={v => change({ recall: v === true })} />{t.recall}</label>
             <small>{t.recallHint}</small>
           </div>
+          <div>
+            <label><Checkbox checked={!!settings.shareChecks} onCheckedChange={v => change({ shareChecks: v === true })} />{t.shareChecks}</label>
+            <small>{t.shareChecksHint}</small>
+          </div>
           <Field label={t.policy} hint={t.policyHint}>
             <Choice label={t.policy} options={Object.entries(t.policies)} value={settings.modelPolicy}
               onChange={v => change({ modelPolicy: v as KnowledgeSettings['modelPolicy'] })} />

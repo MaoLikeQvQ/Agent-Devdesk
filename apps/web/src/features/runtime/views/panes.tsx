@@ -1,36 +1,24 @@
-import { useRef, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
+import { ConversationDivider } from '../../session/conversation-divider'
 import { work } from '../zh-CN'
 
 export function Panes({ projectId, conversation, children }: {
   projectId: string; conversation?: ReactNode; children?: ReactNode
 }) {
   const key = 'agent-devdesk:panes:' + projectId
-  const root = useRef<HTMLDivElement>(null)
-  const clamp = (value: number) => Math.min(65, Math.max(35, Math.round(value)))
   const [width, set] = useState(() => {
-    try { return clamp(Number(localStorage.getItem(key)) || 48) } catch { return 48 }
+    try { return Math.min(65, Math.max(35, Number(localStorage.getItem(key)) || 48)) } catch { return 48 }
   })
   function resize(value: number) {
-    set(clamp(value))
-    try { localStorage.setItem(key, String(clamp(value))) } catch { /* Retain the current layout in memory. */ }
+    set(value)
+    try { localStorage.setItem(key, String(value)) } catch { /* Retain the current layout in memory. */ }
   }
   const split = !!(conversation && children)
-  return <div ref={root} className="project-panes" style={{ gridTemplateColumns: split ? width + '% 7px minmax(0,1fr)' : 'minmax(0,1fr)' }}>
+  const columns = `var(--drag-width, ${width}%) 7px minmax(0, 1fr)`
+  return <div className="project-panes" style={{ gridTemplateColumns: split ? columns : 'minmax(0,1fr)' }}>
     {conversation && <div key="chat" className="project-pane">{conversation}</div>}
-    {split && <div className="project-grip" role="separator" aria-label={work.resize} tabIndex={0}
-      aria-valuemin={35} aria-valuemax={65} aria-valuenow={width} aria-orientation="vertical"
-      onPointerDown={e => {if (e.button === 0) e.currentTarget.setPointerCapture(e.pointerId)}}
-      onPointerMove={e => {
-        if (!e.currentTarget.hasPointerCapture(e.pointerId)) return
-        const box = root.current!.getBoundingClientRect()
-        set(clamp((e.clientX - box.left) * 100 / box.width))
-      }}
-      onPointerUp={() => resize(width)}
-      onDoubleClick={() => resize(48)}
-      onKeyDown={e => {
-        const next = {ArrowLeft: width-2, ArrowRight: width+2, Home:35, End:65, Enter:48}[e.key]
-        if (next !== undefined) {e.preventDefault(); resize(next)}
-      }} />}
+    {split && <ConversationDivider className="project-grip" label={work.resize} width={width}
+      min={35} max={65} initial={48} onChange={resize} />}
     {children && <div key="work" className="project-pane">{children}</div>}
   </div>
 }

@@ -49,7 +49,7 @@ export const t = {
   refresh: '刷新',
   pause: '暂停任务',
   resume: '继续任务',
-  lead: '与 TaskLead 对话',
+  lead: '查看执行记录',
   main: '来源会话',
   tabs: { plan: '目标与清单', team: '团队与监控', events: '执行日志', memory: '记忆使用', delivery: '交付验收', skills: '技能使用' },
   delete: '移入回收站',

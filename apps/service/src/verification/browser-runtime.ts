@@ -72,3 +72,26 @@ export async function launchBrowser(server: string, timeout: number, signal: Abo
   const reason = failed.length ? failed.join('、') + ' 启动失败' : '未检测到 Chromium、Chrome 或 Edge';
   throw new Error(reason + '。请检查浏览器运行权限，或在设置的运行环境中安装 Chromium。');
 }
+
+// 空目录参数让 Playwright 为本次会话创建临时配置，绝不附加到用户的日常浏览器。
+export async function launchSessionBrowser(signal: AbortSignal, headless = false) {
+  const failed: string[] = [];
+  for (const channel of candidates()) {
+    signal.throwIfAborted();
+    try {
+      const context = await loadPlaywright().chromium.launchPersistentContext('', {
+        channel, headless, viewport: null, timeout: 15000, acceptDownloads: false,
+      });
+      if (signal.aborted) {
+        await context.close();
+        signal.throwIfAborted();
+      }
+      return { context, name: names[channel] };
+    } catch {
+      signal.throwIfAborted();
+      failed.push(names[channel]);
+    }
+  }
+  const reason = failed.length ? failed.join('、') + ' 启动失败' : '未检测到 Chromium、Chrome 或 Edge';
+  throw new Error(reason + '。请检查浏览器运行权限或在设置的运行环境中安装 Chromium。');
+}

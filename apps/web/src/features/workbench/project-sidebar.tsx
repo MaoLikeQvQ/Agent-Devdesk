@@ -1,8 +1,8 @@
 import { Button, DropdownMenu, IconButton, TextField, Tooltip } from '@radix-ui/themes'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { BookOpen, Boxes, ChevronDown, ChevronsDownUp, ChevronsUpDown, Ellipsis, FolderClosed, FolderCog, FolderMinus, FolderOpen, FolderPlus, House, LoaderCircle, MessageSquare, Plus, Search, SquarePen, X } from 'lucide-react'
+import { BookOpen, Boxes, ChevronDown, ChevronsDownUp, ChevronsUpDown, Ellipsis, FolderClosed, FolderCog, FolderMinus, FolderOpen, FolderPlus, House, LoaderCircle, Plus, Search, SquarePen, X } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import type { Project, ChatSession } from '../../shared/api/types'
+import type { Project, ChatSession, RecentSession, RecentEngineSession } from '@agent-devdesk/contracts'
 import { copy } from '../../shared/i18n/zh-CN'
 import { desktop } from '../../shared/platform/desktop'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
@@ -12,12 +12,15 @@ import { runtime as labels } from '../runtime/zh-CN'
 import { ArchiveButton } from './session-archive'
 import { useUi } from './workbench-state'
 
-export function ProjectSidebar({ projects, sessions, busySessionIds, addProject, addSession, addProjectSession, openProject, activePaths: _activePaths, openSkills, openKnowledge, openProjectSettings, footer, onChoose }: {
+type SidebarSession = ChatSession | RecentEngineSession
+
+export function ProjectSidebar({ projects, sessions, recentSessions, openEngineSession, busySessionIds, addProject, addProjectSession, openProject, activePaths: _activePaths, openSkills, openKnowledge, openProjectSettings, footer, onChoose }: {
   projects: Project[]
   sessions: ChatSession[]
+  recentSessions: RecentSession[]
+  openEngineSession: (item: RecentEngineSession) => void
   busySessionIds: string[]
   addProject: () => void
-  addSession: () => void
   addProjectSession: (id: string | null) => void
   openProject: (id: string) => void
   activePaths: Set<string>
@@ -27,7 +30,8 @@ export function ProjectSidebar({ projects, sessions, busySessionIds, addProject,
   footer: ReactNode
   onChoose?: () => void
 }) {
-  const { projectId, sessionId, view, selectProject, selectSession } = useUi()
+  const { projectId, sessionId, view, selectProject, selectSession, recentOpen, set } = useUi()
+  const [searchRecentOpen, setSearchRecentOpen] = useState(true)
   const [editing, setEditing] = useState<ChatSession>()
   const [removing, setRemoving] = useState<Project>()
   const [search, setSearch] = useState('')
@@ -40,15 +44,13 @@ export function ProjectSidebar({ projects, sessions, busySessionIds, addProject,
   const reduceMotion = useReducedMotion()
   const prefix = useId()
   const needle = search.trim().toLocaleLowerCase()
+  const showRecent = needle ? searchRecentOpen : recentOpen
   const current = projects.find(item => item.id === projectId)
   useEffect(() => {
-    if (projectId || sessionId) {
-      setExpanded(state => ({ ...state, [projectId ?? 'ungrouped']: true }))
-      setSearch('')
-    }
+    if (projectId) setExpanded(state => ({ ...state, [projectId]: true }))
+    if (projectId || sessionId) setSearch('')
   }, [projectId, sessionId])
   const initialGroups = new Set(projects.slice(0, 4).map(project => project.id))
-  const ungroupedOpen = !!needle || (expanded.ungrouped ?? true)
   const isOpen = (id: string) => !!needle || (expanded[id] ?? (id === projectId || initialGroups.has(id)))
   const anyOpen = projects.some((project) => isOpen(project.id))
   const toggleLabel = anyOpen ? copy.collapseProjects : copy.expandProjects
@@ -65,16 +67,24 @@ export function ProjectSidebar({ projects, sessions, busySessionIds, addProject,
     disabled: archive.isPending,
     change: (id: string, archived: boolean) => archive.mutate({ id, archived }),
   }
-  const sessionsByProject = new Map<string | null, ChatSession[]>()
-  for (const item of sessions) {
-    if (item.archived) continue
-    const items = sessionsByProject.get(item.projectId) ?? []
-    items.push(item)
-    sessionsByProject.set(item.projectId, items)
+  const projectNames = new Map(projects.map(item => [item.id, item.name]))
+  const byId = new Map(sessions.filter(item => !item.archived).map(item => [item.id, item]))
+  const sessionsByProject = new Map(projects.map(item => [item.id, [] as SidebarSession[]]))
+  const recent: SidebarSession[] = []
+  for (const entry of recentSessions) {
+    const item = 'engineProjectId' in entry ? entry : byId.get(entry.id)
+    if (!item) continue
+    if (item.projectId) sessionsByProject.get(item.projectId)?.push(item)
+    if (!('engineProjectId' in entry)) byId.delete(entry.id)
+    const name = item.projectId ? projectNames.get(item.projectId) : copy.ungrouped
+    if (!needle || [item.name, name, copy.recentSessions].some(value => value?.toLocaleLowerCase().includes(needle))) {
+      recent.push(item)
+    }
   }
-
-  const ungrouped = (sessionsByProject.get(null) ?? []).filter(item =>
-    !needle || copy.ungrouped.includes(needle) || item.name.toLocaleLowerCase().includes(needle))
+  // Unsent drafts and tasks without a user message stay in their project only.
+  for (const item of byId.values()) {
+    if (item.projectId) sessionsByProject.get(item.projectId)?.push(item)
+  }
   const groups = projects.flatMap((project) => {
     const items = sessionsByProject.get(project.id) ?? []
     if (!needle || project.name.toLocaleLowerCase().includes(needle)) return [{ project, items }]
@@ -82,28 +92,33 @@ export function ProjectSidebar({ projects, sessions, busySessionIds, addProject,
     return matches.length ? [{ project, items: matches }] : []
   })
 
-  function sessionRows(items: ChatSession[]) {
-    return <>
-      {items.filter(item => !item.archived).map(item => <div className="sidebar-project-line" key={item.id}>
+  function sessionRows(items: SidebarSession[], showProject = false) {
+    return items.map(item => {
+      const engine = 'engineProjectId' in item
+      const projectName = showProject && item.projectId ? projectNames.get(item.projectId) : undefined
+      return <div className="sidebar-project-line" key={engine ? item.engineProjectId + '/' + item.id : item.id}>
         <Button type="button" variant="ghost" className="sidebar-row sidebar-session" title={item.name}
-          aria-current={view === 'workspace' && sessionId === item.id ? 'page' : undefined}
+          aria-current={!engine && view === 'workspace' && sessionId === item.id ? 'page' : undefined}
           onClick={() => {
-            selectSession(item.id, item.projectId)
+            if (engine) openEngineSession(item)
+            else selectSession(item.id, item.projectId)
             setSearch('')
             setSearchOpen(false)
             onChoose?.()
           }}>
           {item.target === 'task' && <Boxes size={13} role="img" aria-label={copy.taskSessionLabel} />}
-          <span>{item.name}</span>
-          {busySessionIds.includes(item.id) && <LoaderCircle className="spinner" size={13} role="img" aria-label={copy.runningAgent} />}
+          <span>{item.name}{projectName && <small>{projectName}</small>}</span>
+          {!engine && busySessionIds.includes(item.id) && <LoaderCircle className="spinner" size={13} role="img" aria-label={copy.runningAgent} />}
         </Button>
-        <Tooltip content={copy.renameSession}>
-          <IconButton type="button" variant="ghost" size="1" aria-label={copy.renameSessionLabel(item.name)}
-            onClick={() => setEditing(item)}><SquarePen size={14} /></IconButton>
-        </Tooltip>
-        <ArchiveButton session={item} {...archiveProps} />
-      </div>)}
-    </>
+        {!engine && <>
+          <Tooltip content={copy.renameSession}>
+            <IconButton type="button" variant="ghost" size="1" aria-label={copy.renameSessionLabel(item.name)}
+              onClick={() => setEditing(item)}><SquarePen size={14} /></IconButton>
+          </Tooltip>
+          <ArchiveButton session={item} {...archiveProps} />
+        </>}
+      </div>
+    })
   }
 
   function chooseProject(id: string | null) {
@@ -174,7 +189,7 @@ export function ProjectSidebar({ projects, sessions, busySessionIds, addProject,
           }}>{searchOpen ? <X size={17} /> : <Search size={17} />}</IconButton></Tooltip>
     </header>
     <nav className="sidebar-actions" aria-label={copy.navigation}>
-      <Button variant="ghost" className="sidebar-row" onClick={addSession}><SquarePen size={16} /><span>{copy.newSession}</span></Button>
+      <Button variant="ghost" className="sidebar-row" onClick={() => addProjectSession(null)}><SquarePen size={16} /><span>{copy.newSession}</span></Button>
       <Button variant="ghost" className="sidebar-row" aria-current={view === 'workspace' && !sessionId && !current ? 'page' : undefined}
         onClick={() => chooseProject(null)}>
         <House size={16} /><span>{copy.home}</span>
@@ -184,7 +199,7 @@ export function ProjectSidebar({ projects, sessions, busySessionIds, addProject,
       <Button variant="ghost" className="sidebar-row" aria-current={view === 'knowledge' ? 'page' : undefined}
         onClick={() => { openKnowledge(); onChoose?.() }}><BookOpen size={16} /><span>{copy.knowledgeBase}</span></Button>
     </nav>
-    <nav className="sidebar-projects" aria-label={copy.projects}>
+    <nav className="sidebar-projects" aria-label={copy.projectsAndSessions}>
       <div className="sidebar-section-heading">
         <h2>{copy.projects}</h2>
         {projects.length > 1 && !needle && <Tooltip content={toggleLabel}>
@@ -197,7 +212,7 @@ export function ProjectSidebar({ projects, sessions, busySessionIds, addProject,
           aria-keyshortcuts={desktop.available() ? 'Meta+O Control+O' : undefined} onClick={addProject}><FolderPlus size={16} /></IconButton></Tooltip>
       </div>
       {searchOpen && <TextField.Root ref={searchInput} type="search" size="2" aria-label={copy.searchWorkspace} placeholder={copy.searchWorkspace}
-        value={search} onChange={(event) => setSearch(event.target.value)}
+        value={search} onChange={(event) => { setSearch(event.target.value); setSearchRecentOpen(true) }}
         onKeyDown={event => {
           if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
           event.preventDefault()
@@ -208,21 +223,6 @@ export function ProjectSidebar({ projects, sessions, busySessionIds, addProject,
       </TextField.Root>}
       <div className="sidebar-session-list">
         <ErrorBox error={archive.error} />
-        {ungrouped.length > 0 && <section className="sidebar-project" aria-label={copy.ungrouped}>
-          <div className="sidebar-project-line">
-            <Button type="button" variant="ghost" className="sidebar-row sidebar-project-button"
-              aria-expanded={ungroupedOpen} aria-controls={ungroupedOpen ? prefix + 'ungrouped' : undefined}
-              onClick={() => {
-                if (needle) closeSearch()
-                setExpanded(state => ({ ...state, ungrouped: !ungroupedOpen }))
-              }}>
-              <MessageSquare size={16} /><span>{copy.ungrouped}</span>
-            </Button>
-            <IconButton type="button" variant="ghost" size="1" aria-label={copy.newUngrouped}
-              onClick={() => addProjectSession(null)}><SquarePen size={15} /></IconButton>
-          </div>
-          {ungroupedOpen && <div id={prefix + 'ungrouped'} className="sidebar-sessions">{sessionRows(ungrouped)}</div>}
-        </section>}
         {groups.map(({ project, items }) => {
           const open = isOpen(project.id)
           const sessionsId = prefix + project.id
@@ -269,7 +269,21 @@ export function ProjectSidebar({ projects, sessions, busySessionIds, addProject,
             </AnimatePresence>
           </section>
         })}
-        {!groups.length && !ungrouped.length && <p className="sidebar-empty">{needle ? copy.emptyWorkspaceSearch : copy.noProjects}</p>}
+        {!groups.length && !needle && <p className="sidebar-empty">{copy.noProjects}</p>}
+        {!groups.length && !recent.length && needle && <p className="sidebar-empty">{copy.emptyWorkspaceSearch}</p>}
+        {(!needle || recent.length > 0) && <section className="sidebar-recent" aria-label={copy.recentSessions}>
+          <h2>
+            <Button type="button" variant="ghost" className="sidebar-row sidebar-recent-toggle"
+              aria-expanded={showRecent} aria-controls={prefix + 'recent'}
+              onClick={() => needle ? setSearchRecentOpen(!showRecent) : set({ recentOpen: !showRecent })}>
+              <span>{copy.recentSessions}</span><ChevronDown size={14} aria-hidden="true" />
+            </Button>
+          </h2>
+          <div id={prefix + 'recent'} hidden={!showRecent}>
+            {showRecent && sessionRows(recent, true)}
+            {!recent.length && <p className="sidebar-empty">{copy.noSessions}</p>}
+          </div>
+        </section>}
       </div>
     </nav>
     {editing && <RenameSession session={editing} close={() => setEditing(undefined)} />}

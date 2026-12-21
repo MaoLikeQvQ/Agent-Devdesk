@@ -1,5 +1,5 @@
 import { attachmentContext, type PreparedAttachment } from "../domain/attachments.js";
-import type { WorkerAssignment, Attachment, QueuedMessage, BoardTask, ChatSession, MainDetail, MainMessage, RoleOverride, SessionPreferences } from "@agent-devdesk/contracts";
+import type { TrashedTask, WorkerAssignment, Attachment, QueuedMessage, BoardTask, ChatSession, MainDetail, MainMessage, RoleOverride, SessionPreferences } from "@agent-devdesk/contracts";
 import { resolveRoles, roleDifferences } from "../domain/roles.js";
 import { migrateActors } from "./role-migration.js";
 import Database from "better-sqlite3";
@@ -9,10 +9,11 @@ import { ExternalSkills } from "../resources/external-skills.js";
 import { UsageStore } from "./usage.js";
 import { ModelPrices, type PriceCatalog } from "../agent/model-prices.js";
 import { activeStates, AppError, defaultRoles, now } from "../domain/domain.js";
+import { planBlockers } from "../domain/plan-blockers.js";
 import type { Check, Message, ModelSettings, Project, Proposal, Role, RoleId, RoleRun, Skill, Task, TaskEvent, TaskQuestion } from "../domain/domain.js";
 
 type MainState = Pick<MainDetail, "scope" | "proposal" | "error">;
-type Collection = "workerResult" | "queued" | "session" | "chat" | "discussion" | "project" | "removedProject" | "task" | "run" | "check" | "message" | "proposal" | "question" | "skill" | "settings";
+type Collection = "trashedTask" | "workerResult" | "queued" | "session" | "chat" | "discussion" | "project" | "removedProject" | "task" | "run" | "check" | "message" | "proposal" | "question" | "skill" | "settings";
 type Connection = ModelSettings & { id: string; name: string };
 type Entry = { body: string };
 type EventEntry = Entry & { seq: number };
@@ -74,7 +75,7 @@ export class Store {
     this.put("settings", "usage_history_imported", "", true);
   }
 
-  private projectRecords<T>(kind: "session" | "task", projectId?: string) {
+  private projectRecords<T>(kind: "session" | "task" | "trashedTask", projectId?: string) {
     if (projectId !== undefined) {
       this.project(projectId);
       return this.list<T>(kind, projectId);
@@ -84,6 +85,20 @@ export class Store {
     return rows.map(row => JSON.parse(row.body) as T);
   }
   sessions(projectId?: string) { return this.projectRecords<ChatSession>("session", projectId); }
+  recentSessions(sessions: ChatSession[]) {
+    // Both histories append messages in order. Use the owner index to skip system notices
+    // without loading entire transcripts into each workspace snapshot.
+    const last = this.db.prepare(`SELECT json_extract(body, '$.createdAt') FROM records
+      WHERE kind=@kind AND owner=@owner AND json_extract(body, '$.role') != 'system'
+      AND EXISTS (SELECT 1 FROM records WHERE kind=@kind AND owner=@owner AND json_extract(body, '$.role')='user')
+      ORDER BY rowid DESC LIMIT 1`).pluck();
+    return sessions.flatMap(session => {
+      if (session.archived) return [];
+      const lastMessageAt = last.get(session.target === "task"
+        ? { kind: "message", owner: session.taskId } : { kind: "chat", owner: session.id }) as string | undefined;
+      return lastMessageAt ? [{ id: session.id, lastMessageAt }] : [];
+    });
+  }
   emptySessionIds() {
     const rows = this.db.prepare(`SELECT s.id FROM records s
       WHERE s.kind = 'session' AND json_extract(s.body, '$.target') = 'main'
@@ -100,6 +115,11 @@ export class Store {
   private saveSession(session: ChatSession) {
     // records.owner is NOT NULL. The empty owner is reserved for ungrouped conversations.
     return this.put("session", session.id, session.projectId ?? "", session);
+  }
+  setReplyTitle(id: string, name: string) {
+    const session = this.session(id);
+    if (session.projectId !== null || session.nameIsManual || session.name === name) return;
+    this.saveSession({ ...session, name, nameVersion: (session.nameVersion ?? 0) + 1 });
   }
   createSession(projectId: string | null, task?: Task) {
     if (projectId !== null) this.project(projectId);
@@ -204,11 +224,18 @@ export class Store {
     return project;
   }
   tasks(projectId?: string) { return this.projectRecords<Task>("task", projectId); }
-  boardTasks(): BoardTask[] {
+  trashedTasks(projectId?: string) { return this.projectRecords<TrashedTask>("trashedTask", projectId); }
+  planBlockers(task: Task) {
+    if (task.status !== "review" || !task.plan?.waiting) return;
+    return planBlockers(this.tasks(task.projectId), this.awaitingAnswerTaskIds()).get(task.id);
+  }
+  boardTasks(awaiting = this.awaitingAnswerTaskIds()): BoardTask[] {
     const latest = this.db.prepare(`SELECT json_extract(body, '$.text') AS text FROM task_events
-      WHERE task_id=? AND json_extract(body, '$.kind') IN ('agent.tool_started','agent.message_completed','task.status_changed','check.completed','question.pending','agent.started')
+      WHERE task_id=? AND json_extract(body, '$.kind') IN ('agent.retry_scheduled','agent.tool_started','agent.message_completed','task.status_changed','check.completed','question.pending','agent.started')
       ORDER BY seq DESC LIMIT 1`);
-    return this.tasks().map(task => {
+    const tasks = this.tasks();
+    const blockers = planBlockers(tasks, awaiting);
+    return tasks.map(task => {
       const runs = this.runs(task.id);
       const agents = [...new Map(runs.map(run => [run.workerId || run.questionOnly ? run.id : run.role, {
         runId: run.id, role: run.role, name: run.workerId ?? run.actor ?? run.config.name, running: run.status === "running", startedAt: run.startedAt,
@@ -216,8 +243,12 @@ export class Store {
       const checks = this.checks(task.id).filter(check => task.verificationId && check.verificationId === task.verificationId
         && check.sha === task.candidateSha && check.revision === task.revision);
       const results = [...new Map(checks.map(check => [check.kind, check.success])).values()];
+      const assignments = this.workerResults(task);
+      const workers = { total: assignments.length, completed: 0, failed: 0, blocked: 0, running: 0, cancelled: 0 };
+      for (const worker of assignments) if (worker.status !== "queued") workers[worker.status]++;
       const event = latest.get(task.id) as { text: string } | undefined;
-      return { ...task, goalHistory: undefined, activity: { agents, latest: (task.error || event?.text)?.slice(0, 200),
+      return { ...task, goalHistory: undefined, planBlockers: blockers.get(task.id),
+        activity: { agents, workers: workers.total ? workers : undefined, latest: (task.error || event?.text)?.slice(0, 200),
         passed: results.filter(Boolean).length, failed: results.includes(false) } };
     });
   }
@@ -226,8 +257,11 @@ export class Store {
   private workerScope(task: Task) {
     return [task.id, task.goalVersion ?? 1, task.revision].join("/");
   }
+  workerResults(task: Task) {
+    return this.list<WorkerAssignment>("workerResult", this.workerScope(task));
+  }
   completedWorkers(task: Task) {
-    return this.list<WorkerAssignment>("workerResult", this.workerScope(task)).filter(worker => worker.status === "completed");
+    return this.workerResults(task).filter(worker => worker.status === "completed");
   }
   runs(id: string) { return this.list<RoleRun>("run", id); }
   question(id: string) { return this.list<TaskQuestion>("question", id).find(item => item.status === "pending"); }
@@ -431,7 +465,9 @@ export class Store {
         for (const worker of patch.team.workers) this.put("workerResult", scope + "/" + worker.id, scope, worker);
       }
       if (task.originMainSessionId && previous.status !== task.status) {
-        const notice = task.status === "delivered" ? "已合入 " + task.mergeSha?.slice(0, 8)
+        const notice = task.plan && !task.plan.integration && task.status === "ready" ? "候选已通过，等待方案集成"
+          : task.status === "delivered" && task.plan?.deliveredIn ? "已随方案交付 " + task.plan.deliveredIn.slice(0, 8)
+          : task.status === "delivered" ? "已合入 " + task.mergeSha?.slice(0, 8)
           : task.status === "ready" && task.deliveryPolicy?.approval !== "auto" ? "验收通过，等待合入"
           : task.status === "failed" ? "需要处理，" + task.error : undefined;
         if (notice) this.chat(task.originMainSessionId, "system", task.title + " · " + notice, task.id);
@@ -452,15 +488,22 @@ export class Store {
 
   detail(id: string) {
     const task = this.task(id);
-    return { task, runs: this.runs(id), events: this.events(id), messages: this.messages(id), proposal: task.planHash ? this.proposal(id, task.revision) : undefined, proposalHistory: this.proposalHistory(id), question: this.question(id), checks: this.checks(id) };
+    return { task, planBlockers: this.planBlockers(task), workerResults: this.workerResults(task),
+      runs: this.runs(id), events: this.events(id), messages: this.messages(id), proposal: task.planHash ? this.proposal(id, task.revision) : undefined, proposalHistory: this.proposalHistory(id), question: this.question(id), checks: this.checks(id) };
   }
 
   recover() {
-    for (const task of this.tasks()) {
+    const tasks = this.tasks();
+    for (const task of tasks) {
       const question = this.question(task.id);
       if (question) this.saveQuestion({ ...question, status: "cancelled" });
       for (const run of this.runs(task.id)) {
         if (run.status === "running") this.saveRun({ ...run, status: "interrupted", endedAt: now() });
+      }
+      if (task.plan && task.status === "review" && task.plan.dependsOn.every(key =>
+          tasks.some(item => item.plan?.id === task.plan!.id && item.plan?.key === key && item.status === "ready"))) {
+        this.update(task.id, { status: "interrupted", resumeAt: "implement", plan: { ...task.plan, waiting: false } },
+          "方案已确认，服务重启后可继续实施");
       }
       if (!activeStates.has(task.status)) continue;
       for (const worker of task.team?.workers ?? []) {

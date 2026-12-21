@@ -502,6 +502,73 @@ function responsesCall(name: string, raw: string, delta?: string, completed = ra
       output: [{ ...item, arguments: completed }], usage: { input_tokens: 1, output_tokens: 1 } } });
 }
 
+const responseDraft = (text: string) => response("openai-responses", text).split("event: response.output_item.done")[0];
+function responsesDisconnect(draft: string) {
+  return responseDraft(draft) +
+    event("response.failed", { type: "response.failed", response: { status: "failed", error: {
+      code: "stream_error", message: "stream error: stream disconnected before completion: stream closed before response.completed",
+    } } });
+}
+
+it.for(["worker", "taskLead", "main"] as const)(
+  "recovers %s Responses after a completed tool and replaces the interrupted draft", async (role, test) => {
+    const f = await streamFixture(test, "openai-responses");
+    const execution = await f.makeActor(role);
+    const { sessionId } = execution.actor.record;
+    const snapshots: string[] = [];
+    f.store.onDelta(delta => { if (delta.snapshot) snapshots.push(delta.text); });
+    const run = role === "main" ? execution.actor.run("hello", "followUp", undefined, {
+      started() {}, userMessageId: f.store.message(sessionId, "user", "hello").id,
+    }) : execution.run();
+    reply(await f.request(0), responsesCall("count_once", "{}"));
+    reply(await f.request(1), responsesDisconnect("unfinished draft"));
+    const retry = await f.request(2);
+    expect(f.store.currentChatText(sessionId)).toBeUndefined();
+    expect(JSON.stringify(f.requests[2]!.body)).toContain("function_call_output");
+    expect(JSON.stringify(f.requests[2]!.body)).not.toContain("unfinished draft");
+    reply(retry, response("openai-responses", "complete"));
+    await expect(run).resolves.toBe("complete");
+    expect(f.edits).toBe(1);
+    if (role !== "main") {
+      const { attempts, phases } = execution.activity();
+      expect(attempts).toMatchObject([
+        { outcome: "tool_use" }, { outcome: "disconnect" }, { outcome: "stop", retryOf: attempts[1]!.id },
+      ]);
+      expect(phases).toMatchObject([{ kind: "sdk_retry", outcome: "completed" }]);
+    }
+    if (role !== "worker") {
+      expect(snapshots).toEqual([""]);
+      expect(f.store.messages(sessionId).filter(m => m.role === "assistant").map(m => m.content)).toEqual(["complete"]);
+    }
+  },
+);
+
+it("discards the interrupted Responses draft when the socket closes without a gateway error", async test => {
+  const f = await streamFixture(test, "openai-responses");
+  const lead = await f.makeActor("taskLead");
+  const run = lead.run();
+  const first = await f.request(0);
+  first.writeHead(200, { "content-type": "text/event-stream" });
+  first.write(responseDraft("interrupted"));
+  await eventually(() => lead.activity().attempts[0]?.firstProgressKind === "text");
+  first.destroy();
+  reply(await f.request(1), response("openai-responses", "finished"));
+  await expect(run).resolves.toBe("finished");
+  expect(f.store.messages(lead.actor.record.sessionId).map(m => m.content)).toEqual(["finished"]);
+});
+
+it("fails a repeatedly interrupted Responses request at the SDK limit and preserves only the final draft", async test => {
+  const f = await streamFixture(test, "openai-responses");
+  const lead = await f.makeActor("taskLead");
+  const run = lead.run();
+  reply(await f.request(0), responsesDisconnect("superseded draft"));
+  reply(await f.request(1), responsesDisconnect("final partial"));
+  await expect(run).rejects.toMatchObject({ code: "MODEL_FAILED", message: expect.stringContaining("stream disconnected") });
+  expect(f.requests).toHaveLength(2);
+  expect(lead.activity().attempts).toMatchObject([{ outcome: "disconnect" }, { outcome: "disconnect" }]);
+  expect(f.store.messages(lead.actor.record.sessionId).map(m => m.content)).toEqual(["final partial"]);
+});
+
 it.for(["final only", "overwritten", "different output"] as const)(
   "checks final Responses arguments after a disconnect (%s)", async (mode, test) => {
     const f = await streamFixture(test, "openai-responses");

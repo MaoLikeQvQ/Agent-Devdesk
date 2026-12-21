@@ -4,11 +4,12 @@ import { DeliveryDetails } from './delivery-details'
 import { GoalVersion, Team } from './coordination'
 import { PreviewControls } from '../previews/PreviewControls'
 import { Button, Tabs } from '@radix-ui/themes'
-import { Archive, ArrowLeft, CheckCheck, CheckCircle2, ChevronDown, ClipboardList, CodeXml, GitBranch, GitMerge, Image, MessageSquare, Play, RotateCcw, Settings2, Square, TriangleAlert } from 'lucide-react'
+import { Archive, ArrowLeft, CheckCheck, CheckCircle2, ChevronDown, ChevronRight, ClipboardList, CodeXml, GitBranch, GitMerge, Image, MessageSquare, Play, RotateCcw, Settings2, Square, TriangleAlert } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { api } from '../../shared/api/client'
 import { desktop } from '../../shared/platform/desktop'
-import type { TaskTab } from '../workbench/workbench-state'
+import { useUi, type TaskTab } from '../workbench/workbench-state'
+import { boardStatusLabel } from '../task-board/task-sections'
 import { actionLabel, copy, date, displayCheck, displayRole } from '../../shared/i18n/zh-CN'
 import { activeStatuses, isMerged, type Check, type Detail, type Project, type TaskAction } from '../../shared/api/types'
 import { Code } from '../editor/task-code'
@@ -17,7 +18,8 @@ import { useTask, useTaskAction } from '../../shared/api/tasks'
 import { RunHistory } from '../session/run-history'
 import { Plan } from './plan'
 import { TaskReviewSummary } from './review-summary'
-import { Empty, ErrorBox, Loading, LoadingLabel, Modal, Status } from '../../shared/ui/ui'
+import { BoardStatusBadge, TaskPlan, TrashTaskButton } from '../task-board/task-card'
+import { Empty, ErrorBox, Loading, LoadingLabel, Modal } from '../../shared/ui/ui'
 
 const tabs = [
   { value: 'plan', label: copy.plan, icon: ClipboardList },
@@ -102,7 +104,7 @@ function CheckCard({ check, task }: { check: Check; task: Detail['task'] }) {
 function Acceptance({ detail }: { detail: Detail }) {
   const { task, checks } = detail
   const hasConfiguration = task.testCommand || task.previewCommand || task.browserSteps?.length
-  const editable = !!hasConfiguration && !activeStatuses.includes(task.status) && !isMerged(task)
+  const editable = !(task.plan && !task.plan.integration && task.status === 'ready') && !!hasConfiguration && !activeStatuses.includes(task.status) && !isMerged(task)
   const [showConfig, setShowConfig] = useState(false)
   return <section className="panel">
     <div className="panel-heading"><h2><CheckCheck size={18} />{copy.checkResults}</h2>
@@ -140,6 +142,7 @@ export function TaskDetails({ id, project, initialTab = 'plan', onBack, onOpenSe
   const [tab, setTab] = useState(initialTab)
   const [confirm, setConfirm] = useState<{ name: 'approve' | 'merge' | 'refresh'; goalVersion: number; revision: number; candidateSha?: string; verificationId?: string; targetSha?: string }>()
   const detail = useTask(id)
+  const openTask = useUi(state => state.openTask)
   const action = useTaskAction(id, (name) => {
     setConfirm(undefined)
     if (name === 'plan' || name === 'approve' || name === 'resume') setTab('execution')
@@ -149,6 +152,7 @@ export function TaskDetails({ id, project, initialTab = 'plan', onBack, onOpenSe
 
   const data = detail.data
   const task = data?.task
+  const member = task?.plan && !task.plan.integration
   const active = task && activeStatuses.includes(task.status)
   const delivery = useQuery({
     queryKey: ['delivery', id, task?.candidateSha, task?.updatedAt],
@@ -161,19 +165,20 @@ export function TaskDetails({ id, project, initialTab = 'plan', onBack, onOpenSe
   const currentRun = data?.runs.findLast((run) => !run.endedAt && run.status === 'running')
   const buttons: { name: TaskAction; primary: boolean; label?: string }[] = []
   if (task?.status === 'draft') buttons.push({ name: 'plan', primary: true })
-  if (task?.status === 'review') {
-    buttons.push({ name: 'plan', primary: false, label: copy.regeneratePlan }, { name: 'approve', primary: true })
+  if (task?.status === 'review' && !task.plan?.waiting) {
+    if (!task.plan) buttons.push({ name: 'plan', primary: false, label: copy.regeneratePlan })
+    buttons.push({ name: 'approve', primary: true })
   }
   if (active && task.status !== 'cancelling') buttons.push({ name: 'cancel', primary: false })
   const mergedRetry = task?.mergeSha && (task.status === 'failed' || task.status === 'interrupted')
   if (mergedRetry || (task?.status === 'delivered' && task.mergeSha && task.archivePath)) {
     buttons.push(data?.rechecking ? { name: 'cancel', primary: false } : { name: 'verify', primary: !!mergedRetry, label: copy.recheckMerged })
   }
-  if (task?.status === 'ready' && !task.mergeSha) {
+  if (!member && task?.status === 'ready' && !task.mergeSha) {
     buttons.push({ name: 'verify', primary: false })
     if (!moved && (!task.deliveryPolicy || (task.verificationId && task.candidateSha))) buttons.push({ name: 'merge', primary: true })
   }
-  if (moved && !active && task && !isMerged(task)) buttons.push({ name: 'refresh', primary: true })
+  if (!member && moved && !active && task && !isMerged(task)) buttons.push({ name: 'refresh', primary: true })
   if (!mergedRetry && (task?.status === 'failed' || task?.status === 'interrupted')) {
     if (task.archivePath) buttons.push({ name: 'verify', primary: !moved && task.resumeAt === 'verify' })
     if (task.archivePath && task.resumeAt !== 'implement') buttons.push({ name: 'repair', primary: false })
@@ -200,7 +205,7 @@ export function TaskDetails({ id, project, initialTab = 'plan', onBack, onOpenSe
   return <div className="page detail-page">
     <div className="back-row" data-tauri-drag-region={desktop.dragRegion}>
       <Button variant="ghost" className="button button-ghost" autoFocus onClick={onBack}><ArrowLeft size={16} />{onOpenSession ? copy.backToBoard : copy.close}</Button>
-      {task && <Status status={task.status} />}
+      {task && <BoardStatusBadge task={{ ...task, planBlockers: data?.planBlockers }} awaitingAnswer={!!data?.question} />}
       {onOpenSession && <Button type="button" variant="ghost" className="detail-session" onClick={onOpenSession}><MessageSquare size={15} />{copy.openTaskSession}</Button>}
     </div>
     {detail.isPending && <Loading />}
@@ -209,7 +214,9 @@ export function TaskDetails({ id, project, initialTab = 'plan', onBack, onOpenSe
       <div className="page-heading task-heading">
         <div><h1>{task.title}</h1><div className="heading-meta">
           {project && <span><GitBranch size={14} />{project.name}{(task.targetBranch || project.branch) && ' / ' + (task.targetBranch || project.branch)}</span>}
-          {task.deliveryPolicy && <span>{copy.approvalMode[task.deliveryPolicy.approval]}</span>}
+          <TaskPlan plan={task.plan} />
+          {task.deliveryPolicy && <span>{member ? copy.planDelivery : copy.approvalMode[task.deliveryPolicy.approval]}</span>}
+          {task.plan?.deliveredIn && <span>{copy.planIntegrated} · {task.plan.deliveredIn.slice(0, 8)}</span>}
           {task.verification && <span>{copy.verificationMode[task.verification]}</span>}
           {currentRun && <span>{copy.taskRole} {displayRole(currentRun.role)}</span>}
           <span>{copy.updated} {date(task.updatedAt)}</span>
@@ -223,8 +230,17 @@ export function TaskDetails({ id, project, initialTab = 'plan', onBack, onOpenSe
               <Icon size={16} />{label ?? actionLabel[name]}
             </Button>
           })}
+          <TrashTaskButton id={task.id} disabled={action.isPending} />
         </div>
       </div>
+      {!!data.planBlockers?.length && <section className="plan-blockers">
+        <h2>{copy.planNeedsAction}</h2>
+        {data.planBlockers.map(blocker => <Button key={blocker.id} type="button" variant="ghost"
+          onClick={() => openTask(blocker.id, 'execution')}>
+          <span>{blocker.title} · {blocker.key}</span>
+          <span>{boardStatusLabel[blocker.reason]}<ChevronRight size={14} aria-hidden="true" /></span>
+        </Button>)}
+      </section>}
       {['ready', 'failed', 'interrupted'].includes(task.status) && <TaskReviewSummary detail={data}
         target={targetUnavailable ? undefined : delivery.data?.targetSha} moved={moved} openChecks={() => setTab('acceptance')} />}
       {task.goal && <TaskGoal key={task.id} goal={task.goal} />}
@@ -241,7 +257,7 @@ export function TaskDetails({ id, project, initialTab = 'plan', onBack, onOpenSe
           )}
         </Tabs.List>
         <Tabs.Content value="plan" className="task-tab"><Plan key={task.goalVersion ?? 1} detail={data} /></Tabs.Content>
-        <Tabs.Content value="execution" className="task-tab"><Team task={task} expanded /><RunHistory detail={data} /></Tabs.Content>
+        <Tabs.Content value="execution" className="task-tab"><Team task={task} results={data.workerResults} expanded /><RunHistory detail={data} /></Tabs.Content>
         <Tabs.Content value="code" className="task-tab"><Code task={task} projectPath={project?.path} /></Tabs.Content>
         <Tabs.Content value="acceptance" className="task-tab"><Acceptance key={task.goalVersion ?? 1} detail={data} /></Tabs.Content>
         <Tabs.Content value="archive" className="task-tab"><ArchiveView detail={data} project={project} /></Tabs.Content>

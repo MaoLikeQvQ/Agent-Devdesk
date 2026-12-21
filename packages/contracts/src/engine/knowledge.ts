@@ -5,6 +5,7 @@ export const knowledgeSettingsSchema = z
   .object({
     enabled: z.boolean(),
     recall: z.boolean(),
+    shareChecks: z.boolean().optional(),
     modelPolicy: z.enum(["off", "local", "configured"]),
     learningModel: z.string().min(1).nullable(),
     answerModel: z.string().min(1).nullable(),
@@ -54,6 +55,11 @@ export type KnowledgeHit = {
   roles: Role[];
   status: "active" | "conflict" | "disabled" | "pending";
   outcome?: "success" | "failure" | "unknown";
+  experience?: boolean;
+  autoCheck?: boolean;
+  reviewAt?: string;
+  expiresAt?: string;
+  lastVerifiedAt?: string;
   source: KnowledgeSource;
   updatedAt: string;
 };
@@ -75,6 +81,7 @@ export const knowledgeSearchSchema = z
     topic: z.string().max(500).optional(),
     taskId: z.string().max(150).optional(),
     history: z.boolean().optional(),
+    view: z.enum(["user", "project", "experience", "review"]).optional(),
     offset: z.number().int().min(0).max(1000000).optional(),
   })
   .strict();
@@ -135,6 +142,19 @@ export const knowledgeMutationSchema = z.discriminatedUnion("action", [
     kind: z.enum(["qa", "preference", "fact", "decision", "procedure"]),
   }),
   knowledgeEditSchema.extend({ action: z.literal("edit"), id: z.string(), expectedVersion: z.number().int() }),
+  knowledgeEditSchema.extend({
+    action: z.literal("publishExperience"),
+    id: z.string(),
+    expectedVersion: z.number().int(),
+  }),
+  z.strictObject({
+    action: z.literal("schedule"),
+    id: z.string(),
+    expectedVersion: z.number().int(),
+    reviewAt: z.iso.datetime().nullable(),
+    expiresAt: z.iso.datetime().nullable(),
+  }),
+  z.strictObject({ action: z.literal("verify"), id: z.string(), expectedVersion: z.number().int() }),
   z
     .object({
       action: z.enum(["disable", "restore", "forget", "summarize"]),

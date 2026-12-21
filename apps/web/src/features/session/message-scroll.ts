@@ -2,6 +2,58 @@ export type ScrollPosition = Pick<HTMLElement, 'scrollTop' | 'clientHeight'>
 type Viewport = ScrollPosition & Pick<HTMLElement, 'scrollHeight'>
 export type ScrollChange = 'scroll' | 'update' | 'jump'
 
+// 回看时，前面的消息换行会改变当前文字对应的 scrollTop。记录可见行中的
+// 一个字符，即使一整条长回复超过一屏，也能在分栏变宽或变窄后找到同一行。
+function readingPosition(viewport: HTMLElement) {
+  if (viewport.scrollTop <= 0) return
+  const box = viewport.getBoundingClientRect()
+  const x = box.left + box.width / 2
+  for (const offset of [12, 40, 68]) {
+    const y = box.top + offset
+    if (y >= box.bottom) break
+    const caret = document.caretPositionFromPoint?.(x, y)
+    const range = caret ? document.createRange() : document.caretRangeFromPoint?.(x, y)
+    if (caret && range) {
+      range.setStart(caret.offsetNode, caret.offset)
+      range.collapse(true)
+    }
+    if (!range || range.startContainer.nodeType !== Node.TEXT_NODE || !viewport.contains(range.startContainer)) continue
+    const rect = range.getBoundingClientRect()
+    if (rect.height) return { range, top: rect.top - box.top }
+  }
+}
+
+export function preserveReadingPosition(viewport: HTMLElement) {
+  let anchor = readingPosition(viewport)
+  let width = viewport.clientWidth
+  let top = viewport.scrollTop
+  const onScroll = () => {
+    // 跳过下方位置校正触发的滚动，连续拖动期间始终跟踪同一个字符。
+    if (viewport.scrollTop === top || viewport.clientWidth !== width) return
+    top = viewport.scrollTop
+    anchor = readingPosition(viewport)
+  }
+  const observer = new ResizeObserver(() => {
+    if (!viewport.clientWidth || viewport.clientWidth === width) return
+    width = viewport.clientWidth
+    if (anchor) {
+      const rect = anchor.range.getBoundingClientRect()
+      if (rect.height) {
+        viewport.scrollTop += rect.top - viewport.getBoundingClientRect().top - anchor.top
+        top = viewport.scrollTop
+        return
+      }
+    }
+    anchor = readingPosition(viewport)
+  })
+  observer.observe(viewport)
+  viewport.addEventListener('scroll', onScroll)
+  return () => {
+    observer.disconnect()
+    viewport.removeEventListener('scroll', onScroll)
+  }
+}
+
 // null 表示用户正在回看，只有滚到底部或主动跳转才恢复跟随。
 export function messageScrollTop(viewport: Viewport, lastBottom: ScrollPosition | null, change: ScrollChange) {
   if (change === 'update' && lastBottom === null) return null
@@ -13,6 +65,9 @@ export function messageScrollTop(viewport: Viewport, lastBottom: ScrollPosition 
   // scrollTop 可以有小数，另外两个高度是整数。
   if (bottom - scrollTop < 1) return scrollTop
   if (!lastBottom) return null
+
+  // 连续换行时，上一次跟随产生的 scroll 可能在下一次布局之后才送达。
+  if (scrollTop === lastBottom.scrollTop) return bottom
 
   // WebKit 扩大视口时可能先对齐旧内容的底部，再重排表格并触发 ResizeObserver。
   const previousEnd = lastBottom.scrollTop + lastBottom.clientHeight

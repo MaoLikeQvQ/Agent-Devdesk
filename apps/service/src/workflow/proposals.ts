@@ -24,7 +24,7 @@ export function assertProposal(task: Task, reviewed: Proposal | undefined, folde
 export async function assertPlanningFiles(task: Task, signal: AbortSignal) {
   const cwd = task.worktree!;
   await checkTaskBranch(task, signal);
-  if (await git(cwd, ["rev-parse", "HEAD"], signal) !== task.baseSha) {
+  if (await git(cwd, ["rev-parse", "HEAD"], signal) !== (task.plan?.inputSha ?? task.baseSha)) {
     throw new AppError(409, "PLAN_BASE_CHANGED", "规划工作区的分支或基线提交已改变，请先核对");
   }
   const files = await git(cwd, ["status", "--porcelain=v1", "--no-renames", "-z", "-uall"], signal, 2_000_000);

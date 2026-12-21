@@ -9,6 +9,7 @@ import { Workflow } from "./workflow/workflow.js";
 import { initializeAgentProcessEnvironment } from "./engine/agent-environment.js";
 import { checkSystemGit } from "./engine/git-executor.js";
 import { createApi } from "./http/api.js";
+import { TaskAwake } from "./task-awake.js";
 
 function processAlive(pid: number) {
   try {
@@ -104,12 +105,15 @@ async function main() {
       gitReady = undefined;
       throw error;
     }));
+    const taskAwake = new TaskAwake(message => app.log.warn(message));
+    workflow.taskAwake = taskAwake;
     // Warm the catalog without delaying the desktop readiness signal.
     void store.externalSkills.refresh().catch(() => app.log.warn("全局技能发现未完成，请在设置中刷新"));
     const usageImport = new AbortController();
     let restoredUsage: Promise<void> | undefined;
     let stopping: Promise<void> | undefined;
     const shutdown = () => stopping ??= (async () => {
+      taskAwake.close();
       usageImport.abort();
       try { await Promise.all([workflow.close(), app.close(), restoredUsage]); }
       finally {

@@ -91,7 +91,7 @@ function FileEditor({ task, path }: { task: Task; path: string }) {
       void client.invalidateQueries({ queryKey: ['changes', task.id] })
     }
   })
-  const workspaceLocked = !task.worktree || activeStatuses.includes(task.status) || isMerged(task) || task.status === 'review'
+  const workspaceLocked = !!(task.plan && !task.plan.integration && task.status === 'ready') || !task.worktree || activeStatuses.includes(task.status) || isMerged(task) || task.status === 'review'
   const readonly = workspaceLocked || save.isPending
   const content = draft?.content ?? file.data?.content
   const conflicting = (draft && file.data?.version !== draft.version) || (save.error instanceof ApiError && save.error.code === 'FILE_CHANGED')

@@ -78,3 +78,16 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~
+
+## Markdown 流式显示与文件预览
+
+下列依赖均以 npm 发布包接入，沿用各包附带的 MIT 许可，未修改上游源码。工作台的分块缓存、文字显示节奏、主题适配、图表工具和预览切换位于 `src/shared/ui/markdown*` 和 `src/features/runtime/views/files.tsx`。
+
+| 来源 | 版本 | 用途 |
+| --- | --- | --- |
+| [react-markdown](https://github.com/remarkjs/react-markdown) | 10.1.0 | 保留原有 React 渲染入口 |
+| [unified](https://github.com/unifiedjs/unified) 和 [remark-parse](https://github.com/remarkjs/remark/tree/main/packages/remark-parse) | 11.0.5、11.0.0 | 识别流式正文的块边界 |
+| [remark-math](https://github.com/remarkjs/remark-math/tree/main/packages/remark-math) 和 [KaTeX](https://github.com/KaTeX/KaTeX) | 6.0.0、0.16.47 | 解析和排版行内、独立公式 |
+| [Mermaid](https://github.com/mermaid-js/mermaid) | 11.17.2 | 按需生成本地图表 |
+| [Shiki](https://github.com/shikijs/shiki) | 4.7.0 | 使用 JavaScript 正则引擎按语言加载语法高亮 |
+| [@types/hast](https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/hast) | 3.0.5 | 开发期语法树类型 |

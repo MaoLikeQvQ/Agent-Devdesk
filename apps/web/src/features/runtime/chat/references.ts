@@ -32,13 +32,14 @@ export function triggerAt(draft: Draft, caret: number) {
 // Use the post-edit caret to disambiguate repeated text. A reference is never
 // inferred from a label, and edits inside its span unlink it.
 export function editText(draft: Draft, text: string, caret: number) {
+  if (!draft.references?.length) return { ...draft, text, references: [] as ChatReference[] }
   const old = draft.text
   const delta = text.length - old.length
   let start = 0
   const end = caret - delta
   while (start < Math.min(caret, end) && old[start] === text[start]) start++
   const references: ChatReference[] = []
-  for (const ref of draft.references ?? []) {
+  for (const ref of draft.references) {
     if (ref.end <= start) references.push(ref)
     else if (ref.start >= end && text.slice(ref.start + delta, ref.end + delta) === referenceLabel(ref)) {
       references.push({ ...ref, start: ref.start + delta, end: ref.end + delta })

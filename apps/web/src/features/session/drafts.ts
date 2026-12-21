@@ -7,6 +7,10 @@ export type Draft = { text: string; files: File[]; references?: ChatReference[] 
 const empty: Draft = { text: '', files: [] }
 export const useDrafts = create<Record<string, Draft>>(() => ({}))
 
+export function clearDraft(id: string, sent: Draft) {
+  if (useDrafts.getState()[id] === sent) useDrafts.setState({ [id]: empty })
+}
+
 export function useDraft(id: string) {
   const draft = useDrafts(state => state[id] ?? empty)
   const update = (patch: Partial<Draft>) => useDrafts.setState(state => ({ [id]: { ...(state[id] ?? empty), ...patch } }))
@@ -15,9 +19,7 @@ export function useDraft(id: string) {
     save: (next: Draft) => useDrafts.setState({ [id]: next }),
     edit: (text: string) => update({ text }),
     setFiles: (files: File[]) => update({ files }),
-    clear: (sent: Draft) => {
-      if (useDrafts.getState()[id] === sent) useDrafts.setState({ [id]: empty })
-    },
+    clear: (sent: Draft) => clearDraft(id, sent),
   }
 }
 

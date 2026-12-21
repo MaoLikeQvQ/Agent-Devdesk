@@ -16,7 +16,7 @@ interface UsageRecord extends UsageIdentity { splitSummary?: boolean; sessionId:
 export function recordModelUsage(store: Store, record: UsageRecord) {
   // Price each request before aggregation. Later model changes must not reprice history.
   const { usd, longContext } = quoteRequest(record, record);
-  store.raw.prepare(`INSERT OR IGNORE INTO project_model_usage
+  return store.raw.prepare(`INSERT OR IGNORE INTO project_model_usage
     (sessionId, entryId, executionId, taskId, identity, provider, modelId, input, output, cacheRead, cacheWrite, estimatedUsd, longContext)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(record.sessionId, record.entryId, record.executionId, record.taskId,
       usageIdentity(record), record.provider, record.modelId, record.input, record.output, record.cacheRead, record.cacheWrite,
@@ -36,6 +36,7 @@ export class ProjectUsageCollector {
     this.switches.set(entryId, identity);
   }
   sample() {
+    let added = 0;
     const entries = this.session.getEntries();
     const insert = this.store.raw.transaction(() => {
       let active: UsageIdentity | undefined = this.identity;
@@ -58,12 +59,14 @@ export class ProjectUsageCollector {
         if (!usage || !active || provider !== active.provider || model !== active.modelId) continue;
         const values = [usage.input, usage.output, usage.cacheRead, usage.cacheWrite];
         if (!values.every(n => Number.isFinite(n) && n >= 0) || !values.some(n => n > 0)) continue;
-        recordModelUsage(this.store, { ...active, splitSummary: isSplitSummary(entry), sessionId: this.session.getSessionId(), entryId: entry.id,
+        const saved = recordModelUsage(this.store, { ...active, splitSummary: isSplitSummary(entry), sessionId: this.session.getSessionId(), entryId: entry.id,
           executionId: this.executionId, taskId: this.taskId, input: usage.input, output: usage.output,
           cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite });
+        if (saved.changes) added += values.reduce((total, count) => total + count, 0);
       }
     });
     insert();
+    return added;
   }
 }
 
@@ -79,7 +82,7 @@ export function sessionModelUsage(store: Store, sessionId: string) {
     CASE WHEN COUNT(u.estimatedUsd) = COUNT(*) THEN SUM(u.estimatedUsd) END estimatedUsd,
     SUM(u.longContext) longContextRequests
     FROM project_model_usage u JOIN executions e ON u.executionId = e.id
-    WHERE e.sessionId = ? AND e.role != 'worker' HAVING COUNT(*) > 0`).get(sessionId) as Omit<Aggregate, "unpricedTokens"> | undefined;
+    WHERE e.sessionId = ? AND (e.role != 'worker' OR e.taskId IS NULL) HAVING COUNT(*) > 0`).get(sessionId) as Omit<Aggregate, "unpricedTokens"> | undefined;
   if (!row) return;
   const { input, output, cacheRead, cacheWrite, estimatedUsd, longContextRequests } = row;
   return {

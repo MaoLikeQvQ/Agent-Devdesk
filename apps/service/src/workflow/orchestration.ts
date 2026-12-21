@@ -75,6 +75,12 @@ export async function validateAssignments(cwd: string, input: unknown, completed
   pending: WorkerAssignment[] = []): Promise<WorkerAssignment[]> {
   const workers = parseAssignments(input);
   validatePoolEntries(workers, pending);
+  for (const worker of workers) {
+    if (completed.some(item => item.status === "completed" && item.id === worker.id &&
+        item.goal === worker.goal && item.assignment === ("assignment" in worker ? worker.assignment : undefined))) {
+      throw new AppError(409, "WORKER_COMPLETED", "该分工已有完成回报。先用 read_scope 核对产物，确需修复请另用新编号并引用前置分工");
+    }
+  }
   const ids = new Set(workers.map(worker => worker.id));
   const available = new Set(completed.filter(item => item.status === "completed").map(item => item.id));
   for (const item of pending) {

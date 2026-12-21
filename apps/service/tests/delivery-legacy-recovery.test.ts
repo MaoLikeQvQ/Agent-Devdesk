@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { Runtime } from "../src/engine/runtime.js";
 import { Store, newId, now } from "../src/engine/store.js";
-import { controlledFactory, invoke, toolData, waitFor, type Behavior } from "./fakes.js";
+import { controlledFactory, invoke, toolData, type Behavior } from "./fakes.js";
 import { exec, gitProject, integrationInput, taskFixture, tempDir, testConfig, writeFixturePlan } from "./helpers.js";
 
 const cleanup: (() => Promise<void>)[] = [];
@@ -97,18 +97,20 @@ require('node:http').createServer((_, res) => res.writeHead(200, {'Content-Type'
       }
       open();
     },
-    async waitStatus(expected: string) {
-      await waitFor(() => {
-        const task = store.task(id);
-        if (task.status === "failed" && expected !== "failed") throw new Error(task.pauseReason ?? task.phase);
-        return task.status === expected && !runtime.scope(id).job;
-      }, 25_000);
+    async waitStatus(expected: "failed" | "paused" | "completed") {
+      // resume installs the job synchronously. Let the test deadline cover the
+      // whole recovery, including Git checks, preview and browser verification.
+      const scope = runtime.scope(id);
+      await scope.job;
+      const task = store.task(id);
+      expect(task.status, task.pauseReason ?? task.phase).toBe(expected);
+      expect(scope.job).toBeUndefined();
     },
   };
 }
 
 it("after SQLite reopen, only synchronizes an actual previous write and requires new Web proof with durable evidence", async () => {
-  let release = false;
+  const firstFailure = Promise.withResolvers<void>();
   let retry = false;
   const f = await fixture("interrupted", async (input, text, actorSignal) => {
     if (input.role !== "taskLead") return "";
@@ -123,7 +125,7 @@ it("after SQLite reopen, only synchronizes an actual previous write and requires
       const failed = toolData<CheckReceipt>(await call("run_check", { name: "First official test failed", command: "exit 1" }));
       expect(failed).toMatchObject({ phase: "integrated", exitCode: 1 });
       await expect(call("finish_task", { summary: "No success" })).rejects.toMatchObject({ code: "DELIVERY_NOT_READY" });
-      release = true;
+      firstFailure.resolve();
       await new Promise<void>(resolve => actorSignal.addEventListener("abort", () => resolve(), { once: true }));
       return "";
     }
@@ -192,7 +194,8 @@ it("after SQLite reopen, only synchronizes an actual previous write and requires
   await git(f.project, "switch", "-c", "unrelated-checkout", target);
   const apply = vi.spyOn(f.runtime.runner, "applyBranch");
   await f.runtime.resume(f.id);
-  await waitFor(() => release);
+  await Promise.race([firstFailure.promise, f.runtime.scope(f.id).job]);
+  expect(f.runtime.scope(f.id).job, f.store.task(f.id).pauseReason ?? "Task stopped before the first failed check").toBeDefined();
   expect(apply.mock.calls.map(args => args[3])).toEqual([`codex/${f.id.toLowerCase()}`]);
   expect(f.store.task(f.id).changeRoot).toContain(`/archive/${f.record.candidate.archiveName}`);
   expect(f.store.task(f.id)).toMatchObject({ status: "running", commitSha: f.merge, result: null });

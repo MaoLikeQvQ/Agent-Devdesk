@@ -32,15 +32,6 @@
   padding-block: 4px;
 }
 
-.runtime-chat .composer-actions > small {
-  margin-inline-start: auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--secondary);
-}
-
 .runtime-chat .runtime-reply-log { width: 100%; }
 .runtime-reply-log ol {
   list-style: decimal;

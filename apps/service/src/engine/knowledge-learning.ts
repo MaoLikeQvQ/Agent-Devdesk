@@ -3,37 +3,14 @@ import type Database from "better-sqlite3";
 import type { Role } from "@agent-devdesk/contracts/engine/contracts.js";
 import type { KnowledgeSource } from "@agent-devdesk/contracts/engine/knowledge.js";
 import { currentSource, readEvents, readLearningInput, sensitive, type InputRef } from "./knowledge-events.js";
+import { bypassesControls, explicitStatements, statements, statementTopic } from "./knowledge-statements.js";
+import { personalPreference } from "./knowledge-preferences.js";
 import type { Extraction, LearningHooks } from "./knowledge-types.js";
 import type { Store } from "./store.js";
 
 type SummaryRef = { type: "summary"; topic: string; roles: Role[]; taskId?: string };
 type Job = { id: string; pointer: string; attempts: number };
 type Cursor = { afterSeq: number; enabledAfter: number };
-const transient =
-  /这次|本次|这一次|此次|今天|暂[时且]|临时|先用|先试|暂不|看看|试试|建议|假设|也许|如果|例如|比如|[？?]|\b(?:for now|this time|maybe|temporar(?:y|ily))\b/i;
-const preference =
-  /以后|今后|始终|一直|默认|务必|记住|请记|偏好|统一|每次|一律|不再|必须|禁止|不得|\b(?:always|never|remember|prefer)\b/i;
-const configured = /(?:这个|本|当前)项目(?:已经|已|现在)?(?:改为|改用|改成|采用|使用|基于|迁移到)|之前说的.+(?:改为|改用|改成|迁移到)/;
-
-// Offline extraction is deliberately narrow. Preserve the complete sentence,
-// so negation, constraints and qualifications cannot be lost in a paraphrase.
-function explicitStatements(text: string): Extraction[] {
-  const output: Extraction[] = [];
-  if (text.includes("```") || transient.test(text) || text.length > 2000) return output;
-  for (const line of text.split(/[。！\n]/).map((s) => s.trim())) {
-    if (line.length < 5 || line.length > 400) continue;
-    const kind = preference.test(line) ? "preference" : configured.test(line) ? "fact" : undefined;
-    if (!kind) continue;
-    const tag = kind === "preference" ? "用户约定" : "项目事实";
-    const title =
-      /\b(?:npm|pnpm|yarn|bun)\b/i.test(line) && /切换到|使用|采用|改用|改为|改成|迁移到/.test(line)
-        ? "项目包管理器"
-        : line.slice(0, 80);
-    output.push({ kind, title, topic: title, tags: [tag], quote: line, content: line });
-    if (output.length === 6) break;
-  }
-  return output;
-}
 
 function failureReason(error: unknown) {
   const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
@@ -222,9 +199,11 @@ export class KnowledgeLearning {
       return;
     }
     const { source, roles, text, item } = input;
+    const lines = source.kind === "message" && !bypassesControls(text) ? statements(text) : [];
     let items: Extraction[];
     if (item) items = [item];
-    else if (this.hooks.settings().modelPolicy === "off") items = explicitStatements(text);
+    else if (!lines.length) items = [];
+    else if (this.hooks.settings().modelPolicy === "off") items = text.length <= 2000 ? explicitStatements(lines) : [];
     else items = await this.hooks.extract(text, signal);
     signal.throwIfAborted();
     this.db.transaction(() => {
@@ -232,7 +211,18 @@ export class KnowledgeLearning {
         for (const result of items) {
           if (!result.quote.trim() || !text.includes(result.quote) || sensitive(JSON.stringify(result))) continue;
           if (source.kind === "message") {
-            if (transient.test(result.quote) || transient.test(text)) continue;
+            const quote = result.quote.trim().replace(/[。！]$/, "");
+            if (!lines.includes(quote) || bypassesControls(JSON.stringify(result))) continue;
+            if (this.hooks.settings().modelPolicy !== "off") {
+              // A user's explicit preference wins over a model-guessed label.
+              if (personalPreference(quote)) {
+                result.kind = "preference";
+                result.tags = ["个人偏好"];
+                delete result.outcome;
+              }
+              const key = statementTopic(quote);
+              if (key && result.kind !== "case") result.title = result.topic = key;
+            }
             // A quote proves who said it. Model prose and reported outcomes
             // cannot replace the user's statement or a recorded check.
             result.content = result.quote;

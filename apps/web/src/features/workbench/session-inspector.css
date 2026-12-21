@@ -146,7 +146,7 @@
 }
 .evolution-sha code { font-size: 11px; color: var(--secondary); }
 .evolution-live { color: var(--running); font-weight: 540; }
-.evolution-pct { margin-left: auto; font-family: var(--font-mono); color: var(--secondary); }
+.evolution-card-meta .task-metrics { flex: 1 1 100%; }
 
 /* 右侧项目文件浏览器：去卡片嵌套、全贴边平铺，确保代码预览撑满剩余高度 */
 .chat-board:has(.files-inspector) {

@@ -140,16 +140,17 @@ export function SuggestedPrompt<T extends Command>({ draft, save, clear, scope, 
           <span>{referenceLabel(ref)}</span><X size={13} />
         </Button>)}
       </div>}
-      <PromptInput {...props} maxLength={maxLength} value={draft.text} files={draft.files}
+      <PromptInput key={scope} {...props} maxLength={maxLength} value={draft.text} files={draft.files}
         onValueChange={(text, node) => {
           setError('')
-          select(node)
+          if (!composing) select(node)
           save(editText(draft, text, node.selectionStart))
         }}
         suggestions={{
           onCompositionStart: () => setComposing(true),
           onCompositionEnd: event => { setComposing(false); select(event.currentTarget) },
-          onSelect: event => select(event.currentTarget), onBlur: () => setCaret(-1), onKeyDown,
+          onSelect: event => { if (!composing) select(event.currentTarget) },
+          onBlur: () => setCaret(-1), onKeyDown,
           'aria-autocomplete': 'list', 'aria-controls': trigger && (kind !== 'command' || items.length > 0) ? list : undefined,
           'aria-activedescendant': activeId,
         }}

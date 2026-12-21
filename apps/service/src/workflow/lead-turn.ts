@@ -296,10 +296,12 @@ export class LeadTurn implements Tools {
     const task = this.current()
     return {
       title: task.title, goal: task.goal, goalVersion: task.goalVersion ?? 1, revision: task.revision,
-      changeId: task.changeId, archive: task.archivePath, progress: task.progress, team: task.team,
+      changeId: task.changeId, archive: task.archivePath, progress: task.progress, team: task.team, plan: task.plan,
       checklist: !task.archivePath && task.changeId ? checklist(task, this.store.proposal(task.id, task.revision)) : undefined,
       workerSkills: workerSkills(this.store, task.projectId),
-      completedWorkers: this.store.completedWorkers(task).map(({ id, title, runId }) => ({ id, title, runId })),
+      completedWorkers: this.store.completedWorkers(task).map(({ id, title, runId, evidence, writePaths }) => ({
+        id, title, runId, writePaths, evidence: evidence?.slice(0, 1500),
+      })),
       candidateSha: task.candidateSha, receipt: this.receipt, submitted: !!this.submission,
       testCommand: task.testCommand, previewCommand: task.previewCommand, browserSteps: task.browserSteps,
       verificationMissing: verificationMissing(task),

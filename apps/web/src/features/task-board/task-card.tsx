@@ -1,9 +1,11 @@
 import { Badge, IconButton, Tooltip } from '@radix-ui/themes'
-import { Bot, Check, CheckCheck, ClipboardList, Copy, FolderClosed, Timer } from 'lucide-react'
+import { Bot, Check, CheckCheck, CircleAlert, ClipboardList, Copy, FolderClosed, Timer, Trash2 } from 'lucide-react'
 import { useEffect, useState, type ReactElement } from 'react'
 import type { BoardTask } from '../../shared/api/types'
-import { copy, displayRole, statusLabel } from '../../shared/i18n/zh-CN'
+import { copy, displayRole } from '../../shared/i18n/zh-CN'
 import { DesktopContextMenu, Status } from '../../shared/ui/ui'
+import { useUi } from '../workbench/workbench-state'
+import { boardStatus, boardStatusLabel, runningAgents, taskGroup } from './task-sections'
 
 export const shortId = (id: string) => 'T-' + id.slice(0, 8)
 
@@ -32,8 +34,18 @@ function useTaskActions(id: string, openTask: (id: string) => void) {
   const actions = [
     { label: copy.showTaskDetails, icon: <ClipboardList size={15} />, onSelect: () => openTask(id) },
     { label: copy.copyTaskId, icon: <Copy size={15} />, onSelect: copyId },
+    { label: copy.taskTrashAction.trash, icon: <Trash2 size={15} />, onSelect: () => useUi.setState({ trashTaskId: id }) },
   ]
   return { actions, copyId, notice }
+}
+
+export function TrashTaskButton({ id, disabled, className }: { id: string; disabled?: boolean; className?: string }) {
+  return <Tooltip content={copy.taskTrashAction.trash}>
+    <IconButton type="button" size="1" variant="ghost" color="gray" className={className}
+      aria-label={copy.taskTrashAction.trash} disabled={disabled} onClick={() => useUi.setState({ trashTaskId: id })}>
+      <Trash2 size={14} />
+    </IconButton>
+  </Tooltip>
 }
 
 export function TaskContextMenu({ task, openTask, children }: {
@@ -41,38 +53,75 @@ export function TaskContextMenu({ task, openTask, children }: {
 }) {
   const { actions, notice } = useTaskActions(task.id, openTask)
   return <>
-    <DesktopContextMenu label={task.title} actions={actions}>{children}</DesktopContextMenu>
+    <DesktopContextMenu web label={task.title} actions={actions}>{children}</DesktopContextMenu>
     {notice && <span role="status" className="copy-notice task-copy-feedback">{notice}</span>}
   </>
+}
+
+export function BoardStatusBadge({ task, awaitingAnswer }: { task: BoardTask; awaitingAnswer?: boolean }) {
+  const status = boardStatus(task, awaitingAnswer)
+  if (status === task.status) return <Status status={task.status} />
+  return <Badge className="status status-waiting" variant="soft">{boardStatusLabel[status]}</Badge>
+}
+
+export function TaskPlan({ plan, planBlockers }: Pick<BoardTask, 'plan' | 'planBlockers'>) {
+  if (!plan) return null
+  const first = planBlockers?.[0]
+  return <span className="board-task-plan">
+    <span>{copy.boardPlan} · {plan.title} / {plan.key}{plan.integration && ' · ' + copy.boardIntegration}</span>
+    {first && planBlockers ? <span className="board-plan-blocker">
+      {boardStatusLabel[first.reason]} · {first.title}
+      {planBlockers.length > 1 && ' · ' + copy.morePlanBlockers(planBlockers.length - 1)}
+    </span> : !!plan.dependsOn.length && <span>{copy.workerDepends} {plan.dependsOn.join('、')}</span>}
+  </span>
+}
+
+export function TaskMetrics({ task, id }: { task: BoardTask; id?: string }) {
+  const { activity, progress } = task
+  const workers = activity?.workers
+  const totalChecks = task.verification === 'non_application' ? 2 : 3
+  const passed = activity?.passed ?? 0
+  const failure = activity?.failed
+  return <span id={id} className="task-metrics">
+    {workers && workers.total > 0 && <span className="task-worker-metrics">
+      <span>{copy.boardWorkers} {workers.completed}/{workers.total}</span>
+      {(['running', 'blocked', 'failed', 'cancelled'] as const).map(state => workers[state] > 0 &&
+        <span key={state} data-state={state}>{copy.workerStates[state]} {workers[state]}</span>)}
+    </span>}
+    {progress && progress.total > 0
+      ? <span className="task-percent">
+          <span>{copy.boardChecklist} {progress.complete}/{progress.total}</span>
+          <progress aria-label={copy.checklist} max={progress.total} value={progress.complete} />
+        </span>
+      : <span className="task-no-progress">{copy.noProgress}</span>}
+    <span className={'task-checks' + (failure ? ' failed' : passed === totalChecks ? ' passed' : '')}>
+      {failure && <CircleAlert size={13} aria-hidden="true" />}
+      {!failure && passed === totalChecks && <CheckCheck size={13} aria-hidden="true" />}
+      <span>{failure ? copy.boardCheckFailed : passed ? copy.acceptance + ' ' + passed + '/' + totalChecks : copy.boardUnchecked}</span>
+    </span>
+  </span>
 }
 
 export function TaskCard({ task, openTask, project, awaitingAnswer }: {
   task: BoardTask; openTask: (id: string) => void; project?: string; awaitingAnswer: boolean
 }) {
   const { actions, copyId, notice } = useTaskActions(task.id, openTask)
-  const { activity, progress } = task
-  const running = activity?.agents.filter(agent => agent.running) ?? []
-  // 未完成清单不能向上取整为 100%。
-  const percent = progress && progress.total > 0
-    ? Math.floor(progress.complete * 100 / progress.total)
-    : undefined
-  const totalChecks = task.verification === 'non_application' ? 2 : 3
-  const passed = activity?.passed ?? 0
-  const failure = activity?.failed
-  const summary = activity?.latest ?? task.goal
+  const group = taskGroup(task, awaitingAnswer)
+  const running = runningAgents(task, group)
+  const summary = task.activity?.latest ?? task.goal
 
   const card = <article
     className="task-card"
     data-status={task.status}
     data-running={running.length > 0 || undefined}
-    data-attention={awaitingAnswer || undefined}
-    data-failed={failure ? 'true' : undefined}
+    data-attention={group === 'blocked' || undefined}
+    data-failed={group === 'failed' || task.activity?.failed || undefined}
   >
     <button
       type="button"
       className="card-open"
-      aria-label={task.title + '，' + statusLabel[task.status]}
-      aria-describedby={'agents-' + task.id + ' metrics-' + task.id}
+      aria-label={task.title + '，' + boardStatusLabel[boardStatus(task, awaitingAnswer)]}
+      aria-describedby={'body-' + task.id + ' agents-' + task.id + ' metrics-' + task.id}
       onClick={() => openTask(task.id)}
     >
       <span className="task-card-meta">
@@ -83,8 +132,9 @@ export function TaskCard({ task, openTask, project, awaitingAnswer }: {
         </span>}
       </span>
 
-      <span className="task-card-body">
-        <strong className="task-card-title">{task.title}</strong>
+      <strong className="task-card-title">{task.title}</strong>
+      <span id={'body-' + task.id} className="task-card-body">
+        <TaskPlan plan={task.plan} planBlockers={task.planBlockers} />
         {summary && <span className="task-goal" title={summary}>{summary}</span>}
       </span>
 
@@ -98,23 +148,8 @@ export function TaskCard({ task, openTask, project, awaitingAnswer }: {
       </span>
 
       <span className="task-card-footer">
-        <span className="task-card-status">
-          <Status status={task.status} />
-          {awaitingAnswer && <Badge className="status status-waiting" variant="soft">{copy.waitingForAnswer}</Badge>}
-        </span>
-
-        <span className="task-metrics" id={'metrics-' + task.id}>
-          <span className={'task-checks' + (failure ? ' failed' : passed === totalChecks ? ' passed' : '')}>
-            <CheckCheck size={13} aria-hidden="true" />
-            <span>{failure ? copy.checkFailed : passed ? copy.acceptance + ' ' + passed + '/' + totalChecks : copy.checkWaiting}</span>
-          </span>
-          {percent === undefined
-            ? <span className="task-no-progress">{copy.noProgress}</span>
-            : <span className="task-percent" title={copy.checklist + ' · ' + percent + '%'}>
-              <progress aria-label={copy.checklist} max={100} value={percent} />
-              <span>{percent}%</span>
-            </span>}
-        </span>
+        <span className="task-card-status"><BoardStatusBadge task={task} awaitingAnswer={awaitingAnswer} /></span>
+        <TaskMetrics id={'metrics-' + task.id} task={task} />
       </span>
     </button>
 
@@ -130,8 +165,9 @@ export function TaskCard({ task, openTask, project, awaitingAnswer }: {
         {notice === copy.copied ? <Check size={13} /> : <Copy size={13} />}
       </IconButton>
     </Tooltip>
+    <TrashTaskButton id={task.id} className="trash-task" />
     {notice && <span role="status" className="copy-notice">{notice}</span>}
   </article>
 
-  return <DesktopContextMenu label={task.title} actions={actions}>{card}</DesktopContextMenu>
+  return <DesktopContextMenu web label={task.title} actions={actions}>{card}</DesktopContextMenu>
 }

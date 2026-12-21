@@ -1,0 +1,13 @@
+.project-markdown-preview {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 16px;
+}
+
+.project-markdown-preview > .markdown {
+  max-width: 80ch;
+  margin-inline: auto;
+}

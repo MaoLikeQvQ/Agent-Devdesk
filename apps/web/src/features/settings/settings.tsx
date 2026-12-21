@@ -1,7 +1,7 @@
 import { Highlight, HighlightItem } from '@animate-ui/react/primitives/effects/highlight'
 import { Badge, Button, TextField } from '@radix-ui/themes'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Archive, ArchiveRestore, ArrowLeft, ArrowUpRight, Download, FolderClosed, Globe, KeyRound, MessageSquare, Moon, Network, Search, Sun, UserRoundCog, X } from 'lucide-react'
+import { Archive, ArchiveRestore, ArrowLeft, ArrowUpRight, Download, FolderClosed, Globe, KeyRound, MessageSquare, Moon, Network, Search, Sun, Trash2, UserRoundCog, X } from 'lucide-react'
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../../shared/api/client'
 import type { ChatSession, Project, Snapshot } from '../../shared/api/types'
@@ -13,6 +13,7 @@ import { ComputeSettings } from '../compute/compute-settings'
 import { computeCopy } from '../compute/zh-CN'
 import { ModelConnections } from './model-connections'
 import { RolesSettings } from './role-settings'
+import { TaskTrashSettings } from './task-trash'
 
 const navigation = [
   { title: copy.agentSettings, items: [
@@ -22,6 +23,7 @@ const navigation = [
   ] },
   { title: copy.workspaceSettings, items: [
     { id: 'archived', title: copy.archivedMenu, icon: Archive },
+    { id: 'trash', title: copy.taskTrash, icon: Trash2 },
     { id: 'runtime', title: copy.runtime, icon: Globe },
     { id: 'appearance', title: copy.appearance, icon: Sun },
   ] },
@@ -30,7 +32,7 @@ const navigation = [
 type VisibleSettingsTab = (typeof navigation)[number]['items'][number]['id']
 
 function resolveActiveTab(tab: string): VisibleSettingsTab {
-  if (tab === 'model' || tab === 'compute' || tab === 'globalRoles' || tab === 'archived' || tab === 'runtime' || tab === 'appearance') return tab
+  if (tab === 'model' || tab === 'compute' || tab === 'globalRoles' || tab === 'archived' || tab === 'trash' || tab === 'runtime' || tab === 'appearance') return tab
   if (tab === 'harness' || tab === 'projectSettings') return 'globalRoles'
   return 'model'
 }
@@ -241,6 +243,7 @@ export function Settings({ snapshot, theme, toggleTheme }: {
         <RolesSettings key="global" skills={snapshot.skills} global={snapshot.roles} connections={connections} />
       </div>}
       {activeTab === 'archived' && <ArchivedSessionsSettings sessions={snapshot.sessions} projects={snapshot.projects} />}
+      {activeTab === 'trash' && <TaskTrashSettings projects={snapshot.projects} />}
       {activeTab === 'runtime' && <RuntimeSettings runtime={snapshot.browserRuntime} installed={snapshot.chromiumInstalled} />}
       {activeTab === 'appearance' && <AppearanceSettings theme={theme} toggleTheme={toggleTheme} />}
     </div>

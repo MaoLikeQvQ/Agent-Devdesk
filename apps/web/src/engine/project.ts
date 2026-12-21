@@ -36,6 +36,7 @@ function sessionClient({ read, write, raw }: Scope, id: string) {
     rename: (name: string) => write<ChatSession>(path + '/name', { name }, 'PUT'),
     setArchived: (archived: boolean) => write<ChatSession>(path + '/archive', { archived }, 'PUT'),
     messages: (signal?: AbortSignal) => read<Message[]>(path + '/messages', signal),
+    resumeBrowser: (handoffId: string) => write<Accepted>(path + '/browser-resume', { handoffId }),
     send: (input: typeof messageInput._input) => write<Accepted & { message?: Message }>(path + '/messages', input),
     answer: (input: typeof answerInput._input) => write<Accepted & { message: Message }>(path + '/answers', input),
     confirm: (input: typeof confirmInput._input) => write<Confirmation>(path + '/confirm', input),

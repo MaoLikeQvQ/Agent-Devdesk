@@ -16,8 +16,13 @@ import { ModelSettingsStore } from "../engine/model-settings.js";
 import { ProjectRuntimeManager } from "../engine/project-runtime.js";
 import { acquireServiceOwnership, prepareServiceRoot, ProjectRegistry, samePath } from "../engine/project-registry.js";
 import { ComputeService } from "../compute/service.js";
+import { resolveRoleModel } from "../workflow/role-run.js";
+import { registerPrivacyRoutes } from "../privacy/routes.js";
+import { quoteRequest } from "../agent/model-usage.js";
+import { recordModelUsage } from "../engine/model-usage.js";
+import { managedModelApi, managedProviderId } from "../engine/model-runtime.js";
 import { makeCatalog } from "../compute/catalog.js";
-import { computeActionSchema } from "@agent-devdesk/contracts";
+import { computeActionSchema, type Project } from "@agent-devdesk/contracts";
 import type { Workflow } from "../workflow/workflow.js";
 import type { registerPreviewRoutes } from "../previews/routes.js";
 
@@ -46,6 +51,50 @@ export function registerProjectEngine(
   });
   const writes = new Map<string, number>();
   let projects: ProjectRuntimeManager;
+  registerPrivacyRoutes(app, scope => {
+    if (scope.runtimeId) {
+      if (!scope.projectId) throw new Error("Missing project");
+      const lease = projects.acquire(scope.projectId, false);
+      try {
+        const session = lease.runtime.store.session(scope.sessionId);
+        if (lease.runtimeId !== scope.runtimeId || session.target !== "main" || session.archived)
+          throw new Error("Inactive session");
+        const config = lease.runtime.factory.modelSettingsStore.read();
+        const selected = config.models.find(row => row.id === (config.roles.main ?? config.defaultModelId));
+        return {
+          model: selected && { ...selected, protocol: managedModelApi(selected) },
+          keys: config.models.map(row => row.apiKey), revision: config.revision,
+          recordUsage(entryId, usage) {
+            if (!selected) return;
+            recordModelUsage(lease.runtime.store, {
+              provider: managedProviderId(selected), modelId: selected.modelId, baseUrl: selected.baseUrl,
+              api: managedModelApi(selected), sessionId: scope.sessionId, entryId, executionId: entryId, taskId: null,
+              input: usage.input, output: usage.output, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite,
+            });
+          },
+        };
+      } finally { lease.release(); }
+    }
+    const session = store.session(scope.sessionId);
+    if (session.archived || session.target !== "main" || scope.projectId !== session.projectId) throw new Error("Inactive session");
+    const main = store.roles(session.projectId ?? undefined).find(role => role.id === "main");
+    const keys = [store.model().apiKey, ...store.connections().map(row => row.apiKey)];
+    try {
+      const { model } = resolveRoleModel(store, main, session.preferences);
+      return {
+        model, keys,
+        recordUsage(id, usage) {
+          store.usage.record({
+            id, timestamp: new Date().toISOString(), usd: quoteRequest(usage, model, model.pricing).usd,
+            tokens: usage.input + usage.output + usage.cacheRead + usage.cacheWrite,
+          });
+        },
+      };
+    } catch (error) {
+      if (error instanceof AppError && error.code === "MODEL_REQUIRED") return { keys };
+      throw error;
+    }
+  });
   function requireIdle(path: string) {
     const project = store.projects().find(item => samePath(item.path, path));
     if (!project) return;
@@ -158,7 +207,7 @@ export function registerProjectEngine(
           previews: id ? signal => mainPreviewTools(store, data, id, signal) : undefined,
           stopPreview: id ? () => previewRuntime(store, data).stop("projects" + id) : undefined,
         };
-        return new Runtime(project, database, undefined, roles.find(item => item.id === "worker")?.workerSlots);
+        return new Runtime(project, database, undefined, roles.find(item => item.id === "worker")?.workerSlots, workflow.taskAwake);
       }, requireIdle);
       await logs.init();
       // Use route templates only. Never capture query strings, headers or request bodies.
@@ -191,4 +240,5 @@ export function registerProjectEngine(
       throw error;
     }
   }, { prefix: "/api/v2" });
+  return { recentSessions: (workspace: Project[]) => projects.recentSessions(workspace) };
 }

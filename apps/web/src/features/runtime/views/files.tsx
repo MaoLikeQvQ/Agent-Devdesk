@@ -3,8 +3,9 @@ import { Button, IconButton, TextField } from '@radix-ui/themes'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowLeft, FileText, Folder, RefreshCw } from 'lucide-react'
 import type { EngineProject } from '../../../engine'
-import { ErrorBox, Loading } from '../../../shared/ui/ui'
+import { ErrorBox, Loading, MarkdownBody } from '../../../shared/ui/ui'
 import { work as t } from '../zh-CN'
+import './files.css'
 
 const Editor = lazy(() => import('../../editor/editor'))
 
@@ -36,7 +37,13 @@ function FolderTree({ project, cacheId, path, select, directory = '' }: Props & 
 }
 
 export function ProjectFiles({ project, cacheId }: Pick<Props, 'project' | 'cacheId'>) {
-  const [path, select] = useState('')
+  const [path, setPath] = useState('')
+  const [source, setSource] = useState(false)
+  const markdown = /\.(md|markdown)$/i.test(path)
+  const select = (next: string) => {
+    setPath(next)
+    setSource(false)
+  }
   const [input, setInput] = useState('')
   const [q, search] = useState('')
   const [index, highlight] = useState(0)
@@ -82,11 +89,18 @@ export function ProjectFiles({ project, cacheId }: Pick<Props, 'project' | 'cach
       {!path ? <p>{t.choose}</p> : <>
         <div className="file-path">
           <IconButton variant="ghost" aria-label={t.up} onClick={() => select('')}><ArrowLeft size={16} /></IconButton>
-          <span>{path}</span><small>{t.readonly}</small>
+          <span title={path}>{path}</span><small>{t.readonly}</small>
+          {markdown && <Button variant="outline" size="1" onClick={() => setSource(!source)}>
+            {source ? t.preview : t.source}
+          </Button>}
           <IconButton variant="ghost" aria-label={t.refresh} onClick={() => void file.refetch()}><RefreshCw size={14} /></IconButton>
         </div>
         {file.error ? <ErrorBox error={file.error} retry={file.refetch} /> : !file.data ? <Loading /> :
-          <Suspense fallback={<Loading />}><Editor disabled key={path + file.dataUpdatedAt} path={path} content={file.data.text} /></Suspense>}
+          markdown && !source ? <div key={path} className="project-markdown-preview" role="region" aria-label={path} tabIndex={0}>
+            <MarkdownBody>{file.data.text}</MarkdownBody>
+          </div> : <Suspense fallback={<Loading />}>
+            <Editor disabled key={path + file.dataUpdatedAt} path={path} content={file.data.text} />
+          </Suspense>}
       </>}
     </section>
   </div>

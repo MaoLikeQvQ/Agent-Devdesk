@@ -2,7 +2,7 @@
 import { ShimmeringText } from '@animate-ui/react/primitives/texts/shimmering'
 import { useQuery } from '@tanstack/react-query'
 import { Check, ChevronRight, CircleAlert, FileCode2, FolderOpen, LoaderCircle, Pencil, Search, Terminal, Wrench } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { memo, useEffect, useState } from 'react'
 import { api } from '../../shared/api/client'
 import type { Event, MainDetail, Task } from '../../shared/api/types'
 import { copy, toolLabel } from '../../shared/i18n/zh-CN'
@@ -15,6 +15,7 @@ type Call = { trace?: SessionTrace; id: string; tool: string; file?: string; out
 export function callsByRun(events: Event[]) {
   const runs = new Map<string, Map<string, Call>>()
   for (const { kind, data, text } of events) {
+    if (!kind.startsWith('agent.tool_') && !kind.startsWith('agent.compaction_')) continue
     if (!data || typeof data !== 'object' || !('runId' in data) || typeof data.runId !== 'string') continue
     const trace = 'trace' in data ? data.trace as SessionTrace : undefined
     const calls = runs.get(data.runId) ?? new Map<string, Call>()
@@ -62,9 +63,22 @@ function ToolRow({ call }: { call: Call }) {
     <pre>{output}</pre></details> : <div className="tool-row">{row}</div>
 }
 
-export function Activity({ start, end, label, calls, total = calls.length, paused }: {
+type ActivityProps = {
   start: string; end?: string; label: string; calls: Call[]; total?: number; paused?: boolean
-}) {
+}
+
+// 任务正文增量会生成新的 calls 数组，工具状态和输出未变时复用已有日志。
+function sameActivity(previous: ActivityProps, next: ActivityProps) {
+  return previous.start === next.start && previous.end === next.end && previous.label === next.label &&
+    previous.total === next.total && previous.paused === next.paused && previous.calls.length === next.calls.length &&
+    previous.calls.every((call, index) => {
+      const other = next.calls[index]
+      return call.id === other.id && call.trace === other.trace && call.tool === other.tool &&
+        call.file === other.file && call.success === other.success && call.output === other.output
+    })
+}
+
+export const Activity = memo(function Activity({ start, end, label, calls, total = calls.length, paused }: ActivityProps) {
   const live = !end && !paused
   const header = <>{live && <LoaderCircle size={15} className="spinner" />}
     {live
@@ -94,9 +108,9 @@ export function Activity({ start, end, label, calls, total = calls.length, pause
       {recent.map(call => <ToolRow call={call} key={call.id} />)}
     </div>
   </details>
-}
+}, sameActivity)
 
-export function MainActivity({ activity, end, label }: { activity: NonNullable<MainDetail['activity']>; end?: string; label: string }) {
+export const MainActivity = memo(function MainActivity({ activity, end, label }: { activity: NonNullable<MainDetail['activity']>; end?: string; label: string }) {
   if (activity.trace?.length) {
     const count = activity.trace.filter(entry => entry.kind === 'tool').length
     return <>
@@ -107,7 +121,7 @@ export function MainActivity({ activity, end, label }: { activity: NonNullable<M
   }
   const calls = activity.tools.map((tool, i) => ({ tool, id: String(i) }))
   return <Activity start={activity.startedAt} end={end} calls={calls} total={activity.total} label={label} />
-}
+})
 
 export function FileChips({ task, active }: { task: Task; active: boolean }) {
   const [expanded, setExpanded] = useState(false)

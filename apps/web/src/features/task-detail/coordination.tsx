@@ -3,11 +3,11 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { ChevronRight } from 'lucide-react'
 import { useState } from 'react'
 import { api } from '../../shared/api/client'
-import { activeStatuses, isMerged, type Task } from '../../shared/api/types'
+import { activeStatuses, type Detail, isMerged, type Task } from '../../shared/api/types'
 import { copy } from '../../shared/i18n/zh-CN'
 import { ErrorBox, LoadingLabel, Modal } from '../../shared/ui/ui'
 
-export function Team({ task, expanded = false }: { task: Task; expanded?: boolean }) {
+export function Team({ task, results, expanded = false }: { task: Task; results?: Detail['workerResults']; expanded?: boolean }) {
   const client = useQueryClient()
   const team = task.team
   const cancel = useMutation({
@@ -15,10 +15,11 @@ export function Team({ task, expanded = false }: { task: Task; expanded?: boolea
     onSettled: () => client.invalidateQueries({ queryKey: ['task', task.id] }),
   })
   if (!team?.workers.length) return null
-  const completed = team.workers.filter(worker => worker.status === 'completed').length
+  const workers = results?.length ? results : team.workers
+  const completed = workers.filter(worker => worker.status === 'completed').length
   return <details className="worker-team" open={expanded}>
-    <summary><ChevronRight size={14} />{copy.team} · {completed}/{team.workers.length}</summary>
-    {team.workers.map(worker => <details key={team.round + '/' + worker.id}>
+    <summary><ChevronRight size={14} />{copy.team} · {completed}/{workers.length}</summary>
+    {workers.map(worker => <details key={team.round + '/' + worker.id}>
       <summary><ChevronRight size={14} /><span>{worker.title}</span><small>{copy.workerStates[worker.status]}</small></summary>
       <div className="worker-info">
         <strong>{worker.id}</strong><p>{worker.goal}</p>
@@ -47,7 +48,7 @@ export function GoalVersion({ task }: { task: Task }) {
       for (const key of ['task', 'files', 'diff', 'changes', 'snapshot', 'discussion']) void client.invalidateQueries({ queryKey: [key] })
     },
   })
-  const mutable = !activeStatuses.includes(task.status) && !isMerged(task) && !task.mergeIntent
+  const mutable = !task.plan && !activeStatuses.includes(task.status) && !isMerged(task) && !task.mergeIntent
   return <div className="goal-version">
     {!!task.goalHistory?.length && <details>
       <summary>{copy.goalHistory} · {copy.goalVersion(task.goalVersion ?? 1)}</summary>

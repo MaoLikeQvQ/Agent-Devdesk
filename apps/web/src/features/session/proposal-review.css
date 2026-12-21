@@ -1,0 +1,120 @@
+.proposal-card {
+  display: grid;
+  width: 100%;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding: 16px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.proposal-pending { border-color: var(--line-strong); }
+.proposal-heading, .proposal-target, .proposal-approval, .proposal-actions, .proposal-actions-end,
+.proposal-outline > div, .proposal-criteria summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.proposal-heading strong { flex: 1; min-width: 0; font-size: 15px; font-weight: 600; }
+.proposal-heading > svg, .proposal-outline svg { flex: none; color: var(--secondary); }
+.proposal-card small, .proposal-review small { font-size: 12px; line-height: 1.6; color: var(--secondary); }
+.proposal-heading small { flex: none; color: var(--attention); }
+.proposal-goal {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.proposal-goal .markdown { font-size: 13px; color: var(--secondary); }
+.proposal-outline { display: grid; gap: 7px; }
+.proposal-outline .rt-Button { justify-self: start; }
+.proposal-criteria summary { cursor: pointer; list-style: none; color: var(--secondary); font-size: 12px; }
+.proposal-criteria summary::-webkit-details-marker { display: none; }
+.proposal-criteria:not([open]) summary svg { transform: rotate(-90deg); }
+.proposal-criteria ul, .proposal-body-scroll ul { margin-top: 6px; list-style: disc; padding-left: 20px; }
+.proposal-criteria li, .proposal-body-scroll li { line-height: 1.7; }
+.proposal-approval, .proposal-actions, .proposal-actions-end { flex-wrap: wrap; gap: 6px 10px; }
+.proposal-pending .proposal-approval { border-top: 1px solid var(--line); padding-top: 12px; }
+.proposal-approval { justify-content: space-between; }
+.proposal-approval small { flex: 1 0 100%; }
+.proposal-target { min-width: 0; flex-wrap: wrap; color: var(--secondary); font-size: 12px; }
+.proposal-target code { overflow-wrap: anywhere; }
+.proposal-target span { margin-left: 4px; }
+.proposal-actions-end { margin-left: auto; justify-content: flex-end; }
+.proposal-actions .rt-Button, .proposal-footer .rt-Button, .proposal-outline .rt-Button {
+  margin: 0;
+  min-height: 30px;
+  height: auto;
+  padding-inline: 10px;
+  border-radius: var(--round-sm);
+  font-size: 12.5px;
+  white-space: normal;
+}
+.proposal-actions > .rt-Button:first-child { padding-left: 0; }
+.proposal-actions-end .proposal-confirm:enabled { background: var(--composer-action); color: var(--action-ink); }
+.proposal-actions-end .proposal-confirm:enabled:hover { background: var(--action-hover); }
+
+.chat-board.proposal-pane { padding: 0; overflow: hidden; }
+.proposal-review {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+  height: 100%;
+  min-width: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  --proposal-inset: clamp(12px, 4cqi, 24px);
+}
+.proposal-review > .proposal-heading { padding: 18px var(--proposal-inset) 6px; }
+.proposal-review > .proposal-heading strong {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.proposal-review > .rt-TabsRoot {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.proposal-review .rt-TabsList { flex: none; padding-inline: var(--proposal-inset); overflow-x: auto; }
+.proposal-review .rt-TabsTrigger { flex: none; padding-inline: 12px; }
+.proposal-body-scroll {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 16px var(--proposal-inset) 28px;
+}
+.proposal-body-scroll > h3 { font-size: 14px; font-weight: 600; margin-bottom: 8px; }
+.proposal-body-scroll > h3:not(:first-child) { margin-top: 20px; }
+.proposal-body-scroll small { display: block; margin-block: 10px; }
+.proposal-body-scroll .form-details { margin-block: 10px; }
+.proposal-body-scroll .markdown { font-size: 13px; }
+.proposal-body-scroll .markdown-table-scroll { overflow-x: auto; }
+.proposal-docs { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.proposal-docs .rt-SelectTrigger { max-width: 100%; }
+.proposal-docs pre { font-size: 12px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
+.proposal-footer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  border-top: 1px solid var(--line);
+  padding: 12px var(--proposal-inset);
+  max-height: 46dvh;
+  overflow: auto;
+}
+@container conversation (max-width: 440px) {
+  .proposal-card { padding: 12px; gap: 10px; }
+  .proposal-actions-end { gap: 6px; }
+  .proposal-actions .rt-Button { padding-inline: 8px; }
+  .proposal-approval small { line-height: 1.5; }
+}
+@container board (max-width: 350px) {
+  .proposal-review .rt-TabsTrigger { padding-inline: 8px; }
+}
+.proposal-body-scroll .form-details[open] { padding-bottom: 12px; }
+.proposal-body-scroll .form-details .markdown:last-child { margin-top: 8px; }

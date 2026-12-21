@@ -1,21 +1,22 @@
 import type { ChatReference } from "@agent-devdesk/contracts/engine/contracts.js";
+import { BrowserSessions, browserResumeMessage } from "../browser/sessions.js";
 import { discussionFiles } from "./discussion-references.js";
 import type { PreparedAttachment } from "../domain/attachments.js";
 import { rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { z } from "zod";
+import { parseScope, planContext } from "./task-plan.js";
 import { prepareResources } from "../resources/resources.js";
 import { prototypeContext } from "../previews/prototypes.js";
-import type { MainLive, MainActivity, MainDetail, SessionPreferences, SessionProposal, Task, TaskScope } from "@agent-devdesk/contracts";
+import type { MainLive, MainActivity, MainDetail, SessionPreferences, PlanItem, ScopeItem, SessionProposal, Task, TaskDraft, TaskScope } from "@agent-devdesk/contracts";
 import { actorSession } from "../agent/actor-session.js";
 import { memoryTools } from "../resources/memory-tools.js";
 import { mainPreviewTools } from "../previews/tools.js";
 import { ProjectRuntimeManager } from "../agent/project-runtime.js";
 import { resolveHarness } from "../agent/harness.js";
 import type { runAgent } from "../agent/agent.js";
-import { AppError, errorMessage, now, TaskInput } from "../domain/domain.js";
+import { AppError, errorMessage, now } from "../domain/domain.js";
 import type { Store } from "../storage/store.js";
 import { git, openSpec } from "../workspace/commands.js";
 import { proposalFiles, readText, within } from "../workspace/files.js";
@@ -26,16 +27,34 @@ import { collectMainSessionStats } from "../agent/session-stats.js";
 import { assertPlanningFiles, assertProposal, proposalHash, readProgress } from "./proposals.js";
 import { targetHead } from "./delivery.js";
 
-const Scope = TaskInput.pick({ title: true, goal: true }).extend({
-  verification: z.enum(["web", "non_application"]).optional(),
-  criteria: z.array(z.string().trim().min(1).max(2000)).min(1).max(30),
-});
 type Checks = Pick<Task, "testCommand" | "previewCommand" | "browserSteps">;
 type Job = { kind: NonNullable<MainDetail["busy"]>; activity: MainActivity; controller: AbortController; done: Promise<void> };
 const changed = () => new AppError(409, "DISCUSSION_CHANGED", "讨论内容已更新，请重新核对范围和提案");
 
-function trackTools(activity: MainActivity, output?: (delta: string) => void): Parameters<typeof runAgent>[2] {
+function replyTitle(reply: string) {
+  const lines = reply.slice(0, 2000).split(/^\s*(?:```|~~~)/m, 1)[0].split(/\r?\n/).map(line => line.trim());
+  const heading = lines.find(line => /^#{1,6}\s+/.test(line));
+  for (const line of [heading, ...lines]) {
+    if (!line || line.startsWith("|")) continue;
+    const title = line.replace(/^(?:#{1,6}|>|[-*+]|\d+\.)\s+/, "")
+      .replace(/!?\[([^\]]*)\]\([^)]+\)/g, "$1").replace(/\*\*|__|`/g, "")
+      .replace(/^(?:好的|当然可以|没问题|可以)[，,！!。\s]+/, "")
+      .split(/[。！？；]|[.!?](?:\s|$)/, 1)[0].replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, " ").trim();
+    if (!/[\p{L}\p{N}]/u.test(title) || /^(?:收到|好的|可以|没问题|当然可以|你好|您好)$/.test(title)) continue;
+    return Array.from(title).slice(0, 28).join("");
+  }
+}
+
+function trackTools(activity: MainActivity, output?: (delta: string, truncateTo?: number) => void): Parameters<typeof runAgent>[2] {
+  let completed = 0;
   return (kind, text, data, trace) => {
+    if (kind === "agent.message_completed") completed = activity.stream?.length ?? 0;
+    if (kind === "agent.retry_scheduled") {
+      activity.retry = text;
+      if ((data as { discardDraft?: boolean })?.discardDraft) output?.("", completed);
+    } else if (kind === "agent.output_delta" || kind === "agent.message_completed" || kind === "agent.tool_started") {
+      delete activity.retry;
+    }
     // Only accept the projected SDK event, never the task log or raw arguments.
     if (trace) {
       const recent = activity.trace ??= [];
@@ -88,9 +107,10 @@ export function planPrompt(title: string, goal: string, folder: string, overview
   ].join("\n");
 }
 
-const goalOf = (scope: TaskScope) => [scope.goal, "\n验收条件", ...scope.criteria.map(item => "- " + item)].join("\n");
+const goalOf = (scope: ScopeItem) => [scope.goal, "\n验收条件", ...scope.criteria.map(item => "- " + item)].join("\n");
 
 export class Discussions {
+  readonly browsers = new BrowserSessions();
   emit: (event: MainLive) => void = () => {};
   private jobs = new Map<string, Job>();
   compute?: import('../compute/service.js').ComputeService;
@@ -110,6 +130,7 @@ export class Discussions {
     const mainActor = this.store.roles(detail.session.projectId ?? undefined).find(role => role.id === "main");
     const modelId = mainActor?.modelId || (mainActor?.connectionId ? this.store.connection(mainActor.connectionId) : this.store.effectiveModel()).modelId;
     const result: MainDetail = { ...detail, defaults: { modelId, thinkingLevel: mainActor?.thinkingLevel }, busy: job?.kind, activity: job?.activity };
+    result.browserHandoffId = this.browsers.handoff(id);
     result.stats = collectMainSessionStats(this.store, this.data, result, job?.activity);
     return result;
   }
@@ -117,7 +138,7 @@ export class Discussions {
     this.closing = true;
     const jobs = [...this.jobs.values()];
     for (const job of jobs) job.controller.abort();
-    return Promise.allSettled(jobs.map(job => job.done));
+    return Promise.allSettled([...jobs.map(job => job.done), this.browsers.shutdown()]);
   }
   cancel(id: string) { this.jobs.get(id)?.controller.abort(); }
   private idle(id: string) {
@@ -132,9 +153,11 @@ export class Discussions {
     const done = Promise.resolve().then(() => operation(signal, activity)).then(() => {
       finished = true;
     }).catch(error => {
+      delete activity.retry;
       if (activity.stream || activity.trace?.length) {
         const partial = activity.stream ?? "";
         delete activity.stream;
+        activity.interrupted = true;
         this.store.chat(id, "assistant", this.redact(partial), undefined, activity);
       }
       const { scope, proposal } = this.store.mainDetail(id);
@@ -199,7 +222,7 @@ export class Discussions {
     const { model, thinkingLevel } = resolveRoleModel(this.store, main, preferences);
     return {
       role: "main" as const, model, thinkingLevel, tools: [], skillPaths: [], extensionPaths: [], extraTools: [],
-      instructions: "这是未分组会话。根据对话和用户提供的附件回答。当前没有关联项目，无法读取项目文件或执行任务。",
+      instructions: "这是未分组会话。根据对话和用户提供的附件回答，可按用户要求使用 browser 操作独立浏览器。当前没有关联项目，无法读取项目文件或执行任务。",
       recordUsage: this.store.usage.record, prices: this.store.prices,
     };
   }
@@ -236,6 +259,13 @@ export class Discussions {
     if (next?.id !== queueId) throw changed();
     return this.message(id, next.text, [], next.references, queueId);
   }
+  async resumeBrowser(id: string, handoffId: string) {
+    const { session, queued } = this.idle(id);
+    if (session.archived || session.target !== "main") throw changed();
+    if (queued?.length) throw new AppError(409, "QUEUE_PENDING", "请先继续或移除待发消息");
+    await this.browsers.resume(id, handoffId);
+    return this.message(id, browserResumeMessage);
+  }
   message(id: string, text: string, files: PreparedAttachment[] = [], references?: ChatReference[], queueId?: string) {
     const { session, scope: previous, messages } = this.idle(id);
     if (!queueId && this.store.queued(id).length) throw new AppError(409, "QUEUE_PENDING", "请先继续或移除待发消息");
@@ -253,14 +283,15 @@ export class Discussions {
     })();
     return this.launch(id, "chat", async (signal, activity) => {
       const context = this.store.attachmentContext(actor.resumeSessionFile ? [message] : [...messages.slice(-30), message]);
-      const stream = trackTools(activity, delta => {
+      const stream = trackTools(activity, (delta, truncateTo) => {
         const text = this.redact(delta);
         const offset = activity.stream?.length ?? 0;
         if (offset + text.length > 120_000) return;
-        activity.stream = (activity.stream ?? "") + text;
-        this.emit({ sessionId: id, startedAt: activity.startedAt, delta: text, offset });
+        activity.stream = (activity.stream ?? "").slice(0, truncateTo) + text;
+        this.emit({ sessionId: id, startedAt: activity.startedAt, delta: text, offset, truncateTo });
       });
-      const input = { ...mainActor, ...actor, images: context.images, userPrompt: text };
+      const input = { ...mainActor, ...actor, images: context.images, userPrompt: text,
+        extraTools: [...mainActor.extraTools, this.browsers.tool(id, signal)] };
       if (!project) {
         const cwd = join(actor.sessionDir, "workspace");
         mkdirSync(cwd, { recursive: true, mode: 0o700 });
@@ -268,19 +299,26 @@ export class Discussions {
         const output = await this.agent({ ...input, cwd, prompt: prefix + text + context.text, userPromptOffset: prefix.length }, signal, stream);
         signal.throwIfAborted();
         delete activity.stream;
-        this.store.chat(id, "assistant", this.redact(output), undefined, activity);
+        delete activity.retry;
+        const reply = this.redact(output);
+        const hasReply = messages.some(item => item.role === "assistant" && !item.activity?.interrupted);
+        const title = hasReply || session.nameIsManual ? undefined : replyTitle(reply);
+        this.store.db.transaction(() => {
+          this.store.chat(id, "assistant", reply, undefined, activity);
+          if (title) this.store.setReplyTitle(id, title);
+        })();
         return;
       }
-      const progress = this.store.tasks(project.id).filter(task => task.originMainSessionId === id).slice(-8).map(task => ({
-        title: task.title, status: task.status, version: task.goalVersion ?? 1, progress: task.progress,
+      const progress = this.store.tasks(project.id).filter(task => task.originMainSessionId === id).slice(-9).map(task => ({
+        title: task.title, status: task.status, plan: task.plan, version: task.goalVersion ?? 1, progress: task.progress,
         error: task.error?.slice(-500), candidate: task.candidateSha, merged: task.mergeSha,
-        workers: task.team?.workers.map(({ title, status, evidence }) => ({ title, status, evidence: evidence?.slice(-300) })),
+        workers: this.store.workerResults(task).map(({ title, status, evidence }) => ({ title, status, evidence: evidence?.slice(-300) })),
       }));
       let scope: TaskScope | undefined;
       let preview: MainActivity["preview"];
       const promptPrefix = ["本会话任务进度（只读，以最新状态为准）", JSON.stringify(progress), prototypeContext(this.store, id), "历史对话", history, previous ? "上轮待审范围 " + JSON.stringify(previous) : "", "当前用户消息", ""].join("\n");
       const output = await this.agent({ ...input, cwd: project.path,
-        extraTools: [...mainActor.extraTools, ...mainPreviewTools(this.store, this.data, project.id, signal)],
+        extraTools: [...input.extraTools, ...mainPreviewTools(this.store, this.data, project.id, signal)],
         requestProjectPreview: action => {
           if (scope || preview) throw new Error("一次只处理一份范围或项目操作");
           preview = { action, text: text.slice(0, 4000) };
@@ -288,13 +326,12 @@ export class Discussions {
         prompt: promptPrefix + text + fileContext + context.text, userPromptOffset: promptPrefix.length,
         reviewScope: input => {
           if (preview) throw new Error("已有待确认的项目操作");
-          const result = Scope.safeParse(JSON.parse(this.redact(JSON.stringify(input))));
-          if (!result.success) throw new Error("请提供开发标题、目标和可验证的验收条件");
-          scope = { ...result.data, id: randomUUID() };
+          scope = { ...parseScope(JSON.parse(this.redact(JSON.stringify(input)))), id: randomUUID() };
         },
       }, signal, stream);
       signal.throwIfAborted();
       delete activity.stream;
+      delete activity.retry;
       if (preview) activity.preview = preview;
       this.store.db.transaction(() => {
         this.store.chat(id, "assistant", this.redact(output), undefined, activity);
@@ -322,7 +359,6 @@ export class Discussions {
       }
       if (!base && realpathSync(project.path) !== project.path) throw changed();
       const proposalId = randomUUID();
-      const change = "task-" + proposalId.slice(0, 12);
       const draft = join(this.data, "sessions", id, "draft-" + proposalId);
       mkdirSync(dirname(draft), { recursive: true, mode: 0o700 });
       // A detached checkout keeps proposal generation off the user's branch. Only the reviewed files survive.
@@ -332,18 +368,30 @@ export class Discussions {
       try {
         const cwd = realpathSync(draft);
         await prepareSpec(cwd, signal);
-        await openSpec(cwd, ["new", "change", change, "--json"], signal);
-        const overview = await openSpec(cwd, ["status", "--change", change, "--json"], signal);
-        const folder = join(cwd, "openspec", "changes", change);
         const context = this.store.attachmentContext(messages.slice(-30));
-        const summary = await this.agent({ ...mainActor, cwd, proposalDir: folder, images: context.images,
-          sourceProject: base ? undefined : project.path,
-          prompt: planPrompt(scope.title, goalOf(scope), folder, overview) + prototype + context.text +
-            (base ? "" : "\n这是仅供审阅的草稿。原项目只读，请用绝对路径查看原文：" + project.path),
-        }, signal, trackTools(activity));
-        await openSpec(cwd, ["validate", change, "--type", "change", "--strict", "--no-interactive"], signal);
-        await readProgress({ worktree: cwd, changeId: change }, signal);
-        next = { ...proposalFiles(folder, 1), verification: scope.verification ?? "web", id: proposalId, prototypeContext: prototype || undefined, summary: this.redact(summary), baseSha: base?.sha, targetBranch: base?.branch };
+        const generate = async (item?: PlanItem): Promise<TaskDraft> => {
+          signal.throwIfAborted();
+          const part = item ?? scope;
+          const version = item ? randomUUID() : proposalId;
+          const change = "task-" + version.slice(0, 12);
+          await openSpec(cwd, ["new", "change", change, "--json"], signal);
+          const overview = await openSpec(cwd, ["status", "--change", change, "--json"], signal);
+          const folder = join(cwd, "openspec", "changes", change);
+          const summary = await this.agent({ ...mainActor, cwd, proposalDir: folder, images: context.images,
+            sessionDir: item ? join(mainActor.sessionDir, version) : mainActor.sessionDir,
+            sourceProject: base ? undefined : project.path,
+            prompt: planPrompt(part.title, goalOf(part), folder, overview) + planContext(scope, item) + prototype + context.text +
+              (base ? "" : "\n这是仅供审阅的草稿。原项目只读，请用绝对路径查看原文：" + project.path),
+          }, signal, trackTools(activity));
+          await openSpec(cwd, ["validate", change, "--type", "change", "--strict", "--no-interactive"], signal);
+          await readProgress({ worktree: cwd, changeId: change }, signal);
+          return { ...proposalFiles(folder, 1), verification: part.verification ?? "web", id: version, prototypeContext: prototype || undefined,
+            summary: this.redact(summary), baseSha: base?.sha, targetBranch: base?.branch };
+        };
+        const tasks = [];
+        for (const item of scope.tasks ?? []) tasks.push({ ...await generate(item), key: item.key });
+        next = await generate();
+        if (tasks.length) next.tasks = tasks;
       } finally {
         if (base) await git(project.path, ["worktree", "remove", "--force", draft]);
         else await rm(draft, { recursive: true, force: true });
@@ -377,62 +425,98 @@ export class Discussions {
     if (!projectId) throw changed();
     const project = this.store.project(projectId);
     const createdAt = now();
-    const task: Task = {
-      id: proposalId, projectId, prototypeContext: proposal.prototypeContext, title: scope.title, goal: goalOf(scope), originMainSessionId: id,
-      createdAt, updatedAt: createdAt, status: "review", revision: proposal.revision, ...checks,
-      verification: proposal.verification ?? "web",
-      deliveryPolicy: { approval: approval ?? "human", evidenceRequired: true },
-      changeId: "task-" + proposalId.slice(0, 12), planHash: proposalHash(proposal),
-      targetBranch: proposal.targetBranch, baseSha: proposal.baseSha,
+    const entries: { task: Task; draft: TaskDraft }[] = [];
+    const addTask = (draft: TaskDraft, item?: PlanItem) => {
+      if (draft.baseSha !== proposal.baseSha || draft.targetBranch !== proposal.targetBranch) throw changed();
+      const part = item ?? scope;
+      const dependsOn = item?.dependsOn ?? scope.tasks?.map(child => child.key) ?? [];
+      const task: Task = {
+        id: draft.id, projectId, prototypeContext: proposal.prototypeContext, title: part.title, goal: goalOf(part), originMainSessionId: id,
+        createdAt, updatedAt: createdAt, status: "review", revision: draft.revision, ...(!item && checks),
+        verification: draft.verification ?? "web",
+        deliveryPolicy: { approval: item ? "human" : approval ?? "human", evidenceRequired: true },
+        changeId: "task-" + draft.id.slice(0, 12), planHash: proposalHash(draft),
+        targetBranch: draft.targetBranch, baseSha: draft.baseSha,
+        plan: scope.tasks ? { id: proposalId, title: scope.title, key: item?.key ?? "integration",
+          dependsOn, integration: !item, waiting: !!dependsOn.length } : undefined,
+      };
+      if (!item && task.verification === "non_application" && (checks.previewCommand || checks.browserSteps?.length)) {
+        throw new AppError(400, "VERIFICATION_CHANGED", "提案按非应用验收，有页面需求请重新确认范围");
+      }
+      resolveRoleRun(this.store, task, "taskLead");
+      entries.push({ task, draft });
     };
-    if (task.verification === "non_application" && (checks.previewCommand || checks.browserSteps?.length)) {
-      throw new AppError(400, "VERIFICATION_CHANGED", "提案按非应用验收，有页面需求请重新确认范围");
+    if (scope.tasks?.length !== proposal.tasks?.length) throw changed();
+    for (const item of scope.tasks ?? []) {
+      const draft = proposal.tasks?.find(candidate => candidate.key === item.key);
+      if (!draft) throw changed();
+      addTask(draft, item);
     }
-    resolveRoleRun(this.store, task, "taskLead");
+    addTask(proposal);
     this.store.setDiscussion(id, { scope, proposal });
     return this.launch(id, "confirm", async signal => {
       const checkBase = async () => {
-        if (await targetHead(this.store, task, signal) !== proposal.baseSha) {
+        if (await targetHead(this.store, entries[0].task, signal) !== proposal.baseSha) {
           throw new AppError(409, "STALE_BASE", "项目提交已变化，请重新讨论并生成提案");
         }
       };
       await checkBase();
-      const path = join(this.data, "worktrees", task.id);
-      const ref = "agent-devdesk/" + task.id;
-      mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-      await git(project.path, ["worktree", "add", "-b", ref, path, task.baseSha!], signal);
+      const created: { path: string; ref: string }[] = [];
       try {
-        task.worktree = realpathSync(path);
-        task.initialConfigHash = await prepareSpec(task.worktree, signal);
-        const folder = join(task.worktree, "openspec", "changes", task.changeId!);
-        mkdirSync(folder, { recursive: true });
-        if (realpathSync(folder) !== folder) throw new Error("提案目录不能包含符号链接");
-        for (const file of proposal.files) {
-          const { target } = within(folder, file.path);
-          mkdirSync(dirname(target), { recursive: true });
-          writeFileSync(target, file.content, { flag: "wx" });
+        for (const { task, draft } of entries) {
+          const path = join(this.data, "worktrees", task.id);
+          const ref = "agent-devdesk/" + task.id;
+          mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+          signal.throwIfAborted();
+          await git(project.path, ["worktree", "add", "-b", ref, path, task.baseSha!]);
+          created.push({ path, ref });
+          task.worktree = realpathSync(path);
+          // On an uninitialized project the first candidate contributes the config.
+          if (!task.plan?.waiting) task.initialConfigHash = await prepareSpec(task.worktree, signal);
+          const folder = join(task.worktree, "openspec", "changes", task.changeId!);
+          mkdirSync(folder, { recursive: true });
+          if (realpathSync(folder) !== folder) throw new Error("提案目录不能包含符号链接");
+          for (const file of draft.files) {
+            const { target } = within(folder, file.path);
+            mkdirSync(dirname(target), { recursive: true });
+            writeFileSync(target, file.content, { flag: "wx" });
+          }
+          task.progress = await readProgress(task, signal);
+          await assertPlanningFiles(task, signal);
+          assertProposal(task, draft, folder, true);
         }
-        task.progress = await readProgress(task, signal);
-        await assertPlanningFiles(task, signal);
         await checkBase();
-        assertProposal(task, proposal, folder, true);
         signal.throwIfAborted();
         this.store.db.transaction(() => {
           if (this.store.mainDetail(id).proposal?.id !== proposal.id) throw changed();
           checkPrototype();
-          this.store.saveTask(task);
-          this.store.saveProposal(task.id, proposal);
-          this.store.createSession(projectId, task);
+          for (const { task, draft } of entries) {
+            this.store.saveTask(task);
+            this.store.saveProposal(task.id, { revision: draft.revision, files: draft.files, baseSha: task.baseSha,
+              targetBranch: task.targetBranch, approvedAt: task.plan ? createdAt : undefined });
+            this.store.createSession(projectId, task);
+            this.store.chat(id, "system", (task.plan?.waiting ? "等待前置验收 · " : "已创建任务 · ") + task.title, task.id);
+          }
           this.store.setDiscussion(id, {});
-          this.store.chat(id, "system", "已创建任务 · " + task.title, task.id);
-          this.start(task);
         })();
       } catch (error) {
-        await git(project.path, ["worktree", "remove", "--force", path]);
-        await git(project.path, ["update-ref", "-d", "refs/heads/" + ref, task.baseSha!]);
+        for (const { path, ref } of created.reverse()) {
+          await git(project.path, ["worktree", "remove", "--force", path]);
+          await git(project.path, ["update-ref", "-d", "refs/heads/" + ref, proposal.baseSha!]);
+        }
         throw error;
       }
-      this.store.event(task.id, "task.created", "已从主会话创建任务");
+      for (const { task } of entries) {
+        this.store.event(task.id, "task.created", "已从主会话创建任务");
+        if (task.plan?.waiting) continue;
+        try { this.start(task); }
+        catch (error) {
+          const message = this.redact(errorMessage(error));
+          this.store.update(task.id, task.plan
+            ? { status: "failed", resumeAt: "implement", error: message }
+            : { error: message }, message);
+        }
+      }
     });
   }
 }

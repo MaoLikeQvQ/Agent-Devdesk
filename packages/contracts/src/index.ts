@@ -13,7 +13,14 @@ export type ProjectFolderListing = { folder: ProjectFolder; parent: string | nul
 export type Project = { id: string; name: string; path: string; branch: string };
 export type DeliveryPolicy = { approval: "auto" | "human"; evidenceRequired: true };
 export type Verification = "web" | "non_application";
+export type PlanBlocker = {
+  id: string; key: string; title: string; reason: "failed" | "interrupted" | "awaitingAnswer";
+};
 export type Task = {
+  plan?: {
+    id: string; title: string; key: string; dependsOn: string[]; integration: boolean; waiting: boolean;
+    inputIntent?: string; inputSha?: string; deliveredIn?: string;
+  };
   deliveryPolicy?: DeliveryPolicy;
   verification?: Verification;
   mergeApproval?: { source: "policy" | "workbench"; candidateSha: string; verificationId: string; revision: number; goalVersion: number; at: string };
@@ -29,6 +36,12 @@ export type Task = {
   archivePath?: string; mergeSha?: string; error?: string; resumeAt?: "plan" | "implement" | "verify"; mergeIntent?: string; verificationId?: string;
   initialConfigHash?: string; completedTasksHash?: string;
   progress?: { total: number; complete: number; remaining: number };
+};
+export type TrashedTask = Task & { deletedAt: string };
+export type TaskTrashRequest = {
+  action: "trash" | "restore" | "purge";
+  targets: { id: string; goalVersion: number; deletedAt?: string }[];
+  confirmed?: boolean;
 };
 export type GoalSnapshot = Pick<Task, "goal" | "title" | "revision" | "worktree" | "worktreeBranch" | "changeId" | "candidateSha" | "baseSha" | "verificationId" | "archivePath" | "team" | "prototypeContext"> & { version: number; replacedAt: string };
 export type ModelProtocol = "openai-completions" | "openai-responses" | "anthropic-messages";
@@ -72,14 +85,17 @@ export type ChatSession = {
   id: string; name: string; createdAt: string; updatedAt: string;
 } & ({ target: "main"; projectId: string | null; taskId: null; preferences?: SessionPreferences }
   | { target: "task"; projectId: string; taskId: string });
-export type MainActivity = { trace?: SessionTrace[]; preview?: { action: "start" | "stop" | "restart" | "prototype"; text: string }; stream?: string; startedAt: string; tools: string[]; total?: number };
+export type MainActivity = { interrupted?: boolean; retry?: string; trace?: SessionTrace[]; preview?: { action: "start" | "stop" | "restart" | "prototype"; text: string }; stream?: string; startedAt: string; tools: string[]; total?: number };
 export type MainMessage = {
   id: string; sessionId: string; role: "user" | "assistant" | "system"; text: string; createdAt: string; taskId?: string;
   activity?: MainActivity; attachments?: Attachment[];
 };
-export type TaskScope = { verification?: Verification; id: string; title: string; goal: string; criteria: string[] };
-export type SessionProposal = Proposal & { verification?: Verification; prototypeContext?: string; id: string; summary: string };
-export type MainLive = { sessionId: string; startedAt: string; delta?: string; offset?: number; done?: boolean };
+export type ScopeItem = { verification?: Verification; title: string; goal: string; criteria: string[] };
+export type PlanItem = ScopeItem & { key: string; dependsOn: string[] };
+export type TaskScope = ScopeItem & { id: string; tasks?: PlanItem[] };
+export type TaskDraft = Proposal & { verification?: Verification; prototypeContext?: string; id: string; summary: string };
+export type SessionProposal = TaskDraft & { tasks?: (TaskDraft & { key: string })[] };
+export type MainLive = { sessionId: string; startedAt: string; delta?: string; offset?: number; truncateTo?: number; done?: boolean };
 export type ChatCandidate = { name: string; path: string; workspace: string } | { id: string; name: string; description: string };
 export type QueuedMessage = { id: string; text: string; attachments?: Attachment[]; references?: import("./engine/contracts.js").ChatReference[] };
 export type SessionModelContext = {
@@ -127,6 +143,7 @@ export type SessionStats = {
   };
 };
 export type MainDetail = {
+  browserHandoffId?: string;
   queued?: QueuedMessage[];
   defaults?: Pick<Role, "modelId" | "thinkingLevel">;
   session: ChatSession; messages: MainMessage[]; scope?: TaskScope; proposal?: SessionProposal;
@@ -134,15 +151,24 @@ export type MainDetail = {
   stats?: SessionStats;
 };
 export type BoardTask = Task & {
+  planBlockers?: PlanBlocker[];
   activity?: {
+    workers?: { total: number; completed: number; failed: number; blocked: number; running: number; cancelled: number };
     agents: { runId?: string; role: RoleId; name: string; running: boolean; startedAt: string }[];
     latest?: string; passed: number; failed: boolean;
   };
 };
+export type RecentEngineSession = {
+  id: string; projectId: string; engineProjectId: string; target: "main" | "task"; name: string; lastMessageAt: string;
+};
+export type RecentSession = { id: string; lastMessageAt: string } | RecentEngineSession;
 export type Snapshot = {
+  recentSessions?: RecentSession[];
   sessions: ChatSession[]; busySessionIds?: string[]; emptySessionIds?: string[];
   projects: Project[]; tasks: BoardTask[]; skills: Skill[]; roles: Role[]; model: ModelSettings; connections: ModelConnection[];
   usage?: UsageSummary; chromiumInstalled?: boolean; browserRuntime?: BrowserRuntime | null; defaultConnectionId?: string | null; awaitingAnswerTaskIds?: string[];
 };
-export type TaskDetail = { rechecking?: boolean; task: Task; runs: Run[]; events: TaskEvent[]; messages: TaskMessage[]; proposal?: Proposal; proposalHistory: Proposal[]; checks: Check[]; question?: TaskQuestion; stats?: SessionStats };
+export type TaskDetail = { planBlockers?: PlanBlocker[]; workerResults?: import("./orchestration.js").WorkerAssignment[]; rechecking?: boolean; task: Task; runs: Run[]; events: TaskEvent[]; messages: TaskMessage[]; proposal?: Proposal; proposalHistory: Proposal[]; checks: Check[]; question?: TaskQuestion; stats?: SessionStats };
 export * from './compute.js';
+
+export type { PrivacyScope, PrivacyPreview, PrivacyAnalysis } from "./privacy.js";

@@ -1,3 +1,4 @@
+import { browserResumeMessage } from "../browser/sessions.js";
 import { registerPrototypeRoutes } from "./prototype-routes.js";
 import { registerKnowledgeRoutes } from "./knowledge-routes.js";
 import { registerMemoryRoutes } from "./memory-routes.js";
@@ -234,10 +235,13 @@ export function registerRuntimeRoutes(app: FastifyInstance, projects: ProjectAcc
     const { name } = renameSessionInput.parse(request.body);
     return projectRuntime(request).store.renameSession(id, name);
   });
-  app.put("/sessions/:id/archive", (request) => {
+  app.put("/sessions/:id/archive", async (request) => {
     const { id } = idParams.parse(request.params);
     const { archived } = archiveSessionInput.parse(request.body);
-    return projectRuntime(request).store.setSessionArchived(id, archived);
+    const runtime = projectRuntime(request);
+    const session = runtime.store.setSessionArchived(id, archived);
+    if (archived) await runtime.browsers.close(id);
+    return session;
   });
   app.get("/message-center", (request, reply) => {
     const store = projectRuntime(request).store;
@@ -284,6 +288,16 @@ export function registerRuntimeRoutes(app: FastifyInstance, projects: ProjectAcc
       release();
       reply.raw.off("close", cancel);
     }
+  });
+  app.post("/sessions/:id/browser-resume", async (request, reply) => {
+    const runtime = projectRuntime(request);
+    const { id } = idParams.parse(request.params);
+    const { handoffId } = z.object({ handoffId: z.string().uuid() }).strict().parse(request.body);
+    if (runtime.snapshot().busySessionIds.includes(id))
+      throw new AppError(409, "DISCUSSION_BUSY", "请等待当前会话结束后再继续");
+    await runtime.browsers.resume(id, handoffId);
+    const result = await runtime.send(id, browserResumeMessage);
+    return reply.code(202).send({ accepted: true, ...result });
   });
   app.get("/sessions/:id/candidates", async (request) => {
     const runtime = projectRuntime(request);

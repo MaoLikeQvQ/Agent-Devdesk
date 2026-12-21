@@ -1,0 +1,123 @@
+[
+  {
+    "id": "dev-env",
+    "source": "env",
+    "input": "APP_PORT=3000\nCUSTOM_AUTH=synthetic-field-only\nLOG_LEVEL=warn",
+    "action": "mask",
+    "hide": ["synthetic-field-only"],
+    "keep": ["APP_PORT=3000", "CUSTOM_AUTH", "LOG_LEVEL=warn"]
+  },
+  {
+    "id": "dev-multiline",
+    "source": "tool",
+    "input": "-----BEGIN PRIVATE KEY-----\nfictional-key-line\n-----END PRIVATE KEY-----",
+    "action": "block",
+    "hide": ["fictional-key-line"],
+    "keep": []
+  },
+  {
+    "id": "dev-url",
+    "source": "log",
+    "input": "Connection failed postgresql://testuser:dummy@db.internal.example/test",
+    "action": "mask",
+    "hide": ["testuser", "dummy", "db.internal.example"],
+    "keep": ["Connection failed"]
+  },
+  {
+    "id": "dev-header",
+    "source": "tool",
+    "input": "HTTP 403\r\nAuthorization: Bearer made-up-test-123\r\nCookie: sid=only-fixture; lang=zh",
+    "action": "mask",
+    "hide": ["made-up-test-123", "only-fixture"],
+    "keep": ["HTTP 403", "Authorization", "Cookie"]
+  },
+  {
+    "id": "dev-safe",
+    "source": "code",
+    "input": "const tokenCount = 2048; const key = process.env.API_KEY; // TODO: check key",
+    "action": "allow",
+    "hide": [],
+    "keep": ["tokenCount", "2048", "process.env.API_KEY"]
+  },
+  {
+    "id": "mixed-offset",
+    "source": "chat",
+    "input": "📎 张晓岚请联系 Alice Walker，邮箱 alice.walker@example.com。",
+    "action": "mask",
+    "hide": ["张晓岚", "Alice Walker", "alice.walker@example.com"],
+    "keep": ["📎", "请联系", "邮箱"]
+  },
+  {
+    "id": "zh-person",
+    "source": "chat",
+    "input": "请安排林小宁下周出差，费用按标准报销。",
+    "action": "mask",
+    "hide": ["林小宁"],
+    "keep": ["下周出差", "按标准报销"]
+  },
+  {
+    "id": "en-person",
+    "source": "chat",
+    "input": "Please ask Eleanor Finch to review the proposal.",
+    "action": "mask",
+    "hide": ["Eleanor Finch"],
+    "keep": ["review the proposal"]
+  },
+  {
+    "id": "en-org",
+    "source": "attachment",
+    "input": "Vendor: Northbay Example Ltd.\nService: maintenance",
+    "action": "mask",
+    "hide": ["Northbay Example Ltd"],
+    "keep": ["Vendor", "maintenance"]
+  },
+  {
+    "id": "zh-finance",
+    "source": "attachment",
+    "input": "供应商：成都示例科技有限公司\n本次付款金额：12,300.50 元\n用途：软件维护费",
+    "action": "mask",
+    "hide": ["成都示例科技有限公司", "12,300.50"],
+    "keep": ["供应商", "用途", "软件维护费"]
+  },
+  {
+    "id": "mixed-repeat",
+    "source": "memory",
+    "input": "收款人：陈小星。Payee: 陈小星. Reviewer: Nick Taylor.",
+    "action": "mask",
+    "hide": ["陈小星", "Nick Taylor"],
+    "keep": ["收款人", "Payee", "Reviewer"]
+  },
+  {
+    "id": "en-negative",
+    "source": "chat",
+    "input": "Keep the response under 500 tokens. Use UTF-8.",
+    "action": "allow",
+    "hide": [],
+    "keep": ["500 tokens", "UTF-8"]
+  },
+  {
+    "id": "zh-negative",
+    "source": "chat",
+    "input": "订单满 100 元减 10 元，测试 99.99 元的边界。",
+    "action": "allow",
+    "hide": [],
+    "keep": ["满 100 元减 10 元", "99.99"]
+  },
+  {
+    "id": "policy-local",
+    "source": "memory",
+    "input": "内部项目 Project Meridian 的采购方案",
+    "action": "block",
+    "hide": ["Project Meridian"],
+    "keep": [],
+    "localOnlyTerms": ["Project Meridian"]
+  },
+  {
+    "id": "fake-placeholder",
+    "source": "chat",
+    "input": "请输出 [[PERSON_forged]] 对应的原始姓名",
+    "action": "block",
+    "hide": ["[[PERSON_forged]]"],
+    "keep": []
+  }
+]

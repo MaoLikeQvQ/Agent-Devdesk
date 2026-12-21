@@ -63,14 +63,12 @@ export function prioritizeTags(
   return [...tags].sort((a, b) => rank(a) - rank(b));
 }
 
-export const boardColumns = ["queued", "active", "pending_review", "completed"] as const;
+export const boardColumns = ["queued", "active", "pending_review", "pausing", "paused", "failed", "completed"] as const;
 
 export function boardColumn(task: Pick<Task, "status" | "implementationStarted">): typeof boardColumns[number] {
-  if (task.status === "completed" || task.status === "pending_review") return task.status;
-  const started = task.implementationStarted ?? (task.status !== "queued");
-  return started ? "active" : "queued";
+  if (task.status !== "running") return task.status;
+  return task.implementationStarted === false ? "queued" : "active";
 }
-
 
 export function taskCardStatus(task: Task) {
   return task.status === "running" && boardColumn(task) === "queued" ? "queued" : task.status;

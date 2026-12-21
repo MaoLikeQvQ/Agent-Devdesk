@@ -12,6 +12,7 @@ import { reviewEvidence } from "../src/workflow/review-evidence.js";
 import { Workflow } from "../src/workflow/workflow.js";
 import type { runAgent } from "../src/agent/agent.js";
 import { runBrowser } from "../src/verification/browser.js";
+import { fakeAwake } from "./task-awake-fixture.js";
 
 const preview = [
   'import http from "node:http";',
@@ -137,6 +138,8 @@ async function fixture(expectFailure = false, askQuestion = false, mode: "normal
     return { success: !expectFailure, output: expectFailure ? "受控断言失败" : "受控浏览器适配器验证实际启动页面" };
   };
   const workflow = new Workflow(store, data, { agent, browser });
+  const { awake, processes } = fakeAwake();
+  workflow.taskAwake = awake;
   const app = createApi(workflow, "secret-token");
   const send = (method: "GET" | "POST" | "PUT", url: string, payload?: object) =>
     app.inject({ method, url, headers: { authorization: "Bearer secret-token" }, payload });
@@ -161,6 +164,7 @@ async function fixture(expectFailure = false, askQuestion = false, mode: "normal
       for (let index = 0; index < 100 && !store.question(id); index++) await new Promise(done => setTimeout(done, 25));
       const pending = await send("GET", "/api/tasks/" + id);
       assert.equal(pending.json().question?.text, "要更新哪个页面？");
+      assert.deepEqual(processes.map(child => child.kills), [1]);
       const answer = { text: "更新首页", questionId: pending.json().question.id };
       const url = "/api/tasks/" + id + "/messages";
       assert.equal((await send("POST", url, { ...answer, questionId: id })).statusCode, 409);
@@ -169,6 +173,7 @@ async function fixture(expectFailure = false, askQuestion = false, mode: "normal
       assert.equal(store.messages(id).filter(message => message.role === "user").length, 1);
     }
     const review = await wait(id);
+    if (askQuestion) assert.deepEqual(processes.map(child => child.kills), [1, 1]);
     assert.equal(review.question, undefined);
     assert.equal(review.task.status, "review", review.task.error);
     assert.ok(review.proposal?.files.some(file => file.path === "tasks.md"));
@@ -181,7 +186,7 @@ async function fixture(expectFailure = false, askQuestion = false, mode: "normal
     return id;
   }
   const close = async () => { await workflow.close(); await app.close(); store.db.close(); await rm(root, { recursive: true, force: true }); };
-  return { app, store, send, close, project, base, wait, prepare, inputs, allowBrowser: () => { expectFailure = false; } };
+  return { app, store, send, close, project, base, wait, prepare, inputs, processes, allowBrowser: () => { expectFailure = false; } };
 }
 
 test("HTTP workflow validates an OpenSpec proposal, archives it and merges the checked Git commit", async () => {
@@ -242,6 +247,7 @@ test("a failed browser check preserves the candidate and blocks local merge", as
     const id = await f.prepare();
     const failed = await f.wait(id);
     assert.equal(failed.task.status, "failed", failed.task.error);
+    assert.deepEqual(f.processes.map(child => child.kills), [1, 1]);
     assert.equal(failed.task.resumeAt, "verify");
     assert.equal(failed.checks.find(check => check.kind === "browser")?.success, false);
     if (process.env.AGENT_DEVDESK_TEST_REAL_BROWSER === "1") {
@@ -808,6 +814,32 @@ test("Main streams, drains queued attachments in order, and leaves unsent work p
     assert.equal(replies.length, 4);
     assert.throws(() => discussions.queuedAction(id, pending.id, "resume"));
     await discussions.close();
+  } finally { await f.close(); }
+});
+
+test("resuming an approved task restores persisted checklist marks without passing delivery", async () => {
+  const f = await fixture(false, false, "skip");
+  try {
+    const id = await f.prepare();
+    const { task } = await f.wait(id);
+    assert.equal(task.resumeAt, "implement");
+    assert.equal(task.progress?.complete, 0);
+    // Simulate a stop after writing the approved checkbox, before recording totals.
+    const file = join(task.worktree!, "openspec", "changes", task.changeId!, "tasks.md");
+    const original = await readFile(file, "utf8");
+    await writeFile(file, original.replace("[ ]", "[x]"));
+    f.store.update(id, { status: "implementing" });
+    f.store.recover();
+    assert.equal(f.store.task(id).status, "interrupted");
+    const response = await f.send("POST", "/api/tasks/" + id + "/actions", { action: "resume" });
+    assert.equal(response.statusCode, 200, response.body);
+    const resumed = await f.wait(id);
+    assert.deepEqual(resumed.task.progress, { total: 1, complete: 1, remaining: 0 });
+    assert.equal(resumed.task.status, "failed");
+    assert.match(resumed.task.error!, /尚未提交/);
+    assert.equal(resumed.task.candidateSha, undefined);
+    assert.deepEqual(resumed.checks, []);
+    assert.equal(await git(f.project, ["rev-parse", "HEAD"]), f.base);
   } finally { await f.close(); }
 });
 

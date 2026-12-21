@@ -1,0 +1,37 @@
+.markdown-diagram { min-width: 0; }
+.markdown-diagram > img {
+  display: block;
+  margin-inline: auto;
+  width: 100%;
+  max-height: 64vh;
+  object-fit: contain;
+}
+.diagram-actions {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 28px;
+  padding-inline: 6px;
+  color: var(--secondary);
+  font-size: 12px;
+}
+.diagram-actions > :first-child { margin-inline-end: auto; }
+@media (hover: hover) {
+  .markdown-diagram:not(:hover, :focus-within) .diagram-actions > :not(:first-child) { opacity: 0; }
+}
+.radix-themes .diagram-window {
+  display: flex;
+  flex-direction: column;
+  height: 90dvh;
+  background: var(--paper);
+  padding: 12px;
+}
+.diagram-pan {
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+  cursor: grab;
+  overscroll-behavior: contain;
+}
+.diagram-pan:active { cursor: grabbing; }
+.diagram-pan img { max-width: none; object-fit: contain; margin: auto; user-select: none; }

@@ -107,6 +107,50 @@ it("learns a completed Main turn, recalls it in a fresh SDK session and keeps it
     expect(knowledge.detail(previous.id,2).history[0]?.content).toBe("本项目使用 npm");
     expect(()=>knowledge.readForAgent({role:"main"},previous.id,1)).toThrow();
 
+    const style = "以后回复请简洁";
+    await runtime.send(fresh.id, style);
+    await waitFor(() => !runtime.snapshot().busySessionIds.includes(fresh.id));
+    const personal = () => knowledge.search({ q: "", view: "user" }).hits;
+    await expect.poll(personal).toHaveLength(1);
+    const checkTurn = async (q: string) => {
+      const session = store.renameSession(store.createSession("Main").id, "上下文核对");
+      await runtime.send(session.id, q);
+      await waitFor(() => !runtime.snapshot().busySessionIds.includes(session.id));
+      expect(bodies.at(-1)).toContain(q);
+      return bodies.at(-1);
+    };
+    expect(await checkTurn("介绍当前项目")).toContain(style);
+    expect(bodies.at(-1)).toContain("之前说的 npm 已经改成 pnpm");
+    expect(await checkTurn("这次详细解释侧栏布局")).not.toContain(style);
+    const [saved] = personal();
+    knowledge.manage({ action: "forget", id: saved.id, expectedVersion: saved.version });
+    expect(await checkTurn("继续讨论侧栏")).not.toContain(style);
+
+    knowledge.configure({ ...knowledge.status().settings, shareChecks: true });
+    store.check({
+      id: "source-check", taskId: task.id, name: "登录回归", kind: "test", command: "private-command",
+      output: "private-output", codeSha: "b".repeat(40), goalRevision: 1, exitCode: 1, createdAt: new Date().toISOString(),
+    });
+    const shared = () => knowledge.search({ q: "", view: "experience" }).hits;
+    await expect.poll(shared).toHaveLength(1);
+    const goal = store.insertTask(taskFixture(store, { confirmedGoal: "修复登录页" }));
+    const leadSession = store.createSession(goal.title, goal.id);
+    const lead = await runtime.factory.createActor({
+      role: "taskLead", taskId: goal.id, sessionId: leadSession.id, name: "Lead", cwd: root, tools: [],
+    });
+    try {
+      await lead.run(JSON.stringify({ event: "task_start" }));
+      const sent = bodies.at(-1);
+      expect(sent).toContain(shared()[0].id);
+      expect(sent).toContain("历史检查「登录回归」失败");
+      expect(sent).not.toContain(task.id);
+      expect(sent).not.toMatch(/private-command|private-output|source-check/);
+      expect(store.memoryHistory.query({ taskId: goal.id }, runtime.memory).records).toMatchObject([
+        { source: "automatic", available: true, entry: { id: shared()[0].id } },
+      ]);
+    } finally {
+      lead.dispose();
+    }
   } finally {
     await runtime.close();
     store.close();
@@ -114,4 +158,4 @@ it("learns a completed Main turn, recalls it in a fresh SDK session and keeps it
     await new Promise<void>((resolve) => provider.close(() => resolve()));
     await rm(root, { recursive: true, force: true });
   }
-}, 15000);
+}, 30000);
