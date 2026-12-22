@@ -14,6 +14,9 @@
   list-style: none;
 }
 .session-trace-group .activity-toggle > span:not(.trace-target) { flex: none; }
+.session-trace-group > .activity-toggle[aria-expanded="false"]:not(:hover):not(:focus-visible) > .activity-chevron {
+  opacity: 0;
+}
 .trace-target {
   white-space: nowrap;
   overflow: hidden;

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>会话执行记录 · 箭头复验</title>
+<main class="page">
+  <h2>会话执行记录 · 样例</h2>
+  <button id="outside" type="button">移出记录</button>
+  <div id="sample"></div>
+  <p>箭头状态（按记录顺序）：<output></output></p>
+  <p>悬浮折叠标题或用 Tab、Shift+Tab 移入：仅对应箭头显示，移出后隐藏，标题不移动。</p>
+  <p>用点击、Enter 或空格展开分组和第一项，再移出：两级箭头常显，第二项仍隐藏。依次折叠后重复检查。</p>
+</main>
+<script type="module">
+  import { createElement } from 'react'
+  import { createRoot } from 'react-dom/client'
+  import { flushSync } from 'react-dom'
+  import { SessionActivity } from '../src/features/session/session-trace.tsx'
+  import '../src/styles/index.css'
+
+  const params = new URLSearchParams(location.search)
+  const sample = document.querySelector('#sample')
+  if (params.has('dark')) document.documentElement.dataset.theme = 'dark'
+  if (params.has('narrow')) sample.style.maxWidth = '280px'
+  const entries = ['README.md', 'apps/web/src/features/session/session-trace.tsx'].map(path => ({
+    kind: 'tool', name: 'read', id: path, path, status: 'completed', offset: 1, limit: 80,
+  }))
+  const root = createRoot(sample)
+  flushSync(() => root.render(createElement(SessionActivity, { entries, live: false })))
+
+  const buttons = () => sample.querySelectorAll('.session-trace-group > .activity-toggle')
+  if (params.has('focus')) {
+    const index = Number(params.get('focus'))
+    if (index > 0) flushSync(() => buttons()[0].click())
+    buttons()[index].focus()
+  }
+
+  // 浏览器的 visible 断言无法区分透明与可见。读取实际样式，包含过渡结束后的值。
+  const output = document.querySelector('output')
+  function report() {
+    const states = Array.from(buttons(), button => {
+      const arrow = button.querySelector(':scope > .activity-chevron')
+      if (!arrow?.getBoundingClientRect().width) return '无占位'
+      if (arrow.getAnimations().some(animation => animation.transitionProperty === 'opacity')) return '过渡'
+      const opacity = getComputedStyle(arrow).opacity
+      const state = button.ariaExpanded === 'true' ? '展开' : '折叠'
+      return state + (opacity === '1' ? '显示' : opacity === '0' ? '隐藏' : '过渡')
+    })
+    output.value = states.join('、')
+  }
+  new MutationObserver(report).observe(sample, { subtree: true, childList: true, attributeFilter: ['aria-expanded'] })
+  for (const event of ['transitionrun', 'transitionend', 'transitioncancel']) sample.addEventListener(event, report)
+  report()
+</script>
+</html>
