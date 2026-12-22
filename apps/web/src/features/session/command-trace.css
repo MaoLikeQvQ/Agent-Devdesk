@@ -13,8 +13,8 @@
   white-space: nowrap;
 }
 .command-list .activity-toggle > svg:first-child { color: var(--muted); }
-@media (hover: hover) {
-  .command-list .activity-toggle[aria-expanded=false]:not(:hover, :focus-visible) > svg:last-child { opacity: 0; }
+:is(.command-group, .command-trace) > .activity-toggle[aria-expanded=false]:not(:hover, :focus-visible) > .activity-chevron {
+  opacity: 0;
 }
 .command-panel {
   margin-block: 6px;
