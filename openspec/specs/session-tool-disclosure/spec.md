@@ -1,7 +1,7 @@
 # session-tool-disclosure Specification
 
 ## Purpose
-TBD - created by archiving change task-6c8ec98b-ddf. Update Purpose after archive.
+让用户在会话中独立查看工具分组和单条执行记录，通过箭头识别当前展开项，同时保持标题位置稳定。用户用鼠标或键盘浏览折叠记录时，只显示当前悬浮或聚焦行的提示。
 
 ## Requirements
 
