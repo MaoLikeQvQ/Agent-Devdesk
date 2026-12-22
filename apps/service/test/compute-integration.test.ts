@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 import type { ComputeSettings, ModelProtocol } from "@agent-devdesk/contracts";
+import { RequestLogs } from "../src/privacy/request-logs.js";
 import { runAgent } from "../src/agent/agent.js";
 import type { LocalResource } from "../src/compute/catalog.js";
 import { ComputeService } from "../src/compute/service.js";
@@ -136,6 +137,9 @@ test("paired loopback inference keeps Pi, tool execution and session storage on 
     await rm(root, { recursive: true, force: true });
   });
   await pair(provider, caller);
+  const logs = new RequestLogs(true);
+  caller.requestLogs = logs;
+  provider.requestLogs = new RequestLogs(true);
 
   for (const model of local.models) await t.test(model.protocol, async () => {
     const cwd = join(root, "caller", model.protocol);
@@ -155,6 +159,12 @@ test("paired loopback inference keeps Pi, tool execution and session storage on 
     const start = remote.requests.length;
     assert.equal(await invoke("read-ticket"), ticket);
     const calls = remote.requests.slice(start);
+    const latest = logs.detail(logs.snapshot().entries[0].id)!;
+    assert.equal(latest.response, ticket);
+    assert.ok(latest.request.includes(ticket));
+    assert.equal(latest.status, "completed");
+    assert.doesNotMatch(JSON.stringify(latest), /only-key/);
+    assert.deepEqual(provider.requestLogs!.snapshot().entries, []);
     assert.deepEqual(calls.map(row => [row.protocol, row.proof]), [[model.protocol, undefined], [model.protocol, ticket]]);
     assert.ok(!calls[0].raw.includes(ticket));
     assert.doesNotMatch(JSON.stringify(calls), /caller-only-key/);

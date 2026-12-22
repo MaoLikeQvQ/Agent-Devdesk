@@ -1,14 +1,41 @@
 import type { Role } from '@agent-devdesk/contracts/engine/contracts.js'
-import type { KnowledgeDocument, KnowledgeSettings } from '@agent-devdesk/contracts/engine/knowledge.js'
-import { Button, Checkbox, TextField } from '@radix-ui/themes'
-import { useState } from 'react'
+import type { KnowledgeDocument, KnowledgeSettings as LearningSettings } from '@agent-devdesk/contracts/engine/knowledge.js'
+import { Button, Checkbox, IconButton, SegmentedControl, TextField } from '@radix-ui/themes'
+import { RefreshCw } from 'lucide-react'
+import { useState, type ReactNode } from 'react'
 import { copy, date } from '../../../shared/i18n/zh-CN'
-import { Choice, ErrorBox, Field, LoadingLabel } from '../../../shared/ui/ui'
+import { Choice, ErrorBox, Field, Loading, LoadingLabel } from '../../../shared/ui/ui'
 import { Read } from '../settings/common'
 import { modelOptions } from '../settings/models'
 import { t as labels } from '../settings/zh-CN'
-import { Roles, useUpdate, type Panel } from './common'
+import { Roles, useLibraryStatus, useUpdate, type Panel } from './common'
 import { t } from './zh-CN'
+import './knowledge.css'
+import './settings.css'
+
+export function KnowledgeSettings({ project, scope }: { project: Panel['project']; scope?: ReactNode }) {
+  const [tab, select] = useState('settings')
+  const state = useLibraryStatus(project)
+  const documents = !project.ungrouped && tab === 'documents'
+  const status = state.data
+  return <div className="kb-panel kb-settings">
+    <header className="kb-row">
+      {project.ungrouped ? <h2>{t.tabs.settings}</h2> :
+        <SegmentedControl.Root value={tab} onValueChange={select} aria-label={copy.knowledgeBase}>
+          <SegmentedControl.Item value="settings">{t.tabs.settings}</SegmentedControl.Item>
+          <SegmentedControl.Item value="documents">{t.tabs.documents}</SegmentedControl.Item>
+        </SegmentedControl.Root>}
+      {scope}
+      <IconButton type="button" variant="ghost" title={t.refresh} aria-label={t.refresh}
+        disabled={state.isFetching} onClick={() => void state.refetch()}><RefreshCw size={15} /></IconButton>
+    </header>
+    <ErrorBox error={state.error} retry={() => void state.refetch()} />
+    {state.isPending ? <Loading /> : status && <div key={project.id}>
+      <div hidden={documents}><Learning project={project} status={status} /></div>
+      {!project.ungrouped && <div hidden={!documents}><Documents project={project} status={status} /></div>}
+    </div>}
+  </div>
+}
 
 function DocumentForm({ project, status, source }: Panel & { source?: KnowledgeDocument }) {
   const [path, setPath] = useState(source?.path ?? '')
@@ -48,7 +75,7 @@ function DocumentForm({ project, status, source }: Panel & { source?: KnowledgeD
   </form>
 }
 
-export function Documents({ project, status }: Panel) {
+function Documents({ project, status }: Panel) {
   return <>
     <section>
       <p>{t.syncHint}</p>
@@ -95,12 +122,12 @@ function TagForm({ project, status }: Panel) {
   </section>
 }
 
-export function Learning({ project, status }: Panel) {
-  const [draft, setDraft] = useState<KnowledgeSettings>()
+function Learning({ project, status }: Panel) {
+  const [draft, setDraft] = useState<LearningSettings>()
   const settings = draft ?? status.settings
   const save = useUpdate(project, project.knowledge.settings, () => setDraft(undefined))
   const retry = useUpdate(project, project.knowledge.retry)
-  function change(values: Partial<KnowledgeSettings>) {
+  function change(values: Partial<LearningSettings>) {
     save.reset()
     setDraft({ ...settings, ...values })
   }
@@ -114,19 +141,19 @@ export function Learning({ project, status }: Panel) {
         <fieldset disabled={save.isPending} className="kb-fields">
           <div>
             <label><Checkbox checked={settings.enabled} onCheckedChange={v => change({ enabled: v === true })} />{t.enabled}</label>
-            <small>{t.learnHint}</small>
+            <small>{project.ungrouped ? t.ungroupedLearnHint : t.learnHint}</small>
           </div>
           <div>
             <label><Checkbox checked={settings.recall} onCheckedChange={v => change({ recall: v === true })} />{t.recall}</label>
             <small>{t.recallHint}</small>
           </div>
-          <div>
+          {!project.ungrouped && <div>
             <label><Checkbox checked={!!settings.shareChecks} onCheckedChange={v => change({ shareChecks: v === true })} />{t.shareChecks}</label>
             <small>{t.shareChecksHint}</small>
-          </div>
+          </div>}
           <Field label={t.policy} hint={t.policyHint}>
             <Choice label={t.policy} options={Object.entries(t.policies)} value={settings.modelPolicy}
-              onChange={v => change({ modelPolicy: v as KnowledgeSettings['modelPolicy'] })} />
+              onChange={v => change({ modelPolicy: v as LearningSettings['modelPolicy'] })} />
           </Field>
           {settings.modelPolicy !== 'off' && <Read project={project} name={['models']} load={project.models.settings}>{models => {
             const connections = modelOptions(models)

@@ -1,4 +1,7 @@
-import { BrowserSessions } from "../browser/sessions.js";
+import { requestLogFetch } from "../privacy/request-log-fetch.js";
+import { BrowserSessions, browserResumeMessage } from "../browser/sessions.js";
+import { SessionEditing } from "../workspace/session-edits.js";
+import { defaultRoles } from "../domain/domain.js";
 import { PrototypeFiles, FileMoves, fingerprint } from "./prototype-files.js";
 import { prototypeSlug, type PrototypeReference } from "@agent-devdesk/contracts/engine/prototype.js";
 import { publishPreviewSchema } from "@agent-devdesk/contracts/engine/visual-preview.js";
@@ -6,7 +9,8 @@ import { basename, join } from "node:path";
 import { KnowledgeService } from "./knowledge.js";
 import { Collaboration } from "./collaboration.js";
 import { MemoryService } from "./memory.js";
-import { memoryCreateSchema, memoryScopeSchema, memoryTypeSchema } from "@agent-devdesk/contracts/engine/memory.js";
+import { memoryScopeSchema, memoryTypeSchema } from "@agent-devdesk/contracts/engine/memory.js";
+import { memoryProposalDescription, memoryProposalInput } from "../domain/memory-proposal.js";
 import { roleSchema, sessionNameSchema } from "@agent-devdesk/contracts/engine/contracts.js";
 import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -247,6 +251,7 @@ const deliveryInput = z.strictObject({
 const ELAPSED_CHECKPOINT_INTERVAL_MS = 15_000;
 
 export class Runtime {
+  readonly edits: SessionEditing;
   readonly prototypeFiles: PrototypeFiles;
   readonly memory: MemoryService;
   readonly knowledge: KnowledgeService;
@@ -290,7 +295,13 @@ export class Runtime {
     private readonly workerSlots?: 3 | 8,
     private readonly taskAwake?: TaskAwake,
   ) {
-    this.memory = new MemoryService(join(config.dataDir, "memory.sqlite"), config.globalMemoryFile ?? join(config.dataDir, "memory.sqlite"));
+    this.edits = new SessionEditing(store.raw, [config.dataDir, config.appRoot ?? config.dataDir], id => {
+      const session = store.session(id);
+      if (session.target !== "main" || session.taskId) throw new AppError(403, "PROJECT_MAIN_REQUIRED", "仅项目主会话可直接修改文件");
+      return { root: config.project, archived: session.archived, busy: this.conversations.has(id),
+        planning: !!(session.pendingProposal || session.pendingQuestionId) };
+    });
+    this.memory = new MemoryService(join(config.dataDir, "memory.sqlite"), config.globalMemoryFile ?? join(config.dataDir, "memory.sqlite"), config.workspaceMemories);
     this.factory.memory = this.memory;
     this.prototypeFiles = new PrototypeFiles(config.dataDir);
     try {
@@ -1173,12 +1184,18 @@ export class Runtime {
       });
   }
   private mainTools(sessionId: string) {
+    const grants = this.config.workspacePolicy?.tools("main") ?? defaultRoles.find(role => role.id === "main")!.tools;
+    const requirePlanning = () => {
+      if (this.edits.blocksPlanning(sessionId)) throw new AppError(409, "SESSION_EDIT_ACTIVE", "请先汇报会话变更，等用户明确转为任务后再提交");
+      this.edits.finish(sessionId, "proposed");
+    };
     return [
+      ...this.edits.tools(sessionId, grants),
       ...this.memoryTools("main"),
       this.browsers.tool(sessionId, this.titleAbort.signal),
-      ...(this.config.workspacePolicy?.previews?.(this.titleAbort.signal) ?? []),
+      ...(this.config.workspacePolicy?.previews?.(this.titleAbort.signal, () => this.edits.fullSignal(sessionId)) ?? []),
       ...(this.config.workspacePolicy ? [this.inspectOpenSpec(sessionId)] : []),
-      tool("propose_memory", "提出记忆新增、修改或删除，必须由用户确认后执行", z.object({ operation: z.enum(["create", "update", "delete"]), id: z.string().optional(), after: memoryCreateSchema.optional() }).strict(),
+      tool("propose_memory", memoryProposalDescription, memoryProposalInput,
         ({ operation, id, after }) => this.memory.propose(sessionId, operation, id ? this.memory.get(id) : null, after ?? null, new Date(Date.now() + 30 * 60_000).toISOString())),
       tool(
         "send_message",
@@ -1199,18 +1216,18 @@ export class Runtime {
           };
         },
       ),
-      tool("review_task_scope", "发布 Explore 范围卡；用户确认后才能拟提案",
+      tool("review_task_scope", "正式任务发布 Explore 范围卡，用户确认后才能拟提案。按增删行数、文件数、模块跨度、风险和验证成本综合判断，局部修改优先用会话工具。",
         z.object({ scope: z.string().trim().min(1).max(5000) }),
-        ({ scope }) => this.reviewTaskScope(sessionId, scope)),
-      tool("propose_small_task", "仅用于范围清楚、不修改正式需求且可由单 TaskLead 完成的局部修复。提交目标、可观察验收条件和验收类型，在 Chat 等用户确认创建。跨模块、范围未明或需修改规格时用 review_task_scope。",
+        ({ scope }) => { requirePlanning(); return this.reviewTaskScope(sessionId, scope); }),
+      tool("propose_small_task", "需要正式任务且可由单 TaskLead 完成、不修改正式需求时，提交目标、可观察验收条件和验收类型，等用户确认创建。普通局部修改直接使用会话工具。",
         smallTaskGoalSchema,
-        (goal, signal) => this.publishSmallTaskProposal(sessionId, goal, signal)),
+        (goal, signal) => { requirePlanning(); return this.publishSmallTaskProposal(sessionId, goal, signal); }),
       tool("prepare_task_plan", "按已确认的 Explore 范围准备 OpenSpec change 草稿",
         z.object({ scopeId: scopeIdSchema }),
-        ({ scopeId }, signal) => this.prepareTaskPlan(sessionId, scopeId, signal)),
+        ({ scopeId }, signal) => { requirePlanning(); return this.prepareTaskPlan(sessionId, scopeId, signal); }),
       tool("propose_task", "发布已写好且可实施的 OpenSpec 提案，在 Chat 等待用户创建任务",
         goalSchema.extend({ scopeId: scopeIdSchema, changeName: draftNameSchema }),
-        ({ scopeId, changeName, ...goal }, signal) => this.publishTaskProposal(sessionId, goal, scopeId, changeName, signal)),
+        ({ scopeId, changeName, ...goal }, signal) => { requirePlanning(); return this.publishTaskProposal(sessionId, goal, scopeId, changeName, signal); }),
       tool("dismiss_task_proposal", "用户明确表示暂不创建时，撤回当前待确认的新 Task 提案",
         z.object({ proposalId: z.string().regex(/^P-[a-f0-9]+$/) }),
         ({ proposalId }) => {
@@ -1602,7 +1619,16 @@ export class Runtime {
       tools: [...this.mainTools(sessionId), ...round.tools], persistConversation: true, preparedModel: slot.prepared,
       investigations: round, collaborationUpdates: round.updates,
       resources: slot.resources,
+      onMainInput: messageId => {
+        if (this.closed || this.mainLayer.agents.get(sessionId) !== slot) return;
+        const userInput = messageId && this.store.raw.prepare(
+          "SELECT 1 FROM messages WHERE id=? AND sessionId=? AND role='user' AND content<>?"
+        ).get(messageId, sessionId, browserResumeMessage);
+        if (messageId && userInput) this.edits.begin(sessionId, messageId);
+        else this.edits.finish(sessionId, "completed");
+      },
       onMainRunFinished: (run) => {
+        if (this.mainLayer.agents.get(sessionId) === slot) this.edits.finish(sessionId, run.completed ? "completed" : "failed");
         const candidate = this.titleCandidates.get(sessionId);
         if (!candidate || !run.inputIds.includes(candidate)) return;
         this.titleCandidates.delete(sessionId);
@@ -1617,7 +1643,8 @@ export class Runtime {
         if (model.provider !== slot.prepared.model.provider || model.id !== slot.prepared.model.id ||
             model.api !== slot.prepared.model.api || model.baseUrl !== slot.prepared.model.baseUrl) return;
         const operation = generateSessionName({ prepared: slot.prepared, model,
-          fetch: slot.prepared.connection ? this.factory.modelTransport.fetchFor(slot.prepared.connection) : undefined,
+          fetch: requestLogFetch(this.config.compute?.service.requestLogs, model.id, slot.prepared.connection?.apiKey,
+            slot.prepared.connection ? this.factory.modelTransport.fetchFor(slot.prepared.connection) : undefined),
           signal: this.titleAbort.signal, user: userText, assistant: assistantText, store: this.store,
           sdkSessionId: run.sdkSessionId, executionId: run.executionId,
         }).then(title => {
@@ -1736,7 +1763,10 @@ export class Runtime {
         mimeType: file.mimeType,
         data: file.bytes.toString("base64"),
       }));
-    if (session.target === "main") this.tellMain(sessionId, text, images, lease, message.id);
+    if (session.target === "main") {
+      const hint = content === browserResumeMessage ? "" : this.edits.prompt(sessionId);
+      this.tellMain(sessionId, hint ? hint + "\n当前用户消息\n" + text : text, images, lease, message.id);
+    }
     else {
       const task = this.store.task(session.taskId!);
       if (this.closed) { lease.release(); return { accepted: true, message }; }
@@ -2332,6 +2362,7 @@ export class Runtime {
   }
   async stopSession(sessionId: string) {
     const session = this.store.session(sessionId);
+    this.edits.finish(sessionId, "stopped");
     this.titleCandidates.delete(sessionId);
     if (session.taskId) {
       const task = this.store.task(session.taskId);
@@ -4479,6 +4510,7 @@ export class Runtime {
     });
   }
   private beginClosing() {
+    this.edits.close();
     this.knowledge.cancel();
     this.closed = true;
     this.titleAbort.abort();

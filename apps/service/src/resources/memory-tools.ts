@@ -4,19 +4,15 @@ import { randomUUID } from 'node:crypto'
 import { Type } from 'typebox'
 import { z } from 'zod'
 import { AppError, now } from '../domain/domain.js'
+import { memoryProposalDescription, memoryProposalInput } from '../domain/memory-proposal.js'
+import type { MemoryService } from '../engine/memory.js'
 import type { Store } from '../storage/store.js'
 import { effectiveHarness, memory, owner, visibleMemories } from './resources.js'
+import type { ProposalLink } from './workspace-proposal.js'
 
 const scope = z.enum(['project', 'global'])
 const role = memory.shape.target
 const category = memory.shape.category
-const after = memory.pick({ title: true, content: true }).extend({ role, scope, type: category })
-const id = z.string().uuid()
-const proposal = z.discriminatedUnion('operation', [
-  z.object({ operation: z.literal('create'), after }).strict(),
-  z.object({ operation: z.literal('update'), id, after }).strict(),
-  z.object({ operation: z.literal('delete'), id }).strict(),
-])
 const search = z.object({
   q: z.string().max(500).default(''), scope: scope.optional(), type: category.optional(), role: role.optional(),
 }).strict()
@@ -59,12 +55,22 @@ export function memoryTools(store: Store, projectId: string, target: AgentTarget
     if (target !== 'main' && target !== requested) throw new AppError(403, 'MEMORY_FORBIDDEN', '不能读取其他角色的记忆')
     return visibleMemories(store, { projectId, target: requested }, profile())
   }
-  function read(key: string) {
+  function readLegacy(key: string) {
+    z.string().uuid().parse(key)
     for (const group of target === 'main' ? role.options : [target]) {
       const entry = entries(group).find(item => item.id === key)
       if (entry) return entry
     }
     throw new AppError(404, 'MEMORY_UNAVAILABLE', '记忆不存在或当前角色不可用')
+  }
+  function checkScope(value: 'global' | 'project') {
+    if (!(value === 'project' ? profile().projectMemory : profile().globalMemory))
+      throw new AppError(403, 'MEMORY_DISABLED', '该范围已关闭记忆')
+  }
+  function readEngine(service: MemoryService, key: string) {
+    const entry = service.readForRole(target, key)
+    checkScope(entry.scope)
+    return entry
   }
   const categoryType = Type.Union(category.options.map(value => Type.Literal(value)))
   const scopeType = Type.Union(scope.options.map(value => Type.Literal(value)))
@@ -85,47 +91,64 @@ export function memoryTools(store: Store, projectId: string, target: AgentTarget
       const matches = candidates.filter(entry =>
         (!input.scope || input.scope === (entry.projectId ? 'project' : 'global')) &&
         (!input.type || input.type === entry.category) &&
-        (entry.title.toLowerCase().includes(q) || entry.content.toLowerCase().includes(q) || phrases.has(entry.id)))
+        (entry.title.toLowerCase().includes(q) || entry.content.toLowerCase().includes(q) || phrases.has(entry.id))).map(summary)
+      const access = profile()
+      const scopes = scope.options.filter(value =>
+        (!input.scope || input.scope === value) && (value === 'project' ? access.projectMemory : access.globalMemory))
+      const service = scopes.length && store.workspaceMemory?.(projectId)
+      if (service) matches.push(...service.searchForRole(target, {
+        ...input, role: input.role ?? target, scope: scopes.length === 1 ? scopes[0] : undefined,
+      }, false))
       matches.sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
-      return result(matches.slice(0, 100).map(summary))
+      return result(matches.slice(0, 100))
     },
   }, {
     name: 'read_memory', label: '读取记忆', description: '根据搜索结果的 id 读取记忆正文和当前版本。',
     parameters: Type.Object({ id: Type.String() }, { additionalProperties: false }),
     async execute(_id, params, signal) {
       signal?.throwIfAborted()
-      const entry = read(z.object({ id }).strict().parse(params).id)
+      const { id } = z.object({ id: z.string() }).strict().parse(params)
+      if (id.startsWith('M-')) {
+        const service = store.workspaceMemory?.(projectId)
+        if (!service) throw new AppError(404, 'MEMORY_UNAVAILABLE', '记忆不存在或当前角色不可用')
+        return result(readEngine(service, id))
+      }
+      const entry = readLegacy(id)
       return result({ ...summary(entry), content: entry.content })
     },
   }]
   if (target !== 'main' || !sessionId) return tools
   tools.push({
     name: 'propose_memory', label: '提议修改记忆',
-    description: '新增填写 after，修改填写 id 和完整 after，删除仅填写 id。不能改变原角色或范围。用户须在当前主会话中于 30 分钟内确认。',
-    parameters: Type.Object({
-      operation: Type.Union([Type.Literal('create'), Type.Literal('update'), Type.Literal('delete')]),
-      id: Type.Optional(Type.String()),
-      after: Type.Optional(Type.Object({
-        role: roleType, scope: scopeType, type: categoryType,
-        title: Type.String({ minLength: 1, maxLength: 500 }), content: Type.String({ maxLength: 50000 }),
-      }, { additionalProperties: false })),
-    }, { additionalProperties: false }),
+    description: memoryProposalDescription,
+    parameters: Type.Unsafe(z.toJSONSchema(memoryProposalInput)),
     async execute(_id, params, signal) {
       signal?.throwIfAborted()
-      const input = proposal.parse(params)
+      const input = memoryProposalInput.parse(params)
       const session = store.session(sessionId)
       if (session.projectId !== projectId || session.target !== 'main') throw new AppError(403, 'MEMORY_FORBIDDEN', '请在原主会话操作')
-      const before = input.operation === 'create' ? null : read(input.id)
-      const value = input.operation === 'delete' ? null : input.after
+      const value = input.after ?? null
+      if (value) checkScope(value.scope)
+      const createdAt = now()
+      const expiresAt = new Date(Date.now() + 30 * 60_000).toISOString()
+      const service = (!input.id || input.id.startsWith('M-')) && store.workspaceMemory?.(projectId)
+      if (service) {
+        const before = input.id ? readEngine(service, input.id) : null
+        const item = service.propose(sessionId, input.operation, before, value, expiresAt)
+        const link: ProposalLink = { id: item.id, sessionId, runId, projectId, createdAt, expiresAt }
+        store.db.prepare('INSERT INTO records VALUES (?,?,?,?)').run('memoryProposalLink', item.id, owner(origin), JSON.stringify(link))
+        return result({ id: item.id, status: item.status, expiresAt: item.expiresAt })
+      }
+      if (store.workspaceMemory && (!input.id || input.id.startsWith('M-')))
+        throw new AppError(409, 'MEMORY_UNAVAILABLE', '当前项目记忆暂不可用，请稍后重试')
+      // Existing UUID entries and pending edits keep their original version checks.
+      const before = input.id ? readLegacy(input.id) : null
       if (value && before && (value.role !== before.target || value.scope !== summary(before).scope)) {
         throw new AppError(409, 'MEMORY_CONFLICT', '不能变更记忆的角色或范围')
       }
-      if (value && !(value.scope === 'project' ? profile().projectMemory : profile().globalMemory)) {
-        throw new AppError(403, 'MEMORY_DISABLED', '该范围已关闭记忆')
-      }
       const item: MemoryProposal = {
-        runId, sessionId, ...origin, id: randomUUID(), createdAt: now(), operation: input.operation, status: 'pending', before,
-        expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+        runId, sessionId, ...origin, id: randomUUID(), createdAt, operation: input.operation, status: 'pending', before,
+        expiresAt,
         after: value ? {
           projectId: value.scope === 'global' ? null : projectId, target: value.role, enabled: true,
           title: value.title, content: value.content, category: value.type,

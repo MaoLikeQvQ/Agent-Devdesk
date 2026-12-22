@@ -11,6 +11,8 @@ import { prepareResources } from "../resources/resources.js";
 import { prototypeContext } from "../previews/prototypes.js";
 import type { MainLive, MainActivity, MainDetail, SessionPreferences, PlanItem, ScopeItem, SessionProposal, Task, TaskDraft, TaskScope } from "@agent-devdesk/contracts";
 import { actorSession } from "../agent/actor-session.js";
+import { ungroupedMemoryContext } from "../resources/memory-context.js";
+import { workspaceKnowledgeTools } from "../resources/workspace-knowledge.js";
 import { memoryTools } from "../resources/memory-tools.js";
 import { mainPreviewTools } from "../previews/tools.js";
 import { ProjectRuntimeManager } from "../agent/project-runtime.js";
@@ -19,6 +21,7 @@ import type { runAgent } from "../agent/agent.js";
 import { AppError, errorMessage, now } from "../domain/domain.js";
 import type { Store } from "../storage/store.js";
 import { git, openSpec } from "../workspace/commands.js";
+import { SessionEditing } from "../workspace/session-edits.js";
 import { proposalFiles, readText, within } from "../workspace/files.js";
 import { resolveRoleModel, resolveRoleRun } from "./role-run.js";
 import { compactError } from "../agent/session-context.js";
@@ -110,13 +113,20 @@ export function planPrompt(title: string, goal: string, folder: string, overview
 const goalOf = (scope: ScopeItem) => [scope.goal, "\n验收条件", ...scope.criteria.map(item => "- " + item)].join("\n");
 
 export class Discussions {
+  readonly edits: SessionEditing;
   readonly browsers = new BrowserSessions();
   emit: (event: MainLive) => void = () => {};
   private jobs = new Map<string, Job>();
   compute?: import('../compute/service.js').ComputeService;
   private closing = false;
   constructor(private store: Store, private data: string, private agent: typeof runAgent,
-    private start: (task: Task) => void, private redact: (value: string) => string, private runtimes = new ProjectRuntimeManager()) {}
+    private start: (task: Task) => void, private redact: (value: string) => string, private runtimes = new ProjectRuntimeManager()) {
+    this.edits = new SessionEditing(store.db, [data], id => {
+      const session = store.session(id);
+      if (session.target !== "main" || !session.projectId) throw new AppError(403, "PROJECT_MAIN_REQUIRED", "仅项目主会话可直接修改文件");
+      return { root: store.project(session.projectId).path, archived: session.archived, busy: this.jobs.has(id) };
+    });
+  }
 
   busySessionIds() { return [...this.jobs.keys()]; }
   setPreferences(id: string, preferences: SessionPreferences) {
@@ -136,6 +146,7 @@ export class Discussions {
   }
   close() {
     this.closing = true;
+    this.edits.close();
     const jobs = [...this.jobs.values()];
     for (const job of jobs) job.controller.abort();
     return Promise.allSettled([...jobs.map(job => job.done), this.browsers.shutdown()]);
@@ -164,6 +175,7 @@ export class Discussions {
       const message = controller.signal.aborted ? "已停止" : signal.aborted ? "会话请求超时" : this.redact(errorMessage(error)).slice(-4000);
       this.store.setDiscussion(id, { scope, proposal, error: message });
     }).finally(() => {
+      if (kind === "chat") this.edits.finish(id, controller.signal.aborted ? "stopped" : finished ? "completed" : "failed");
       this.jobs.delete(id);
       this.emit({ sessionId: id, startedAt: activity.startedAt, done: true });
       // Stop or provider errors leave the queue on disk for an explicit retry.
@@ -217,11 +229,13 @@ export class Discussions {
       this.emit({ sessionId: id, startedAt: activity.startedAt, done: true });
     }
   }
-  private ungroupedActor(preferences?: SessionPreferences) {
+  private ungroupedActor(sessionId: string, text: string, preferences?: SessionPreferences) {
     const main = this.store.roles().find(role => role.id === "main");
     const { model, thinkingLevel } = resolveRoleModel(this.store, main, preferences);
     return {
-      role: "main" as const, model, thinkingLevel, tools: [], skillPaths: [], extensionPaths: [], extraTools: [],
+      compute: this.compute, role: "main" as const, model, thinkingLevel, tools: [], skillPaths: [], extensionPaths: [],
+      memory: ungroupedMemoryContext(this.store, sessionId, text),
+      extraTools: workspaceKnowledgeTools(this.store, null, "main"),
       instructions: "这是未分组会话。根据对话和用户提供的附件回答，可按用户要求使用 browser 操作独立浏览器。当前没有关联项目，无法读取项目文件或执行任务。",
       recordUsage: this.store.usage.record, prices: this.store.prices,
     };
@@ -240,7 +254,10 @@ export class Discussions {
       skillPaths: resources.skills.map(skill => skill.path), extensionPaths: resolveHarness(record.config),
       runtime: this.runtimes.get(session.projectId), memory: resources.memory,
       packageDir: join(this.data, "agent-packages", session.projectId),
-      extraTools: memoryTools(this.store, session.projectId, 'main', { runId: record.id, sessionId: id }), recordUsage: this.store.usage.record, prices: this.store.prices,
+      extraTools: [
+        ...memoryTools(this.store, session.projectId, "main", { runId: record.id, sessionId: id }),
+        ...workspaceKnowledgeTools(this.store, session.projectId, "main"),
+      ], recordUsage: this.store.usage.record, prices: this.store.prices,
     };
   }
   queue(id: string, text: string, files: PreparedAttachment[], references?: ChatReference[]) {
@@ -272,7 +289,9 @@ export class Discussions {
     if (session.target !== "main") throw changed();
     const project = session.projectId === null ? null : this.store.project(session.projectId);
     const fileContext = discussionFiles(this.store, id, text, references);
-    const mainActor = project ? this.mainActor(id, text, references) : this.ungroupedActor(session.preferences);
+    const mainActor = project ? this.mainActor(id, text, references) : this.ungroupedActor(id, text, session.preferences);
+    const learning = this.store.workspaceMemory?.(session.projectId)?.knowledge?.learning;
+    const admit = learning?.admission();
     const actor = actorSession(this.store, this.data, id, "main");
     const history = actor.resumeSessionFile ? "" : messages.slice(-30).map(item => item.role + ": " + item.text).join("\n").slice(-48000);
     const message = this.store.db.transaction(() => {
@@ -303,10 +322,12 @@ export class Discussions {
         const reply = this.redact(output);
         const hasReply = messages.some(item => item.role === "assistant" && !item.activity?.interrupted);
         const title = hasReply || session.nameIsManual ? undefined : replyTitle(reply);
-        this.store.db.transaction(() => {
-          this.store.chat(id, "assistant", reply, undefined, activity);
+        const response = this.store.db.transaction(() => {
+          const saved = this.store.chat(id, "assistant", reply, undefined, activity);
           if (title) this.store.setReplyTitle(id, title);
+          return saved;
         })();
+        admit?.(message.id, response.id);
         return;
       }
       const progress = this.store.tasks(project.id).filter(task => task.originMainSessionId === id).slice(-9).map(task => ({
@@ -316,27 +337,35 @@ export class Discussions {
       }));
       let scope: TaskScope | undefined;
       let preview: MainActivity["preview"];
-      const promptPrefix = ["本会话任务进度（只读，以最新状态为准）", JSON.stringify(progress), prototypeContext(this.store, id), "历史对话", history, previous ? "上轮待审范围 " + JSON.stringify(previous) : "", "当前用户消息", ""].join("\n");
+      const editable = !session.archived && text !== browserResumeMessage;
+      if (editable) this.edits.begin(id, message.id);
+      const promptPrefix = ["本会话任务进度（只读，以最新状态为准）", JSON.stringify(progress), prototypeContext(this.store, id), "历史对话", history, previous ? "上轮待审范围 " + JSON.stringify(previous) : "", editable ? this.edits.prompt(id) : "", "当前用户消息", ""].join("\n");
       const output = await this.agent({ ...input, cwd: project.path,
-        extraTools: [...input.extraTools, ...mainPreviewTools(this.store, this.data, project.id, signal)],
+        extraTools: [...input.extraTools, ...mainPreviewTools(this.store, this.data, project.id, signal, () => this.edits.fullSignal(id)),
+          ...(editable ? this.edits.tools(id, input.tools, signal) : [])],
         requestProjectPreview: action => {
-          if (scope || preview) throw new Error("一次只处理一份范围或项目操作");
+          if (scope || preview || this.edits.blocksPlanning(id)) throw new Error("一次只处理一份范围或项目操作");
+          this.edits.finish(id, "completed");
           preview = { action, text: text.slice(0, 4000) };
         },
         prompt: promptPrefix + text + fileContext + context.text, userPromptOffset: promptPrefix.length,
         reviewScope: input => {
           if (preview) throw new Error("已有待确认的项目操作");
+          if (this.edits.blocksPlanning(id)) throw new Error("请先说明本轮变更，等用户明确转为正式任务后再提交范围");
           scope = { ...parseScope(JSON.parse(this.redact(JSON.stringify(input)))), id: randomUUID() };
+          this.edits.finish(id, "proposed");
         },
       }, signal, stream);
       signal.throwIfAborted();
       delete activity.stream;
       delete activity.retry;
       if (preview) activity.preview = preview;
-      this.store.db.transaction(() => {
-        this.store.chat(id, "assistant", this.redact(output), undefined, activity);
+      const response = this.store.db.transaction(() => {
+        const saved = this.store.chat(id, "assistant", this.redact(output), undefined, activity);
         this.store.setDiscussion(id, { scope });
+        return saved;
       })();
+      admit?.(message.id, response.id);
     });
   }
   plan(id: string, scopeId: string, draftId?: string) {
@@ -430,8 +459,9 @@ export class Discussions {
       if (draft.baseSha !== proposal.baseSha || draft.targetBranch !== proposal.targetBranch) throw changed();
       const part = item ?? scope;
       const dependsOn = item?.dependsOn ?? scope.tasks?.map(child => child.key) ?? [];
+      const goal = goalOf(part) + (item?.independentOutcome ? "\n\n独立交付成果\n" + item.independentOutcome : "");
       const task: Task = {
-        id: draft.id, projectId, prototypeContext: proposal.prototypeContext, title: part.title, goal: goalOf(part), originMainSessionId: id,
+        id: draft.id, projectId, prototypeContext: proposal.prototypeContext, title: part.title, goal, originMainSessionId: id,
         createdAt, updatedAt: createdAt, status: "review", revision: draft.revision, ...(!item && checks),
         verification: draft.verification ?? "web",
         deliveryPolicy: { approval: item ? "human" : approval ?? "human", evidenceRequired: true },

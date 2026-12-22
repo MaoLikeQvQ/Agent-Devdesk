@@ -73,7 +73,8 @@ export class ActivityRecorder {
   }
 
   start(event: Start, hidden = false) {
-    const name = this.visible(event.toolName, 128) && /^[\w.-]+$/.test(event.toolName) ? event.toolName : "other";
+    const tool = this.visible(event.toolName, 128) && /^[\w.-]+$/.test(event.toolName) ? event.toolName : "other";
+    const name = tool === "session_edit" ? "edit" : tool === "session_create" ? "write" : tool === "session_check" ? "run_check" : tool;
     const trace: ToolTrace = { id: randomUUID(), kind: "tool", status: "running", name };
     this.tools.set(event.toolCallId, { trace, start: performance.now() });
     if (hidden) return trace;

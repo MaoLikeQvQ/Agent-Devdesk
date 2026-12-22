@@ -1,0 +1,43 @@
+.edit-run, .edit-summary {
+  width: 100%;
+  color: var(--secondary);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.edit-run { margin-top: -12px; }
+.edit-run .activity-body, .edit-request-content { padding-inline: 3px; }
+.edit-file, .edit-check, .edit-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.edit-file { padding-right: 6px; }
+.edit-file .diff-link { flex: 1; }
+.edit-file > small { flex: none; color: var(--muted); }
+.edit-file:has(> small) .diff-path { text-decoration: line-through; color: var(--muted); }
+.edit-check { flex-wrap: wrap; padding: 5px 6px; }
+.edit-check code { flex: 1; min-width: 130px; white-space: pre-wrap; }
+.edit-check [data-success=true] { color: var(--success); }
+.edit-check [data-success=false] { color: var(--risk); }
+.edit-run .activity-body > .rt-Button { margin: 5px 0 2px; }
+.edit-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 14px;
+  margin-top: 12px;
+}
+.edit-summary .edit-actions { justify-content: flex-start; padding: 0 4px; margin-top: 6px; }
+.edit-request {
+  padding: 10px 12px;
+  background: var(--well);
+  border: 1px solid var(--line);
+  border-radius: var(--round-sm);
+  margin-bottom: 8px;
+  font-size: 13px;
+}
+.edit-request-content { max-height: min(32vh, 290px); overflow: auto; overflow-wrap: anywhere; }
+.edit-request-content code { display: block; white-space: pre-wrap; margin: 3px 0; }
+.edit-request-content p, .edit-run p { margin-block: 4px; color: var(--secondary); }
+.edit-preview pre { margin: 0; font: 12px/1.6 var(--font-mono); overflow: auto; }
+.undo-targets { overflow-wrap: anywhere; max-height: 28vh; overflow: auto; }

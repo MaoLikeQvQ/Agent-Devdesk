@@ -1,3 +1,5 @@
+import type { RequestLogs } from '../privacy/request-logs.js'
+import { logModelRequest } from '../privacy/request-log-fetch.js'
 import { protectModelPayload } from "../privacy/credentials.js";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { randomUUID, createHash } from 'node:crypto'
@@ -77,6 +79,7 @@ const day = () => new Date().toLocaleDateString('sv-SE')
 const expired = () => new AppError(409, 'COMPUTE_CHANGED', '算力设置已更新，请刷新后重试')
 
 export class ComputeService {
+  requestLogs?: RequestLogs
   private settings = defaults
   private revision = 0
   private date = day()
@@ -627,16 +630,18 @@ export class ComputeService {
           continue
         const active = this.flight('consume', node.peerId, node.key, node.modelId, signal)
         try {
-          response = await this.transport.request(node.peerId, '/infer', {
+          const outbound = { ...protectModelPayload(payload, model.apiKey), model: node.modelId }
+          // Observe requests made by this workspace only. Peers borrowing this
+          // machine's capacity must never have their payloads logged here.
+          const send = () => this.transport.request(node.peerId, '/infer', {
             method: 'POST',
             signal: active.signal,
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              resourceId: node.id,
-              protocol: node.protocol,
-              payload: { ...protectModelPayload(payload, model.apiKey), model: node.modelId },
-            }),
+            body: JSON.stringify({ resourceId: node.id, protocol: node.protocol, payload: outbound }),
           })
+          response = this.requestLogs?.enabled
+            ? await logModelRequest(this.requestLogs, node.modelId, model.apiKey, JSON.stringify(outbound), active.signal, send)
+            : await send()
           if (
             response.ok &&
             response.body &&

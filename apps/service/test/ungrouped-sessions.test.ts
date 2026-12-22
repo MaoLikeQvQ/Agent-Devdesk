@@ -55,6 +55,8 @@ test("ungrouped chat needs no project, retains its own history and can be archiv
   for (const input of calls) {
     assert.notEqual(input.cwd, project.path);
     assert.equal(input.model.modelId, "global");
+    assert.ok(input.compute?.requestLogs);
+    assert.equal(input.projectId, undefined);
     assert.deepEqual(input.tools, []);
     assert.deepEqual(input.extraTools?.map(tool => tool.name), ["browser"]);
     assert.deepEqual(input.extensionPaths, []);

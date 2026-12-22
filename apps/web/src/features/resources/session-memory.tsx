@@ -3,6 +3,7 @@ import { Button } from '@radix-ui/themes'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useLayoutEffect } from 'react'
 import { json, send } from '../../shared/api/client'
+import { copy } from '../../shared/i18n/zh-CN'
 import { ErrorBox } from '../../shared/ui/ui'
 import { resources as t } from './zh-CN'
 import './resources.css'
@@ -10,12 +11,12 @@ import './resources.css'
 type Data = { proposals: MemoryProposal[]; usage: ResourceUse[] }
 
 export function SessionMemory({ projectId, sessionId, busy, onUpdate, empty }: {
-  projectId: string; sessionId: string; busy: boolean; onUpdate: () => void; empty?: string
+  projectId: string | null; sessionId: string; busy: boolean; onUpdate: () => void; empty?: string
 }) {
   const query = useQuery({
     queryKey: ['resources', 'session-memory', projectId, sessionId, busy],
     staleTime: 0,
-    queryFn: () => json<Data>('/api/sessions/' + sessionId + '/memory?projectId=' + projectId),
+    queryFn: ({ signal }) => json<Data>('/api/sessions/' + sessionId + '/memory?projectId=' + (projectId ?? 'ungrouped'), { signal }),
     refetchInterval: query => busy ? 3000 : query.state.data?.proposals.length ? 10000 : false,
   })
   const { proposals = [], usage: records = [] } = query.data ?? {}
@@ -29,18 +30,18 @@ export function SessionMemory({ projectId, sessionId, busy, onUpdate, empty }: {
     {!!proposals.length && <Review proposals={proposals} editing={false} />}
     {!!usage.length && <details className="resource-history">
       <summary>{t.sessionUsage}{failures > 0 && <span className="skill-warning"> · {t.memoryFailures(failures)}</span>}</summary>
-      <Usage items={usage} />
+      <Usage items={usage} ungrouped={projectId === null} />
     </details>}
   </div>
 }
 
-export function Usage({ items }: { items: ResourceUse[] }) {
+export function Usage({ items, ungrouped }: { items: ResourceUse[]; ungrouped?: boolean }) {
   return items.map((item, index) => {
     const source = item.memory ?? item.summary
     return <details key={item.runId + '/' + item.createdAt + '/' + index}>
       <summary>{t.targets[item.target]} · {t.sources[item.source]} · {item.collection ? t.collections[item.collection] : item.name} {item.file}</summary>
       <code>{new Date(item.createdAt).toLocaleString()} {item.lastAt && item.lastAt !== item.createdAt && ' — ' + new Date(item.lastAt).toLocaleString()} / {item.runId}</code>
-      {source && <small>{t.targets[source.target]} · {source.projectId ? t.project : t.global} · {t.categories[source.category]} · v{source.version}</small>}
+      {source && <small>{t.targets[source.target]} · {ungrouped ? copy.ungrouped : source.projectId ? t.project : t.global} · {t.categories[source.category]} · v{source.version}</small>}
       {item.available === false && <small>{t.removed}</small>}
       {item.omitted && <small>{t.omitted}</small>}
       {item.memory && <pre>{item.memory.content}</pre>}

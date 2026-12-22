@@ -13,6 +13,7 @@ import { ErrorBox, Loading, Modal } from '../../shared/ui/ui'
 import { PreviewControls } from '../previews/PreviewControls'
 import { SessionList } from './chat/session-list'
 import { Board } from './board'
+import { RequestLogLink, RequestLogs } from '../request-logs/request-logs'
 import { Knowledge } from './knowledge'
 import { ProjectFiles } from './views/files'
 import { Panes } from './views/panes'
@@ -75,6 +76,7 @@ export function RuntimeWorkspace({ destination, projects, compact, back, open, n
   const session = view.page === 'chat' ? data?.sessions.find(item => item.id === view.id) : dual ? last : undefined
   const task = view.page === 'task' && data?.tasks.find(item => item.id === view.id)
   const title = session ? session.name : task ? task.title : view.page === 'settings' ? text.settings
+    : view.page === 'requestLogs' ? copy.requestLog.title
     : view.page === 'knowledge' ? copy.knowledgeBase
     : view.page === 'skills' ? copy.skills : view.page === 'inbox' ? text.inbox
     : view.page === 'files' ? work.files : view.page === 'graph' ? work.graph : text.board
@@ -173,6 +175,7 @@ export function RuntimeWorkspace({ destination, projects, compact, back, open, n
       </Button>)}
       <Button variant="ghost" className="sidebar-row" aria-current={view.page === 'knowledge' ? 'page' : undefined}
         onClick={() => go({ page: 'knowledge' })}><BookOpen size={16} />{copy.knowledgeBase}</Button>
+      <RequestLogLink active={view.page === 'requestLogs'} open={() => go({ page: 'requestLogs' })} />
       <Button variant="ghost" className="sidebar-row" aria-current={view.page === 'inbox' ? 'page' : undefined}
         onClick={() => go({ page: 'inbox' })}><Bell size={16} />{text.inbox}
         {pending.length > 0 && <small>{pending.length}</small>}
@@ -228,6 +231,7 @@ export function RuntimeWorkspace({ destination, projects, compact, back, open, n
         {expired ? <Button variant="soft" onClick={() => open(workspaceId)}>{text.unavailable}</Button> :
           !data ? snapshot.isPending && <Loading label={copy.connecting} /> :
           view.page === 'settings' || view.page === 'skills' ? <RuntimeSettings key={view.page} initial={view.page === 'skills' ? 'skills' : 'models'} project={project} snapshot={data} refresh={refresh} /> :
+          view.page === 'requestLogs' ? <RequestLogs /> :
           view.page === 'knowledge' ? <Knowledge key={project.id + "/" + project.runtimeId} project={project} snapshot={data} go={go} /> :
           view.page === 'inbox' ? <Inbox project={project} snapshot={data} go={go} unread={pending} warning={readError}
             acknowledge={()=>{warn(!project.inbox.acknowledge(pending).saved);mark(value=>value+1)}} /> :

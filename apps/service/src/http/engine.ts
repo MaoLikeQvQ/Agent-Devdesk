@@ -1,8 +1,11 @@
+import { RequestLogs } from "../privacy/request-logs.js";
 import { lstatSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { AppError, activeStates } from "../domain/domain.js";
+import { WorkspaceMemories } from "./workspace-memories.js";
+import { registerKnowledgeRoutes } from "../engine/knowledge-routes.js";
 import { Runtime } from "../engine/runtime.js";
 import { permittedTools } from "../domain/roles.js";
 import { mainPreviewTools } from "../previews/tools.js";
@@ -35,6 +38,24 @@ export function registerProjectEngine(
   const { store, data } = workflow;
   let currentRegistry: ProjectRegistry | undefined;
   const compute = new ComputeService(data, makeCatalog(store, data, () => currentRegistry));
+  const requestLogs = new RequestLogs(store.requestLogsEnabled());
+  compute.requestLogs = requestLogs;
+  app.get("/api/request-logs", async request => {
+    const { summary } = z.object({ summary: z.literal("true").optional() }).parse(request.query);
+    return requestLogs.snapshot(summary === "true");
+  });
+  app.get("/api/request-logs/:id", async request => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const detail = requestLogs.detail(id);
+    if (!detail) throw new AppError(404, "LOG_EXPIRED", "日志已清除或过期");
+    return detail;
+  });
+  app.put("/api/request-logs", async request => {
+    const { enabled } = z.strictObject({ enabled: z.boolean() }).parse(request.body);
+    store.setRequestLogsEnabled(enabled);
+    requestLogs.configure(enabled);
+    return requestLogs.snapshot(true);
+  });
   workflow.compute = workflow.discussions.compute = compute;
   app.addHook("onReady", () => compute.start());
   app.addHook("onClose", () => compute.close());
@@ -51,6 +72,7 @@ export function registerProjectEngine(
   });
   const writes = new Map<string, number>();
   let projects: ProjectRuntimeManager;
+  let memories: WorkspaceMemories | undefined;
   registerPrivacyRoutes(app, scope => {
     if (scope.runtimeId) {
       if (!scope.projectId) throw new Error("Missing project");
@@ -94,7 +116,7 @@ export function registerProjectEngine(
       if (error instanceof AppError && error.code === "MODEL_REQUIRED") return { keys };
       throw error;
     }
-  });
+  }, requestLogs);
   function requireIdle(path: string) {
     const project = store.projects().find(item => samePath(item.path, path));
     if (!project) return;
@@ -181,6 +203,14 @@ export function registerProjectEngine(
   });
 
   app.register(async scoped => {
+    registerKnowledgeRoutes(scoped, id => {
+      const service = store.workspaceMemory?.(id)?.knowledge;
+      if (!service) throw new AppError(503, "KNOWLEDGE_UNAVAILABLE", "知识库暂时不可用");
+      return service;
+    });
+  }, { prefix: "/api/workspace-knowledge/:scope" });
+
+  app.register(async scoped => {
     const workspaceData = realpathSync.native(data);
     const root = join(workspaceData, "engine");
     if (lstatSync(root, { throwIfNoEntry: false })?.isSymbolicLink())
@@ -193,22 +223,26 @@ export function registerProjectEngine(
     const logs = new ServiceLogs(config.root);
     let registry: ProjectRegistry | undefined;
     const cleanup = async () => {
-      try { registry?.close(); await logs.close(); }
+      store.workspaceMemory = undefined;
+      try { await memories?.close(); registry?.close(); await logs.close(); }
       finally { release(); }
     };
     try {
       currentRegistry = registry = new ProjectRegistry(config);
       projects = new ProjectRuntimeManager(config, registry, (project, database) => {
         const id = store.projects().find(item => samePath(item.path, project.project))?.id;
+        memories!.bind(project, id);
         const roles = store.roles(id);
         if (id || project.projectId) project.compute = {service: compute, projectId: id ?? project.projectId!};
         project.workspacePolicy = {
           tools: role => permittedTools(role, roles.find(item => item.id === role)?.tools ?? []),
-          previews: id ? signal => mainPreviewTools(store, data, id, signal) : undefined,
+          previews: id ? (signal, fullAccess) => mainPreviewTools(store, data, id, signal, fullAccess) : undefined,
           stopPreview: id ? () => previewRuntime(store, data).stop("projects" + id) : undefined,
         };
         return new Runtime(project, database, undefined, roles.find(item => item.id === "worker")?.workerSlots, workflow.taskAwake);
       }, requireIdle);
+      memories = new WorkspaceMemories(store, projects);
+      store.workspaceMemory = id => memories!.get(id);
       await logs.init();
       // Use route templates only. Never capture query strings, headers or request bodies.
       scoped.addHook("onResponse", async (request, reply) => {
@@ -240,5 +274,8 @@ export function registerProjectEngine(
       throw error;
     }
   }, { prefix: "/api/v2" });
-  return { recentSessions: (workspace: Project[]) => projects.recentSessions(workspace) };
+  return {
+    recentSessions: (workspace: Project[]) => projects.recentSessions(workspace),
+    releaseMemories: (id: string) => memories?.remove(id),
+  };
 }

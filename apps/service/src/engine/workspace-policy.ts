@@ -9,7 +9,7 @@ import type { Store } from "./store.js";
 
 export interface WorkspacePolicy {
   tools(role: ActorInput["role"]): string[];
-  previews?(signal: AbortSignal): ToolDefinition[];
+  previews?(signal: AbortSignal, fullAccess?: () => AbortSignal | undefined): ToolDefinition[];
   stopPreview?(): Promise<unknown>;
 }
 

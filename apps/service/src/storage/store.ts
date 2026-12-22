@@ -19,6 +19,7 @@ type Entry = { body: string };
 type EventEntry = Entry & { seq: number };
 
 export class Store {
+  workspaceMemory?: (projectId: string | null) => import("../engine/memory.js").MemoryService | undefined;
   readonly db;
   readonly usage: UsageStore;
   readonly externalSkills: ExternalSkills;
@@ -298,6 +299,8 @@ export class Store {
   saveSkill(skill: Skill) { return this.put("skill", skill.id, "", skill); }
   saveProposal(taskId: string, proposal: Proposal) { return this.put("proposal", taskId + "/" + proposal.revision, taskId, proposal); }
   proposal(taskId: string, revision: number) { return this.get<Proposal>("proposal", taskId + "/" + revision); }
+  requestLogsEnabled() { return this.get<boolean>("settings", "request-logs-enabled") === true; }
+  setRequestLogsEnabled(enabled: boolean) { this.put("settings", "request-logs-enabled", "", enabled); }
   setModel(model: ModelSettings) { return this.put("settings", "model", "", model); }
   model(): ModelSettings {
     return this.get<ModelSettings>("settings", "model") ?? { protocol: "openai-completions", baseUrl: "", modelId: "", apiKey: "" };

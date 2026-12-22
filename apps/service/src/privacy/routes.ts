@@ -1,3 +1,4 @@
+import type { RequestLogs } from "./request-logs.js";
 import { createHash, randomUUID } from "node:crypto";
 import type { Usage } from "@earendil-works/pi-ai";
 import type { FastifyInstance } from "fastify";
@@ -38,7 +39,7 @@ function fingerprint({ model, revision, keys }: Binding) {
   return createHash("sha256").update(JSON.stringify([model, revision, keys])).digest("hex");
 }
 
-export function registerPrivacyRoutes(app: FastifyInstance, resolve: (scope: PrivacyScope) => Binding) {
+export function registerPrivacyRoutes(app: FastifyInstance, resolve: (scope: PrivacyScope) => Binding, logs?: RequestLogs) {
   const tickets = new Map<string, Ticket>();
   function clear(id: string) {
     const ticket = tickets.get(id);
@@ -104,7 +105,7 @@ export function registerPrivacyRoutes(app: FastifyInstance, resolve: (scope: Pri
     const cancel = () => clear(decisionId);
     reply.raw.once("close", cancel);
     try {
-      const answer = await analyzeCopy(binding.model!, ticket.preview.safeText, signal, current);
+      const answer = await analyzeCopy(binding.model!, ticket.preview.safeText, signal, current, logs);
       signal.throwIfAborted();
       const active = current();
       const { input, output, cacheRead, cacheWrite } = answer.usage;

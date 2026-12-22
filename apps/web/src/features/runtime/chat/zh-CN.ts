@@ -12,7 +12,6 @@ export const chat = {
   draftUnavailable: '草稿存储不可用或记录已损坏，刷新前请先保存内容。',
   unknown: '未记录', reasons: { length: '达到输出上限', error: '模型请求失败', recovery_error: '恢复回复失败' },
   tools: { read: '读取', write: '写入', search: '查找', command: '命令', other: '其他工具' },
-  mainAccess: { label: '项目权限', hint: 'Main 可读取项目、编写提案和原型，并按授权运行项目。确认实施后，TaskLead 和 Worker 在独立工作树中修改代码。' },
   attachments: '最多 5 个附件，共 10 MiB。单张图片最多 5 MiB，单个文本文件最多 1 MiB。',
   unsupported: (name: string) => name + ' 不支持，请选择 PNG、JPEG、WebP 或文本文件。',
   review: (revision: number) => '查看交付版本 ' + revision,

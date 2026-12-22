@@ -18,7 +18,7 @@ type FormActions = {
   cancel: () => void
 }
 
-function Edit({ entry, check, pending, save, cancel }: FormActions & { entry?: KnowledgeHit; check?: KnowledgeHit }) {
+function Edit({ entry, check, pending, save, cancel, ungrouped }: FormActions & { entry?: KnowledgeHit; check?: KnowledgeHit; ungrouped?: boolean }) {
   const [kind, setKind] = useState<CreateKind>('qa')
   const [title, setTitle] = useState(entry?.title ?? '')
   const [content, setContent] = useState(entry?.content ?? '')
@@ -64,7 +64,7 @@ function Edit({ entry, check, pending, save, cancel }: FormActions & { entry?: K
       </div>
       <Field label={t.tags}><TextField.Root value={tags} onChange={e => setTags(e.target.value)} /></Field>
       {invalid && <ErrorBox error={t.errorTags} />}
-      <Roles roles={roles} change={setRoles} />
+      <Roles roles={roles} change={setRoles} ungrouped={ungrouped} />
       <div className="dialog-actions">
         <Button type="button" variant="soft" onClick={cancel}>{copy.cancel}</Button>
         <Button type="submit" disabled={!ready}><LoadingLabel pending={pending}>{check ? t.saveExperience : copy.save}</LoadingLabel></Button>
@@ -159,7 +159,7 @@ export function Detail({ selected, project, revision, learning, go, snapshot, cl
     <div className="form-stack">
       {!manual && detail.isPending && <Loading />}
       <ErrorBox error={detail.error} retry={() => void detail.refetch()} />
-      {manual || (form === 'edit' && item) ? <Edit entry={item} {...formActions} /> :
+      {manual || (form === 'edit' && item) ? <Edit entry={item} ungrouped={project.ungrouped} {...formActions} /> :
         form === 'publish' && item ? <Edit check={item} {...formActions} /> :
         form === 'schedule' && item ? <Schedule item={item} {...formActions} /> :
         item && source && <>
@@ -182,7 +182,9 @@ export function Detail({ selected, project, revision, learning, go, snapshot, cl
           </div>
           <div className="kb-row">
             {session && source.kind === 'message' && <Button size="1" variant="soft"
-              onClick={() => go({ page: 'chat', id: session.id, messageId: source.id })}>{t.openChat}</Button>}
+              onClick={() => go({ page: 'chat', id: session.id, messageId: project.runtimeId ? source.id : undefined })}>
+              {project.runtimeId ? t.openChat : t.openSession}
+            </Button>}
             {task && <Button size="1" variant="soft" onClick={() => go({ page: 'task', id: task.id })}>{t.openTask}</Button>}
             {item.topic && <Button size="1" variant="soft" onClick={() => similar(item.topic)}>{t.similar} · {item.topic}</Button>}
           </div>

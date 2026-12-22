@@ -25,6 +25,11 @@ test('Pi loads one role-specific prompt extension for each built-in harness', as
     assert.equal(handlers.length, 1)
     await handlers[0]({ systemPromptOptions: { sections } })
     assert.ok(sections.devdesk_harness.startsWith('你是 ' + role.name))
+    if (role.id === 'main') {
+      for (const tool of ['session_edit', 'session_create', 'session_check', 'review_task_scope', 'independentOutcome']) {
+        assert.ok(sections.devdesk_harness.includes(tool))
+      }
+    }
   }
 })
 

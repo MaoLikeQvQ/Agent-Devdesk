@@ -1,47 +1,14 @@
 import { Button, Popover } from '@radix-ui/themes'
 import { Check } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
+import type { EditMode } from '@agent-devdesk/contracts/engine/session-edits.js'
 import { copy } from '../../shared/i18n/zh-CN'
 
-export type ApprovalMode = 'ask' | 'smart' | 'full'
-
-const modes: readonly ApprovalMode[] = ['ask', 'smart', 'full']
-const storagePrefix = 'agent-devdesk:approval-mode:'
-const defaultModeKey = 'agent-devdesk:approval-mode:default'
-
-function readApprovalMode(sessionId: string): ApprovalMode {
-  try {
-    const raw = window.localStorage.getItem(storagePrefix + sessionId) ?? window.localStorage.getItem(defaultModeKey)
-    if (raw === 'ask' || raw === 'smart' || raw === 'full') return raw
-  } catch {
-    // 忽略本地存储受限异常
-  }
-  return 'ask'
-}
-
-export function useSessionApprovalMode(sessionId: string): [ApprovalMode, (next: ApprovalMode) => void] {
-  const [mode, setModeState] = useState<ApprovalMode>(() => readApprovalMode(sessionId))
-
-  useEffect(() => {
-    setModeState(readApprovalMode(sessionId))
-  }, [sessionId])
-
-  function setMode(next: ApprovalMode) {
-    setModeState(next)
-    try {
-      window.localStorage.setItem(storagePrefix + sessionId, next)
-      window.localStorage.setItem(defaultModeKey, next)
-    } catch {
-      // 忽略本地存储受限异常
-    }
-  }
-
-  return [mode, setMode]
-}
+const modes: readonly EditMode[] = ['ask', 'smart', 'full']
 
 export function SessionAccessMode({ value, onChange, disabled }: {
-  value: ApprovalMode
-  onChange: (next: ApprovalMode) => void
+  value: EditMode
+  onChange: (next: EditMode) => void
   disabled?: boolean
 }) {
   const [open, setOpen] = useState(false)
@@ -84,6 +51,7 @@ export function SessionAccessMode({ value, onChange, disabled }: {
             type="button"
             key={item}
             role="radio"
+            disabled={disabled}
             aria-checked={selected}
             className={'access-option-item' + (item === 'full' ? ' is-danger' : '') + (selected ? ' is-selected' : '')}
             onClick={() => {

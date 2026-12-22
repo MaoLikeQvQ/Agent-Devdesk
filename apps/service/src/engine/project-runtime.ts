@@ -114,6 +114,14 @@ export class ProjectRuntimeManager {
       !!(slot.runtime || slot.startJob || slot.stopJob));
   }
 
+  runningMemory(id: string) {
+    const slot = this.slots.get(id);
+    if (!slot?.runtime && !slot?.startJob && !slot?.stopJob) return;
+    if (!slot.runtime || slot.status !== "running" || slot.error)
+      throw new AppError(409, "PROJECT_TRANSITION", "项目正在切换或绑定已失效，请重新打开工程");
+    return slot.runtime.memory;
+  }
+
   private slot(record: ProjectRegistration) {
     let slot = this.slots.get(record.id);
     if (!slot) {

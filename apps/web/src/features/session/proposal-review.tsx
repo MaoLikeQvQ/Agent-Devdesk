@@ -27,11 +27,14 @@ export function PlanScope({ scope, proposal }: { scope: TaskScope; proposal?: Se
     <small>{copy.planPolicy}</small>
     {scope.tasks?.map(item => {
       const draft = proposal?.tasks?.find(part => part.key === item.key)
+      const outcome = item.independentOutcome?.trim()
+      const showOutcome = outcome && ![item.title, item.goal, ...item.criteria, draft?.summary].some(value => value?.trim() === outcome)
       return <details key={item.key} className="form-details">
         <summary>{item.title} · {item.key}<ChevronDown size={15} /></summary>
         <small>{copy.verificationMode[item.verification ?? 'web']}
           {!!item.dependsOn.length && ' · ' + copy.workerDepends + ' ' + item.dependsOn.join('、')}</small>
         <MarkdownBody>{item.goal}</MarkdownBody>
+        {showOutcome && <p><strong>{copy.independentOutcome}</strong> {outcome}</p>}
         <Criteria items={item.criteria} />
         {draft?.summary && <MarkdownBody>{draft.summary}</MarkdownBody>}
       </details>

@@ -3,6 +3,8 @@ import { Button } from '@radix-ui/themes'
 import { useState } from 'react'
 import { Read, type Props } from './common'
 import { Memory } from './memory'
+import { KnowledgeSettings } from '../knowledge/settings'
+import { RequestLogSetting } from '../../request-logs/request-logs'
 import { ComputeSettings } from '../../compute/compute-settings'
 import { Models } from './models'
 import { Roles } from './roles'
@@ -28,9 +30,11 @@ export function RuntimeSettings({ project, snapshot, refresh, initial }: Props &
       {tab === 'compute' && <ComputeSettings active />}
       {tab === 'roles' && <Roles project={project} refresh={refresh} />}
       {tab === 'skills' && <SkillLibrary refresh={refresh} />}
+      {tab === 'requestLogs' && <RequestLogSetting />}
       {tab === 'alerts' && <Alerts />}
       {(tab === 'records' || tab === 'logs' || tab === 'trash') && <Records project={project} snapshot={snapshot} refresh={refresh} tab={tab} />}
       {tab === 'memory' && <Memory project={project} refresh={refresh} />}
+      {tab === 'knowledge' && <KnowledgeSettings project={project} />}
       {tab === 'approval' && <section>
         <small>{t.approval}</small>
         {snapshot.tasks.map(task => <div key={task.id}>{task.title} · {task.deliveryPolicy?.approval === 'human' ? t.human : t.automatic}</div>)}

@@ -1,7 +1,8 @@
+import { copy } from '../../../shared/i18n/zh-CN'
 import { computeCopy } from '../../compute/zh-CN'
 
 export const t = {
-  tabs: { models: '模型', compute: computeCopy.title, roles: '角色与技能', skills: '全局技能库', memory: '记忆', usage: '用量', approval: '审批策略', trash:'任务回收站', records:'执行记录', logs:'服务日志', alerts:'任务提醒' },
+  tabs: { models: '模型', compute: computeCopy.title, roles: '角色与技能', skills: '全局技能库', memory: '记忆', knowledge: copy.knowledgeBase, usage: '用量', approval: '审批策略', trash:'任务回收站', records:'执行记录', requestLogs: copy.requestLog.title, logs:'服务日志', alerts:'任务提醒' },
   roles: { main: '主助手 Main', taskLead: '任务负责人 TaskLead', worker: '执行者 Worker' },
   levels: { off: '关闭', minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最高' },
   types: { fact: '事实', preference: '偏好', decision: '决策', procedure: '流程' },

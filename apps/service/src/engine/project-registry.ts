@@ -53,6 +53,8 @@ export class ProjectRegistry {
     this.db = new Database(path);
     try {
       chmodSync(path, 0o600);
+      // Reserving a memory scope neither registers a Git repo nor starts its scheduler.
+      this.db.exec("CREATE TABLE IF NOT EXISTS memory_scopes (root TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL)");
       this.db.exec("CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, root TEXT NOT NULL UNIQUE, commonDir TEXT NOT NULL UNIQUE, removedAt TEXT, createdAt TEXT NOT NULL)");
     } catch (error) { this.db.close(); throw error; }
   }
@@ -65,6 +67,14 @@ export class ProjectRegistry {
     if (!row || row.removedAt)
       throw new AppError(404, row ? "PROJECT_REMOVED" : "PROJECT_NOT_FOUND", row ? "项目已移除登记" : "项目不存在");
     return row;
+  }
+  memoryScope(root: string): string {
+    const previous = this.db.prepare("SELECT id FROM projects WHERE root=? UNION ALL SELECT id FROM memory_scopes WHERE root=?")
+      .pluck().get(root, root);
+    if (typeof previous === "string") return previous;
+    const id = newId("P");
+    this.db.prepare("INSERT INTO memory_scopes(root,id) VALUES(?,?)").run(root, id);
+    return id;
   }
   register(identity: RepositoryIdentity): ProjectRegistration {
     const { root, commonDir } = identity;
@@ -80,7 +90,7 @@ export class ProjectRegistry {
         return { ...sameRoot, removedAt: null };
       }
       if (sharedRepository) throw new AppError(409, "PROJECT_EXISTS", "该仓库的 Git 元数据已关联另一个项目工作目录");
-      const row = { id: newId("P"), root, commonDir, removedAt: null };
+      const row = { id: this.memoryScope(root), root, commonDir, removedAt: null };
       this.db.prepare("INSERT INTO projects VALUES (?,?,?,NULL,?)").run(row.id, root, commonDir, now());
       return row;
     })();

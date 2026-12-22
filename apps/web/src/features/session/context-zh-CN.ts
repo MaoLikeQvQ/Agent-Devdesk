@@ -6,7 +6,7 @@ export const contextCopy = {
   breakdown: { user: '用户输入', assistant: '助手回复', tools: '工具结果', summary: '历史摘要', other: '系统及其他' },
   estimates: '分项按保留的消息估算，不含请求时额外注入的工具定义，合计可能与模型上报的用量不同。',
   limits: '单次输入（含缓存）超过此值时，整次输入按 2 倍、输出按 1.5 倍计价。自动压缩只能降低超限概率。',
-  noMemory: '这个会话还没有记忆使用记录。', noProject: '未分组会话没有关联项目记忆。',
+  noMemory: '这个会话还没有记忆使用记录。',
   noUsage: '这个会话还没有用量记录。', unknown: '暂无可靠报价',
   usageNote: '累计用量包含历次请求，不能用它判断某次请求是否触发长上下文计费。',
   blocked: {

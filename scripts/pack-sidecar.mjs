@@ -8,10 +8,14 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
+  writeFileSync,
 } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -40,6 +44,46 @@ function run(executable, args, cwd) {
   if (result.status !== 0) {
     throw new Error(`${executable} 执行失败（${result.signal ?? result.status}）`);
   }
+}
+
+function deployService(temporary) {
+  // legacy deploy 会绕过共享锁文件重新解析。只复制服务及契约的入口，保留锁定的版本与完整性校验。
+  const yaml = createRequire(join(service, "package.json"))("yaml");
+  const lock = yaml.parse(readFileSync(join(root, "pnpm-lock.yaml"), "utf8"));
+  const workspace = yaml.parse(readFileSync(join(root, "pnpm-workspace.yaml"), "utf8"));
+  const projects = [".", "apps/service", "packages/contracts"];
+  for (const project of projects) {
+    mkdirSync(join(temporary, project), { recursive: true });
+    copyFileSync(join(root, project, "package.json"), join(temporary, project, "package.json"));
+  }
+  lock.importers = Object.fromEntries(projects.map(project => [project, lock.importers[project]]));
+  // 保持原脚本白名单。GenAI 的 preinstall 是空操作，protobufjs 的 postinstall 只检查版本声明。
+  workspace.ignoredBuiltDependencies = [...(workspace.ignoredBuiltDependencies ?? []), "@google/genai", "protobufjs"];
+  writeFileSync(join(temporary, "pnpm-lock.yaml"), yaml.stringify(lock));
+  writeFileSync(join(temporary, "pnpm-workspace.yaml"), yaml.stringify(workspace));
+  // Tauri 复制资源会展开软链接。用相对路径启动脚本，避免 .bin 下的 CLI 从错误的位置导入模块。
+  run("pnpm", [
+    "--config.node-linker=hoisted", "--config.prefer-symlinked-executables=false",
+    "install", "--prod", "--frozen-lockfile",
+  ], temporary);
+
+  const deployment = join(temporary, "service");
+  mkdirSync(deployment);
+  const modules = join(deployment, "node_modules");
+  renameSync(join(temporary, "node_modules"), modules);
+  // hoisted 布局无需安装元数据，避免把本机 store 绝对路径带进安装包。
+  rmSync(join(modules, ".modules.yaml"), { force: true });
+  rmSync(join(modules, ".pnpm", "lock.yaml"), { force: true });
+  // 将 workspace 链接物化，确保移动到应用内后仍可独立解析契约包。
+  const contracts = join(modules, "@agent-devdesk/contracts");
+  mkdirSync(contracts, { recursive: true });
+  copyFileSync(join(root, "packages/contracts/package.json"), join(contracts, "package.json"));
+  cpSync(join(root, "packages/contracts/src"), join(contracts, "src"), { recursive: true });
+  for (const file of ["package.json", "NOTICE-BuiltinSkills.md", "NOTICE-Compute.md"]) {
+    copyFileSync(join(service, file), join(deployment, file));
+  }
+  cpSync(join(service, "dist"), join(deployment, "dist"), { recursive: true });
+  return deployment;
 }
 
 // 清理运行时不需要的类型声明、SourceMap 与无效符号链接，保留 LICENSE/NOTICE 合规文件。
@@ -71,11 +115,7 @@ function pruneNodeModules(rootDir) {
 accessSync(join(service, "dist", "server.js"));
 const temporary = mkdtempSync(join(tmpdir(), "agent-devdesk-pack-"));
 try {
-  const deployment = join(temporary, "service");
-  // 使用 hoisted 平铺布局，避免 pnpm 虚拟 store 中大量相对软链接干扰 Tauri 资源打包。
-  run("pnpm", ["--config.node-linker=hoisted", "--filter", "@agent-devdesk/service", "--prod", "deploy", "--legacy", deployment], root);
-  // The deployment follows the package file list. Explicitly include the current build.
-  cpSync(join(service, "dist"), join(deployment, "dist"), { recursive: true });
+  const deployment = deployService(temporary);
   const pruned = pruneNodeModules(join(deployment, "node_modules"));
 
   run(

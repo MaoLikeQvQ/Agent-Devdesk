@@ -4,6 +4,8 @@
 
 **搜索命中、正文进入模型请求、模型采用、检查通过是四个独立观察点。** 例如搜索能看到“发布前改为只跑集成测试”，但 Worker 没有收到，先查角色和任务范围，再查预算。回答是否真正遵守规则还要核对最终输出。
 
+普通会话与工程共用正文和标题预算。普通任务的 ID 不能授权访问工程私有案例。未分组仅在开启知识召回后使用本范围的知识工具。
+
 ## 三个入口
 
 | 入口 | 调用链 | 可观测结果 |
@@ -12,7 +14,7 @@
 | 用户按回车提问 | `POST /knowledge/ask` → `KnowledgeService.ask` | 直接答案、冲突、缺少依据、原文摘录或模型综合回答 |
 | 研发 Agent 发起工作请求 | `MemoryContext.prepare` → `MemoryService.selectForRequest` → `KnowledgeService.contextForAgent` | 该角色自动接收的正文、标题目录和省略情况。还可按工具权限显式检索与读取 |
 
-路径相对 `/api/v2/projects/:projectId`。见[知识路由](../../../../apps/service/src/engine/knowledge-routes.ts)与[数据契约](../../../../packages/contracts/src/engine/knowledge.ts)。用户搜索不需要启用自动学习、Agent 知识召回或知识模型。
+路径相对工程入口 `/api/v2/projects/:projectId` 或工作台入口 `/api/workspace-knowledge/:scope`。工作台 `scope` 为项目 UUID 或 `ungrouped`。见[知识路由](../../../../apps/service/src/engine/knowledge-routes.ts)与[数据契约](../../../../packages/contracts/src/engine/knowledge.ts)。用户搜索不需要启用自动学习、Agent 知识召回或知识模型。
 
 ## 本地搜索如何排序
 

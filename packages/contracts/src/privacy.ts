@@ -18,3 +18,23 @@ export interface PrivacyAnalysis {
   text: string;
   canRestore: boolean;
 }
+
+export interface RequestLogEntry {
+  id: string;
+  createdAt: string;
+  model: string;
+  status: "pending" | "completed" | "failed" | "cancelled";
+  httpStatus?: number;
+  request: string;
+  requestFiltered: boolean;
+  requestTruncated: boolean;
+  response?: string;
+  responseTruncated: boolean;
+}
+
+export type RequestLogSummary = Omit<RequestLogEntry, "request" | "response"> & { preview: string };
+
+export interface RequestLogSnapshot {
+  enabled: boolean;
+  entries: RequestLogSummary[];
+}

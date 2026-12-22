@@ -22,13 +22,13 @@
 
 | 位置 | 数据及访问边界 |
 | --- | --- |
-| `projects.sqlite` | 工程标识、根目录、公共 Git 目录及移除状态 |
+| `projects.sqlite` | 工程标识、根目录、公共 Git 目录及移除状态。`memory_scopes` 预留知识库编号，不会把普通文件夹登记成 Git 工程 |
 | `model-settings.sqlite`、`memory.sqlite`、`agent-resources/` | 工程引擎共享的连接设置、全局角色记忆与全局资源。具体角色仍按分配和权限读取 |
 | `projects/<工程 ID>/pidone.sqlite` | 本工程会话、事件、任务和检查等运行记录。数据库名沿用上游 |
 | 同级 `memory.sqlite`、`knowledge.sqlite` | 项目角色记忆与工程知识分别保存。后者包含原始业务记录、学习队列和索引。删除整个库会丢失知识 |
 | 同级 `config.json`、`sessions/`、`attachments/` | 运行配置、SDK 会话和附件。仅恢复公开消息无法保证模型上下文和文件也已恢复 |
 
-原工作台通过 [原项目存储](../../../../apps/service/src/storage/store.ts) 维护自己的会话和任务。未分组会话不会因为切换标签就继承某个 Git 工程知识库。排查越界时，先排除显式配置的全局角色记忆，再查两边是否误用了同一个工程客户端。
+原工作台通过 [原项目存储](../../../../apps/service/src/storage/store.ts) 维护自己的会话和任务。[工作台记忆服务](../../../../apps/service/src/http/workspace-memories.ts)按真实项目目录复用工程知识库。工程启动前释放独立连接，运行期间直接使用工程实例。未分组会话有独立编号，不继承项目知识或全局角色记忆。排查越界时，先排除显式配置的全局角色记忆，再查两边是否误用了同一个工程客户端。
 
 ## 回归
 

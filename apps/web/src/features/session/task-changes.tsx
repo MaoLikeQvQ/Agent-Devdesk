@@ -1,5 +1,7 @@
 import { IconButton } from '@radix-ui/themes'
 import { useQuery } from '@tanstack/react-query'
+import type { FileChange } from '@agent-devdesk/contracts'
+import type { EditRun } from '@agent-devdesk/contracts/engine/session-edits.js'
 import type { Task as EngineTask } from '@agent-devdesk/contracts/engine/contracts.js'
 import { FileDiff, RefreshCw, X } from 'lucide-react'
 import { createContext, lazy, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -9,15 +11,26 @@ import { activeStatuses, type Task } from '../../shared/api/types'
 import { copy } from '../../shared/i18n/zh-CN'
 import { ErrorBox, Loading } from '../../shared/ui/ui'
 import { ActivityDisclosure } from './activity-disclosure'
+import { editCopy } from './session-edits-zh-CN'
 import './task-changes.css'
 
 const Editor = lazy(() => import('../editor/editor'))
 type Workspace = { task: Task; project?: undefined } | { task: EngineTask; project: EngineProject }
-type Selection = { id: string; project?: EngineProject; path: string; trigger: HTMLButtonElement }
+type DiffSource = Workspace | { sessionId: string; project?: EngineProject; runId?: string }
+type Selection = { source: DiffSource; path: string; trigger: HTMLButtonElement }
 
-type DiffControl = { open: (file: Selection) => void; file?: Selection }
+export const sessionDiffKey = (id: string, project?: EngineProject) =>
+  ['session-diff', project?.id, project?.runtimeId, id]
+
+function diffContext(source: DiffSource) {
+  if ('task' in source) return copy.diffContext
+  return source.runId ? editCopy.runDiff : editCopy.sessionDiff
+}
+
+type DiffControl = { open: (file?: Selection) => void; file?: Selection }
 export const OpenDiff = createContext<DiffControl | null>(null)
 export const TaskWorkspace = createContext<Workspace | null>(null)
+export const EditWorkspace = createContext<{ sessionId: string; project?: EngineProject; runs: EditRun[] } | undefined>(undefined)
 
 export function useDiffPanel(scope?: unknown) {
   const [file, open] = useState<Selection>()
@@ -32,20 +45,28 @@ export function useDiffPanel(scope?: unknown) {
 }
 
 function DiffPanel({ file, close }: { file: Selection; close: () => void }) {
-  const { project, id, path } = file
+  const { source, path } = file
+  const { project } = source
+  const label = diffContext(source)
   const heading = useRef<HTMLHeadingElement>(null)
   useEffect(() => { heading.current?.focus({ preventScroll: true }) }, [file])
   const query = useQuery({
-    queryKey: ['file-diff', project?.id, project?.runtimeId, id, path],
-    queryFn: ({ signal }) => project ? project.task(id).fileDiff(path, signal) : api.fileDiff(id, path, signal),
+    queryKey: 'task' in source ? ['file-diff', project?.id, project?.runtimeId, source.task.id, path]
+      : [...sessionDiffKey(source.sessionId, project), path, source.runId],
+    queryFn: ({ signal }) => {
+      if ('task' in source) return project
+        ? project.task(source.task.id).fileDiff(path, signal) : api.fileDiff(source.task.id, path, signal)
+      const edits = project ? project.session(source.sessionId).edits : api.engine.workspaceEdits(source.sessionId)
+      return edits.diff(path, source.runId, signal)
+    },
     gcTime: 0,
     retry: false,
     refetchOnWindowFocus: false,
   })
-  return <section className="file-diff-pane" aria-label={copy.diffContext}
+  return <section className="file-diff-pane" aria-label={label}
     onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented) close() }}>
     <header>
-      <h3 ref={heading} tabIndex={-1}>{path}<small>{copy.diffContext}</small></h3>
+      <h3 ref={heading} tabIndex={-1}>{path}<small>{label}</small></h3>
       <IconButton variant="ghost" color="gray" aria-label={copy.diffLoad} title={copy.diffLoad}
         disabled={query.isFetching} onClick={() => void query.refetch()}><RefreshCw size={15} /></IconButton>
       <IconButton variant="ghost" color="gray" aria-label={copy.close} title={copy.close} onClick={close}><X size={17} /></IconButton>
@@ -55,19 +76,31 @@ function DiffPanel({ file, close }: { file: Selection; close: () => void }) {
     {!query.error && query.data && <>
       {query.data.truncated && <small>{copy.candidateDiffTruncated}</small>}
       {query.data.diff ? <Suspense fallback={<Loading />}>
-        <Editor key={id + path + query.dataUpdatedAt} path={path} content={query.data.diff.replace(/\r\n?/g, '\n')} disabled patch />
+        <Editor key={path + query.dataUpdatedAt} path={path} content={query.data.diff.replace(/\r\n?/g, '\n')} disabled patch />
       </Suspense> : <p>{copy.emptyDiff}</p>}
     </>}
   </section>
 }
 
-export function DiffLink({ workspace, path, children }: { workspace: Workspace; path: string; children: ReactNode }) {
+export function DiffLink({ workspace, path, children }: { workspace: DiffSource; path: string; children: ReactNode }) {
   const diff = useContext(OpenDiff)
-  const current = diff?.file?.id === workspace.task.id && diff.file.path === path
-  return <button type="button" className="diff-link" title={copy.diffContext + ' · ' + path} aria-current={current || undefined} disabled={!diff}
-    onClick={event => diff?.open({ id: workspace.task.id, project: workspace.project, path, trigger: event.currentTarget })}>
+  const active = diff?.file?.source
+  const current = active && diff.file?.path === path && active.project === workspace.project &&
+    ('task' in workspace ? 'task' in active && active.task.id === workspace.task.id :
+      'sessionId' in active && active.sessionId === workspace.sessionId && active.runId === workspace.runId)
+  return <button type="button" className="diff-link" title={diffContext(workspace) + ' · ' + path} aria-current={current || undefined} disabled={!diff}
+    onClick={event => diff?.open({ source: workspace, path, trigger: event.currentTarget })}>
     {children}
   </button>
+}
+
+export function ChangedFile({ workspace, file }: { workspace: DiffSource; file: FileChange }) {
+  return <DiffLink workspace={workspace} path={file.path}>
+    <FileDiff size={14} aria-hidden /><span className="diff-path"><bdi dir="ltr">{file.path}</bdi></span>
+    {file.untracked && <small>{copy.untracked}</small>}
+    {file.added !== undefined && <span className="added">+{file.added}</span>}
+    {file.deleted !== undefined && <span className="deleted">−{file.deleted}</span>}
+  </DiffLink>
 }
 
 export function TaskChanges(workspace: Workspace) {
@@ -101,12 +134,7 @@ function VisibleChanges(workspace: Workspace) {
   return <div className="task-changes" ref={marker}>
     {query.error && <ErrorBox error={query.error} retry={() => void query.refetch()} />}
     {!!files.length && <ActivityDisclosure className="changed-files" autoOpen label={copy.fileCount(files.length)}>
-      {(all ? files : files.slice(0, 4)).map(file => <DiffLink key={file.path} workspace={workspace} path={file.path}>
-        <FileDiff size={14} aria-hidden /><span className="diff-path"><bdi dir="ltr">{file.path}</bdi></span>
-        {file.untracked && <small>{copy.untracked}</small>}
-        {file.added !== undefined && <span className="added">+{file.added}</span>}
-        {file.deleted !== undefined && <span className="deleted">−{file.deleted}</span>}
-      </DiffLink>)}
+      {(all ? files : files.slice(0, 4)).map(file => <ChangedFile key={file.path} workspace={workspace} file={file} />)}
       {files.length > 4 && <button type="button" className="activity-toggle" onClick={() => showAll(!all)}>
         {all ? copy.collapseFiles : copy.moreFiles(files.length - 4)}
       </button>}

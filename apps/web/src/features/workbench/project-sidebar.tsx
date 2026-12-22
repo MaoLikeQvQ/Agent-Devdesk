@@ -10,11 +10,12 @@ import { api } from '../../shared/api/client'
 import { DesktopContextMenu, ErrorBox, LoadingLabel, Modal } from '../../shared/ui/ui'
 import { runtime as labels } from '../runtime/zh-CN'
 import { ArchiveButton } from './session-archive'
+import { RequestLogLink } from '../request-logs/request-logs'
 import { useUi } from './workbench-state'
 
 type SidebarSession = ChatSession | RecentEngineSession
 
-export function ProjectSidebar({ projects, sessions, recentSessions, openEngineSession, busySessionIds, addProject, addProjectSession, openProject, activePaths: _activePaths, openSkills, openKnowledge, openProjectSettings, footer, onChoose }: {
+export function ProjectSidebar({ projects, sessions, recentSessions, openEngineSession, busySessionIds, addProject, addProjectSession, openProject, activePaths: _activePaths, openSkills, openKnowledge, openLogs, openProjectSettings, footer, onChoose }: {
   projects: Project[]
   sessions: ChatSession[]
   recentSessions: RecentSession[]
@@ -26,6 +27,7 @@ export function ProjectSidebar({ projects, sessions, recentSessions, openEngineS
   activePaths: Set<string>
   openSkills: () => void
   openKnowledge: () => void
+  openLogs: () => void
   openProjectSettings: (projectId: string) => void
   footer: ReactNode
   onChoose?: () => void
@@ -198,6 +200,7 @@ export function ProjectSidebar({ projects, sessions, recentSessions, openEngineS
         onClick={() => { openSkills(); onChoose?.() }}><Boxes size={16} /><span>{copy.skills}</span></Button>
       <Button variant="ghost" className="sidebar-row" aria-current={view === 'knowledge' ? 'page' : undefined}
         onClick={() => { openKnowledge(); onChoose?.() }}><BookOpen size={16} /><span>{copy.knowledgeBase}</span></Button>
+      <RequestLogLink active={view === 'requestLogs'} open={() => { openLogs(); onChoose?.() }} />
     </nav>
     <nav className="sidebar-projects" aria-label={copy.projectsAndSessions}>
       <div className="sidebar-section-heading">

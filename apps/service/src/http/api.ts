@@ -1,3 +1,4 @@
+import { registerSessionEdits } from "./session-edits.js";
 import { discussionCandidates } from "../workflow/discussion-references.js";
 import { MainMessageInput, MessageInput, messageBodyLimit, prepareAttachments } from "../domain/attachments.js";
 import { taskChanges, taskFileDiff } from "../workspace/task-changes.js";
@@ -140,6 +141,7 @@ export function createApi(workflow: Workflow, token?: string, logger: false | Wr
     assertInactive();
     await workflow.unloadProject(id);
     assertInactive();
+    projectEngine.releaseMemories(id);
     store.removeProject(id);
     previews.revoke(id);
     return { ok: true };
@@ -152,10 +154,12 @@ export function createApi(workflow: Workflow, token?: string, logger: false | Wr
   app.put("/api/sessions/:id/archive", async request => {
     const { archived } = z.strictObject({ archived: z.boolean() }).parse(request.body);
     const session = store.setSessionArchived(TaskPath.parse(request.params).id, archived);
+    if (archived) workflow.discussions.edits.finish(session.id, "stopped");
     if (archived) await workflow.discussions.browsers.close(session.id);
     return session;
   });
   const { discussions } = workflow;
+  registerSessionEdits(app, "/api", () => discussions.edits);
   const liveClients = new Set<(event: MainLive) => void>();
   discussions.emit = event => liveClients.forEach(send => send(event));
   app.get("/api/sessions/:id/candidates", request => {
@@ -229,7 +233,7 @@ export function createApi(workflow: Workflow, token?: string, logger: false | Wr
     const detail = store.detail(TaskPath.parse(request.params).id);
     const stats = collectTaskSessionStats(store, data, detail);
     if (detail.task.status === "delivered" && workflow.isActive(detail.task.id)) return { ...detail, stats, rechecking: true };
-    return { ...detail, stats };
+    return { ...detail, stats, deliveryStage: workflow.deliveryStage(detail.task.id) };
   });
   app.get("/api/tasks/:id/delivery", async request => {
     const task = store.task(TaskPath.parse(request.params).id);

@@ -6,7 +6,7 @@
 
 V1 在本机服务中设置独立知识模块。按工程启用后，后台自动提取值得保留的内容，独立案例持续追加，经验按需归纳。人和 Agent 共用检索与证据校验，各自按权限读取。项目文档可选，知识模块没有研发执行权限。
 
-本文描述 V1 的设计与验收目标。Git 工程已接入[知识库搜索、自动学习与角色召回](knowledge.md)和[并行调查、任务共享发现](collaboration.md)。自动学习和知识召回按工程分别开启。实际行为见[记忆规格](../../openspec/specs/agent-memory/spec.md)与[任务运行时规格](../../openspec/specs/task-runtime/spec.md)。第 8 节列出评估方法，真实模型的自主分派率、节省工时和成本仍需对照验证。
+本文描述 V1 的设计与验收目标。工作台和 Git 工程共用[知识库搜索、自动学习与角色召回](knowledge.md)。自动学习和知识召回按项目或未分组范围分别开启。[并行调查、任务共享发现](collaboration.md)仍由 Git 工程运行时提供。实际行为见[记忆规格](../../openspec/specs/agent-memory/spec.md)与[任务运行时规格](../../openspec/specs/task-runtime/spec.md)。第 8 节列出评估方法，真实模型的自主分派率、节省工时和成本仍需对照验证。
 
 ### 当前实现中，哪些资料会跨会话保留
 
@@ -267,7 +267,7 @@ Agent 先对照当前目标、代码版本、依赖环境和实际症状。历�
 | [工程运行时](../../apps/service/src/engine/runtime.ts)与[项目请求](../../apps/service/src/engine/project-request.ts) | 实例启动时创建知识模块，绑定项目生命周期。实例停止时取消问答与后台提取，释放读写资源，重启后恢复未完成工作 |
 | [工程记忆](../../apps/service/src/engine/memory.ts)与[使用历史](../../apps/service/src/engine/memory-history.ts) | 保留原项目库、全局库、原 ID 和历史快照。项目内新增知识表与可重建索引，全局条目查询时按权限合并，避免复制到每个项目 |
 | [上下文注入](../../apps/service/src/engine/memory-context.ts) | 在已有注入和实际接收记录之前接入选择器，保留原始证据语义 |
-| [原工作台](../../apps/service/src/resources/memory-context.ts) | 保留独立的旧数据与原行为。第二个适配器可复用检索逻辑，映射项目、角色、授权后才能接入 |
+| [原工作台](../../apps/service/src/resources/memory-context.ts) | [工作台适配器](../../apps/service/src/http/workspace-memories.ts)按真实目录预留工程编号。已启动时复用运行实例，未启动时仅打开知识服务。按原角色和开关读取历史记忆，保留会话与任务归属 |
 | [共享契约](../../packages/contracts/src/engine/memory.ts)和[工程客户端](../../apps/web/src/engine/resources.ts) | 知识检索与问答单独定义契约，避免把片段、引用强塞进现有记忆条目 |
 | [工程工作台](../../apps/web/src/features/runtime/index.tsx) | 新增知识库视图。设置保留模型、自动学习和资料范围，查询不改变当前会话草稿或任务状态 |
 

@@ -1,7 +1,7 @@
 import { Highlight, HighlightItem } from '@animate-ui/react/primitives/effects/highlight'
 import { Badge, Button, TextField } from '@radix-ui/themes'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Archive, ArchiveRestore, ArrowLeft, ArrowUpRight, Download, FolderClosed, Globe, KeyRound, MessageSquare, Moon, Network, Search, Sun, Trash2, UserRoundCog, X } from 'lucide-react'
+import { Activity, Archive, ArchiveRestore, ArrowLeft, ArrowUpRight, BookOpen, Download, FolderClosed, Globe, KeyRound, MessageSquare, Moon, Network, Search, Sun, Trash2, UserRoundCog, X } from 'lucide-react'
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../../shared/api/client'
 import type { ChatSession, Project, Snapshot } from '../../shared/api/types'
@@ -9,8 +9,12 @@ import { copy, date } from '../../shared/i18n/zh-CN'
 import { desktop } from '../../shared/platform/desktop'
 import { Empty, ErrorBox, LoadingLabel } from '../../shared/ui/ui'
 import { useUi } from '../workbench/workbench-state'
+import { RequestLogSetting } from '../request-logs/request-logs'
 import { ComputeSettings } from '../compute/compute-settings'
 import { computeCopy } from '../compute/zh-CN'
+import { KnowledgeScope, useKnowledgeScope, workspaceLibrary } from '../knowledge/workspace-library'
+import { KnowledgeSettings } from '../runtime/knowledge/settings'
+import { t as knowledge } from '../runtime/knowledge/zh-CN'
 import { ModelConnections } from './model-connections'
 import { RolesSettings } from './role-settings'
 import { TaskTrashSettings } from './task-trash'
@@ -22,6 +26,9 @@ const navigation = [
     { id: 'globalRoles', title: copy.roles, icon: UserRoundCog },
   ] },
   { title: copy.workspaceSettings, items: [
+    { id: 'memory', title: copy.knowledgeBase, icon: BookOpen,
+      keywords: [knowledge.tabs.settings, knowledge.tabs.documents, knowledge.enabled, knowledge.recall, knowledge.policy] },
+    { id: 'requestLogs', title: copy.requestLog.title, icon: Activity },
     { id: 'archived', title: copy.archivedMenu, icon: Archive },
     { id: 'trash', title: copy.taskTrash, icon: Trash2 },
     { id: 'runtime', title: copy.runtime, icon: Globe },
@@ -29,12 +36,12 @@ const navigation = [
   ] },
 ] as const
 
-type VisibleSettingsTab = (typeof navigation)[number]['items'][number]['id']
+const sections = navigation.flatMap(group => [...group.items])
+type VisibleSettingsTab = (typeof sections)[number]['id']
 
 function resolveActiveTab(tab: string): VisibleSettingsTab {
-  if (tab === 'model' || tab === 'compute' || tab === 'globalRoles' || tab === 'archived' || tab === 'trash' || tab === 'runtime' || tab === 'appearance') return tab
   if (tab === 'harness' || tab === 'projectSettings') return 'globalRoles'
-  return 'model'
+  return sections.find(item => item.id === tab)?.id ?? 'model'
 }
 
 export function SettingsNavigation({ onBack, onChoose }: { onBack: () => void; onChoose?: () => void }) {
@@ -44,7 +51,8 @@ export function SettingsNavigation({ onBack, onChoose }: { onBack: () => void; o
   const needle = search.trim().toLocaleLowerCase()
   const groups = navigation.map(({ title, items }) => ({
     title,
-    items: items.filter((item) => (title + item.title).toLocaleLowerCase().includes(needle)),
+    items: items.filter((item) => (title + item.title).toLocaleLowerCase().includes(needle) ||
+      ('keywords' in item && item.keywords.some(keyword => keyword.toLocaleLowerCase().includes(needle)))),
   })).filter((group) => group.items.length)
 
   return <div className="project-sidebar-content settings-navigation">
@@ -214,6 +222,13 @@ function ArchivedSessionsSettings({ sessions, projects }: { sessions: ChatSessio
   </section>
 }
 
+function WorkspaceKnowledgeSettings({ projects }: { projects: Project[] }) {
+  const currentProject = useUi(state => state.projectId)
+  const projectId = useKnowledgeScope(projects, currentProject)
+  return <KnowledgeSettings project={workspaceLibrary(projectId)}
+    scope={<KnowledgeScope projects={projects} projectId={projectId} />} />
+}
+
 export function Settings({ snapshot, theme, toggleTheme }: {
   snapshot: Snapshot
   theme: Theme
@@ -223,7 +238,7 @@ export function Settings({ snapshot, theme, toggleTheme }: {
   const activeTab = resolveActiveTab(settingsTab)
   const connections = snapshot.connections ?? []
   const [visited, setVisited] = useState<Set<VisibleSettingsTab>>(() => new Set([activeTab]))
-  const section = navigation.flatMap((group) => [...group.items]).find((item) => item.id === activeTab)
+  const section = sections.find(item => item.id === activeTab)
   const page = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     setVisited((state) => state.has(activeTab) ? state : new Set(state).add(activeTab))
@@ -242,6 +257,8 @@ export function Settings({ snapshot, theme, toggleTheme }: {
       {visited.has('globalRoles') && <div className="settings-tab" hidden={activeTab !== 'globalRoles'}>
         <RolesSettings key="global" skills={snapshot.skills} global={snapshot.roles} connections={connections} />
       </div>}
+      {activeTab === 'memory' && <WorkspaceKnowledgeSettings projects={snapshot.projects} />}
+      {activeTab === 'requestLogs' && <RequestLogSetting />}
       {activeTab === 'archived' && <ArchivedSessionsSettings sessions={snapshot.sessions} projects={snapshot.projects} />}
       {activeTab === 'trash' && <TaskTrashSettings projects={snapshot.projects} />}
       {activeTab === 'runtime' && <RuntimeSettings runtime={snapshot.browserRuntime} installed={snapshot.chromiumInstalled} />}

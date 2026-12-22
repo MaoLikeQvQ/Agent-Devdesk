@@ -19,6 +19,7 @@ import type {
   DeliveryList, DeliveryDetail, DeliveryDecisionInput, DeliveryRequestInput, DeliveryOperationAccepted,
 } from '@agent-devdesk/contracts/engine/delivery.js'
 import { query, segment, type Scope } from './transport'
+import { sessionEdits } from './session-edits'
 import { memory, models, projectResources } from './resources'
 import { knowledge } from './knowledge'
 import { streamEvents, type EngineEvent } from './events'
@@ -37,6 +38,7 @@ function sessionClient({ read, write, raw }: Scope, id: string) {
     rename: (name: string) => write<ChatSession>(path + '/name', { name }, 'PUT'),
     setArchived: (archived: boolean) => write<ChatSession>(path + '/archive', { archived }, 'PUT'),
     messages: (signal?: AbortSignal) => read<Message[]>(path + '/messages', signal),
+    edits: sessionEdits({ read, write }, id),
     resumeBrowser: (handoffId: string) => write<Accepted>(path + '/browser-resume', { handoffId }),
     send: (input: typeof messageInput._input) => write<Accepted & { message?: Message }>(path + '/messages', input),
     answer: (input: typeof answerInput._input) => write<Accepted & { message: Message }>(path + '/answers', input),

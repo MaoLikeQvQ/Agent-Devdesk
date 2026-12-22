@@ -1,3 +1,4 @@
+import { requestLogFetch } from "../privacy/request-log-fetch.js";
 import { protectModelPayload } from "../privacy/credentials.js";
 import { compactSession, recentBudget } from './session-context.js';
 import { hasCompactableHistory, localOverflow, preservePendingInput, requestBudget } from '../engine/context-budget.js';
@@ -335,7 +336,8 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
     const delegate = input.role === 'taskLead' && !input.writePaths ? input.delegateWorkers : undefined;
     if (delegate) tools.push('delegate_worker');
     const reviewScope = input.role === 'main' ? input.reviewScope : undefined;
-    const askUser = input.role !== 'worker' && !reviewScope && !input.writePaths ? input.askUser : undefined;
+    const resolving = input.role === 'taskLead' && !!input.writePaths?.length;
+    const askUser = input.role !== 'worker' && !reviewScope && (!input.writePaths || resolving) ? input.askUser : undefined;
     if (askUser) tools.push('ask_user');
     if (reviewScope) tools.push('review_task_scope');
     const lead = input.role === 'taskLead' && !input.reviewScope ? input.leadTools : undefined;
@@ -365,7 +367,7 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
       ? builtinRoleSkills(input.extensionPaths[0], input.role) : [];
     const customTools: ToolDefinition[] = reviewScope ? [{
         name: "review_task_scope", label: "确认开发范围",
-        description: "仅对明确开发需求提交范围。小需求、紧耦合修改省略 tasks；多个可独立实现和验收的子目标必须拆为 tasks，各含 key、dependsOn、title、goal、criteria、verification。整体范围用于最终集成。自行决定分工，不询问用户数量或人员。",
+        description: "在需要正式任务时提交范围。按增删行数、文件数量、模块跨度、风险和验证成本综合判断，局部修改优先使用本轮会话工具。单一成果省略 tasks，用待办组织步骤。只有多个可独立交付和验收的成果才拆为 tasks，各含 independentOutcome、key、dependsOn、title、goal、criteria、verification。自行决定分工。",
         parameters: Type.Unsafe(scopeParameters),
         execute: async (_callId, params) => {
           signal.throwIfAborted();
@@ -579,7 +581,7 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
         const entryId = appendMessage(JSON.parse(JSON.stringify(message, (_key, value: unknown) =>
           typeof value === 'string' ? redact(value) : value)) as typeof message);
         if (message.role === 'assistant') recordUsage(sessionManager.getEntry(entryId));
-        if (message.role === 'toolResult' && message.toolName === 'read_memory' && !message.isError) {
+        if (message.role === 'toolResult' && (message.toolName === 'read_memory' || message.toolName === 'read_knowledge') && !message.isError) {
           try { active.input.memory?.read(entryId, message.toolCallId, message.details); }
           catch { console.warn('记忆读取记录未能保存'); }
         }
@@ -602,12 +604,14 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
         session.agent.streamFunction = (current, context, options) => {
           const { compute, projectId, model } = active.input;
           const routing = projectId && compute?.canUse(projectId);
-          const routed = projectId && compute?.fetchFor(projectId, model, options?.fetch, sessionManager.getSessionId());
+          const local = compute?.requestLogs?.enabled
+            ? requestLogFetch(compute.requestLogs, model.modelId, model.apiKey, options?.fetch) : options?.fetch;
+          const routed = projectId && compute?.fetchFor(projectId, model, local, sessionManager.getSessionId());
           if (settingsManager.getRetryEnabled() !== (routing ? false : retry))
             settingsManager.applyOverrides({ retry: { enabled: routing ? false : retry } });
           const run = () => stream(current, context, {
             ...options,
-            ...(routed ? { fetch: routed } : {}),
+            ...(routed || local ? { fetch: routed || local } : {}),
             ...(routing ? { maxRetries: 0 } : {}),
             onPayload: async (payload, currentModel) => {
               const transformed = await options?.onPayload?.(payload, currentModel);

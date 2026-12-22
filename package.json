@@ -9,7 +9,7 @@
     "dev": "pnpm --parallel --filter @agent-devdesk/service --filter @agent-devdesk/web dev",
     "dev:desktop": "pnpm --filter @agent-devdesk/desktop tauri dev",
     "build": "pnpm -r build",
-    "build:desktop": "pnpm --filter @agent-devdesk/desktop tauri build",
+    "build:desktop": "node scripts/build-desktop.mjs",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm test:web && pnpm --filter @agent-devdesk/service test",
     "test:web": "pnpm --filter @agent-devdesk/service exec tsx --test ../web/test/*.test.ts",

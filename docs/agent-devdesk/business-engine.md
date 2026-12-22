@@ -2,7 +2,7 @@
 
 [开发文档](README.md) · [工程身份和本地存储](modules/runtime/projects.md) · [会话与事件](modules/runtime/sessions.md) · [任务开发](modules/tasks/dispatch.md)
 
-Agent-Devdesk 的本机服务保留原工作台接口，同时在同一端口注册 `/api/v2`。工作台的「打开项目」入口对 Git 工程启动新版运行时。未绑定过运行时且没有 .git 的普通文件夹直接进入原会话。原有会话和任务也保留各自的入口。新版功能可通过 [Web 客户端](../../apps/web/src/engine/index.ts) 和 [服务端入口](../../apps/service/src/http/engine.ts) 使用。
+Agent-Devdesk 的本机服务保留原工作台接口，同时在同一端口注册 `/api/v2`。添加 Git 项目、在 Git 项目中新建会话或选择「打开项目」都会启动新版运行时。所有会话入口使用[统一知识库](knowledge.md)。未绑定过运行时且没有 .git 的普通文件夹直接进入原会话。原有会话和任务也保留各自的入口。新版功能可通过 [Web 客户端](../../apps/web/src/engine/index.ts) 和 [服务端入口](../../apps/service/src/http/engine.ts) 使用。
 
 ## 普通文件夹与工程项目
 

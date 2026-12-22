@@ -1,12 +1,13 @@
 import { create } from 'zustand'
 
-type View = 'workspace' | 'skills' | 'knowledge' | 'settings'
+type View = 'workspace' | 'skills' | 'knowledge' | 'requestLogs' | 'settings'
 export type TaskTab = 'plan' | 'execution' | 'code' | 'acceptance' | 'archive'
-export type SettingsTab = 'model' | 'compute' | 'globalRoles' | 'projectSettings' | 'memory' | 'harness' | 'skills' | 'archived' | 'trash' | 'runtime' | 'appearance'
+export type SettingsTab = 'model' | 'requestLogs' | 'compute' | 'globalRoles' | 'projectSettings' | 'memory' | 'harness' | 'skills' | 'archived' | 'trash' | 'runtime' | 'appearance'
 
 interface WorkbenchState {
   view: View
   settingsTab: SettingsTab
+  knowledgeScope?: string | null
   projectId: string | null
   sessionId: string | null
   detail: { id: string; tab: TaskTab } | null
@@ -28,9 +29,10 @@ export const useUi = create<WorkbenchState>((set) => ({
   recentOpen: true,
   panelOpen: false,
   set,
-  selectProject: (projectId) => set({ projectId, view: 'workspace', sessionId: null, detail: null, panelOpen: false }),
+  selectProject: (projectId) => set({ projectId, knowledgeScope: undefined, view: 'workspace', sessionId: null, detail: null, panelOpen: false }),
   selectSession: (sessionId, projectId) => set((state) => ({
     sessionId,
+    knowledgeScope: undefined,
     projectId: projectId === undefined ? state.projectId : projectId,
     detail: null,
     view: 'workspace',

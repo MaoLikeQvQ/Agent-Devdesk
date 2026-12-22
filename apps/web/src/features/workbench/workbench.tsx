@@ -2,7 +2,7 @@ import { Button as AnimatedButton } from '@animate-ui/react/primitives/buttons/b
 import { Button, Dialog, IconButton, Theme, Tooltip } from '@radix-ui/themes'
 import type { RecentEngineSession } from '@agent-devdesk/contracts'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { BookOpen, Boxes, Columns3, FolderClosed, FolderTree, GitBranch, Home, MessageSquare, PanelLeft, Plus, Settings2, X } from 'lucide-react'
+import { Activity, BookOpen, Boxes, Columns3, FolderClosed, FolderTree, GitBranch, Home, MessageSquare, PanelLeft, Plus, Settings2, X } from 'lucide-react'
 import { motion, useReducedMotion } from 'motion/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { RuntimeWorkspace, type Destination } from '../runtime'
@@ -24,7 +24,8 @@ import { Settings, SettingsNavigation } from '../settings/settings'
 import { TaskTrashDialog } from '../settings/task-trash'
 import { taskTrashGroups } from '../task-board/trash'
 import { SkillsPage } from '../skills/skills-page'
-import { KnowledgePage } from '../knowledge/knowledge-page'
+import { RequestLogs } from '../request-logs/request-logs'
+import { WorkspaceKnowledge } from '../knowledge/workspace-knowledge'
 import { SessionEvolutionPanel, SessionFilesPanel } from './session-inspector'
 import { TaskDetails } from '../task-detail/task-detail'
 import { ProjectForm } from '../project-setup/project-form'
@@ -223,7 +224,8 @@ export function Workbench() {
   const settings = ui.view === 'settings'
   const skillsView = ui.view === 'skills'
   const knowledgeView = ui.view === 'knowledge'
-  const fullPageView = skillsView || knowledgeView
+  const logsView = ui.view === 'requestLogs'
+  const fullPageView = skillsView || knowledgeView || logsView
   const status = snapshot.isError ? 'offline' : snapshot.isPending ? 'connecting' : 'online'
   const panelToggle = useRef<HTMLButtonElement>(null)
   const boardHeading = useRef<HTMLHeadingElement>(null)
@@ -299,11 +301,8 @@ export function Workbench() {
   const addProjectSession = (id: string | null) => {
     if (creating.current || enter.isPending) return
     setSidebarOpen(false)
-    if (id !== null) {
-      const selected = projects.find(item => item.id === id)
-      if (selected && activePaths.has(selected.path)) return openProject(id, { startNew: true })
-    }
-    openWorkspaceSession(id, true)
+    if (id !== null) return openProject(id, { startNew: true })
+    openWorkspaceSession(null, true)
   }
   function openWorkspaceSession(targetId: string | null, startNew = false) {
     enter.reset()
@@ -374,6 +373,10 @@ export function Workbench() {
       setSidebarOpen(false)
       useUi.setState({ view: 'knowledge', detail: null, panelOpen: false })
     },
+    openLogs: () => {
+      setSidebarOpen(false)
+      useUi.setState({ view: 'requestLogs', detail: null, panelOpen: false })
+    },
     openProjectSettings: (id: string) => {
       if (id !== ui.projectId) ui.selectProject(id)
       openSettings('globalRoles')
@@ -411,6 +414,8 @@ export function Workbench() {
               ? <div className="workspace-title"><Boxes size={18} /><strong>{copy.skills}</strong></div>
               : knowledgeView
                 ? <div className="workspace-title"><BookOpen size={18} /><strong>{copy.knowledgeBase}</strong></div>
+              : logsView
+                ? <div className="workspace-title"><Activity size={18} /><strong>{copy.requestLog.title}</strong></div>
               : <>
                 <div className="workspace-title">{!session && <Home size={20} />}<strong>{session?.name ?? copy.home}</strong></div>
                 <Button type="button" variant="soft" color="gray" className="workspace-project" onClick={() => setSidebarOpen(true)}>
@@ -458,7 +463,8 @@ export function Workbench() {
             {model && (skillsView
               ? <SkillsPage skills={model.skills} projects={projects} />
               : knowledgeView
-                ? <KnowledgePage projects={projects} initialProjectId={ui.projectId} />
+                ? <WorkspaceKnowledge projects={projects} sessions={sessions} initialProjectId={ui.projectId} openSession={ui.selectSession} />
+              : logsView ? <RequestLogs />
               : session?.target === 'main' ? <MainConversation key={session.id} id={session.id} tasks={tasks} openTask={ui.openTask}
                   board={sessionBoard} taskPanelOpen={panelOpen}
                   onReviewOpen={() => { setSidePanel(null); ui.set({ panelOpen: false, detail: null }) }}
@@ -514,7 +520,7 @@ export function Workbench() {
       {projectFormOpen && <ProjectForm close={closeProjectForm} nativeDrop={nativeDrop} nativeDragging={nativeDragging} onCreated={created => {
         closeProjectForm()
         void snapshot.refetch()
-        openWorkspaceSession(created.id, true)
+        addProjectSession(created.id)
       }} />}
   </Theme>
 }

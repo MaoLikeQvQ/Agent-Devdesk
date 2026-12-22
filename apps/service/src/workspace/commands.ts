@@ -55,7 +55,11 @@ export async function run(program: string, args: string[], options: CommandOptio
   }
   try {
     const code = await new Promise<number>((done, reject) => {
-      child.once("error", reject);
+      child.once("error", (error: NodeJS.ErrnoException) => {
+        if (program === "pnpm" && error.code === "ENOENT" && existsSync(options.cwd)) {
+          reject(new AppError(409, "PNPM_NOT_FOUND", "无法启动 pnpm。请确认已安装 pnpm，且服务能在 PATH 中找到它，然后重启工作台并重新验收。"));
+        } else reject(error);
+      });
       child.once("close", result => done(result ?? 1));
     });
     signal.throwIfAborted();

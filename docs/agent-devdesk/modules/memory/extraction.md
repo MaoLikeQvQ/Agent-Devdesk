@@ -2,7 +2,15 @@
 
 [开发文档](../../README.md) · [检索与注入](retrieval.md) · [回归评估](regression.md) · [正式规格](../../../../openspec/specs/agent-memory/spec.md)
 
-Git 工程在后台从完成的主会话回复和公开任务事件中提取知识。**用户先在「知识库 → 学习设置」开启自动学习。** 开启后，合格记录可以直接写入本工程的 `knowledge.sqlite`。是否交给研发 Agent 由另一个开关和条目的角色范围决定。两个开关初始都关闭。
+所有主会话都可以从成功回复对应的用户消息提取知识。Git 工程还会处理公开任务事件。**用户先在「工作区设置 → 知识库 → 学习设置」或「运行设置 → 知识库 → 学习设置」开启自动学习。** 开启后，合格记录可以直接写入本工程的 `knowledge.sqlite`。是否交给研发 Agent 由另一个开关和条目的角色范围决定。两个开关初始都关闭。
+
+## 入口和交接
+
+[工作台适配器](../../../../apps/service/src/http/workspace-memories.ts)用真实目录预留工程编号。打开 Git 工程时移交同一组 SQLite 文件，关闭运行时后按需重新打开。历史会话和任务保持原编号。未分组使用独立范围，仅向 Main 开放知识。
+
+普通主会话在派发时检查学习开关，保存成功回复后才将 `workspace:<用户消息 ID>:<回复 ID>` 加入学习队列。暂停会使正在等待回复的授权失效。读取来源时复核项目、会话归属和原文版本。旧对话与失败提案不自动补录。
+
+项目 Main 的 `propose_memory` 新增允许省略 id 或传空字符串，修改和删除必须指定原 id。原会话确认后写入新版角色记忆库。旧 UUID 条目仍在原设置中编辑，知识库和工程 Agent 用 `M-legacy-` 只读引用，每次按角色权限和启用状态重新筛选。
 
 ## 先确定写到哪里
 
@@ -63,7 +71,7 @@ Git 工程在后台从完成的主会话回复和公开任务事件中提取知�
 
 ## 开发排查
 
-从[学习设置](../../../../apps/web/src/features/runtime/knowledge/settings.tsx)经 [Web 请求](../../../../apps/web/src/engine/knowledge.ts)到[工程知识路由](../../../../apps/service/src/engine/knowledge-routes.ts)。以下路径相对 `/api/v2/projects/:projectId`。
+从[学习设置](../../../../apps/web/src/features/runtime/knowledge/settings.tsx)经 [Web 请求](../../../../apps/web/src/engine/knowledge.ts)到[工程知识路由](../../../../apps/service/src/engine/knowledge-routes.ts)。以下路径相对工程入口 `/api/v2/projects/:projectId` 或工作台入口 `/api/workspace-knowledge/:scope`。工作台 `scope` 为项目 UUID 或 `ungrouped`。
 
 - **没有生成条目**。查 `GET /knowledge/status` 的 `settings.enabled`、`pending`、`running`、`failed`、`error`。队列空闲后查来源、过滤条件和冲突状态。队列成功消费也可能产生零条记录。
 - **模型学习暂停**。[知识模型](../../../../apps/service/src/engine/knowledge-model.ts)的 `local` 只接受回环连接，`configured` 可使用选定的远程连接。默认每日 30,000 Token 按本机日期合计提取与归纳，调用前检查，缺报用量按预留计预算。超过预算仍可处理本地结构化任务事件。主动问答独立计量。

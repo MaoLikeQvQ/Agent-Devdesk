@@ -145,6 +145,8 @@ pnpm build
 pnpm build:desktop --ci
 ```
 
+在 Apple Silicon Mac 上使用 Node.js 24 打包。默认命令先用 Tauri 构建应用，再从独立目录生成并校验只读 DMG，保留拖入「应用程序」的安装方式。产物位于 `apps/desktop/src-tauri/target/release/bundle/` 下的 `macos/` 和 `dmg/`。仅需应用时可运行 `pnpm build:desktop --ci --bundles app`。
+
 集成测试使用临时 Git 仓库及真实 OpenSpec CLI。验收记录按实际执行方式记录受控测试、浏览器操作和真实模型场景，桌面安装包需要单独核对启动和退出。详见 [验收记录](docs/agent-devdesk/live-acceptance.md)。
 
 [按模块查看开发文档](docs/agent-devdesk/README.md) · [能力与规格](docs/agent-devdesk/capability-map.md) · [产品与实施方案](docs/agent-devdesk/implementation-plan.md) · [验收记录](docs/agent-devdesk/live-acceptance.md)

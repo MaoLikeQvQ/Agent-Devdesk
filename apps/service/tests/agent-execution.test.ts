@@ -122,6 +122,68 @@ async function fixture(onRequest?: (body: string, response: import("node:http").
   } };
 }
 
+it("binds direct edits to the active Main input, changing modes without recreating the conversation", async () => {
+  const responses = [
+    anthropicToolResponse("session_create", { path: "view.css", content: ".arrow { opacity: 0; }" }),
+    anthropicTextResponse("已创建"),
+    anthropicToolResponse("session_edit", { path: "view.css", oldText: "0;", newText: "1;" }),
+    anthropicTextResponse("已修改"),
+  ];
+  const f = await fixture((_body, response) => {
+    response.writeHead(200, { "Content-Type": "text/event-stream" });
+    response.end(responses.shift() ?? anthropicTextResponse());
+  });
+  try {
+    f.config.workspacePolicy = { tools: () => ["read", "write", "edit"] };
+    const session = f.store.renameSession(f.store.sessions()[0]!.id, "会话编辑");
+    const base = "/api/projects/P-000000000001/sessions/" + session.id;
+    const edits = () => f.runtime.edits.state(session.id);
+    const file = join(f.config.project, "view.css");
+    const sent = await f.request(base + "/messages", { content: "新增箭头样式" });
+    expect(sent.statusCode).toBe(202);
+    await waitFor(() => !!edits().pending || !f.runtime.snapshot().busySessionIds.includes(session.id), 15000);
+    expect(edits().pending).toMatchObject({ kind: "create", path: "view.css" });
+    expect(await exists(file)).toBe(false);
+    expect((await f.request(base + "/edits", { action: "decide", id: edits().pending!.id, allow: true })).statusCode).toBe(200);
+    await waitFor(() => !f.runtime.snapshot().busySessionIds.includes(session.id), 15000);
+    expect(edits().runs[0]).toMatchObject({ messageId: sent.json().message.id, status: "completed" });
+    expect((await f.request(base + "/edits", { action: "mode", mode: "full" })).statusCode).toBe(200);
+    await f.request(base + "/messages", { content: "显示箭头" });
+    await waitFor(() => !f.runtime.snapshot().busySessionIds.includes(session.id), 15000);
+    expect(await readFile(file, "utf8")).toContain("opacity: 1");
+    expect(edits().runs).toHaveLength(2);
+    expect(f.store.listTasks()).toHaveLength(0);
+    expect((await f.request(base + "/edits", { action: "undo", runId: edits().runs[1].id, path: "view.css" })).statusCode).toBe(200);
+    expect(await readFile(file, "utf8")).toContain("opacity: 0");
+  } finally { await f.close(); }
+}, 50000);
+
+it("accepts a provider's empty create id and defers the actual write to the originating Main session", async () => {
+  const after = { role: "main", scope: "project", type: "fact", title: "项目约定", content: "使用 pnpm" };
+  const calls: string[] = [];
+  const f = await fixture((body, response) => {
+    calls.push(body);
+    response.writeHead(200, { "Content-Type": "text/event-stream" });
+    response.end(calls.length === 1
+      ? anthropicToolResponse("propose_memory", { operation: "create", id: "", after })
+      : anthropicTextResponse("请确认提案"));
+  });
+  try {
+    const session = f.store.renameSession(f.store.sessions()[0]!.id, "记忆提案");
+    const path = "/api/projects/P-000000000001/sessions/" + session.id;
+    expect((await f.request(path + "/messages", { content: "提议保存项目约定" })).statusCode).toBe(202);
+    await waitFor(() => !f.runtime.snapshot().busySessionIds.includes(session.id), 15_000);
+    const [proposal] = f.runtime.memory.pendingProposals(session.id);
+    expect(proposal).toMatchObject({ operation: "create", status: "pending", before: null, after });
+    expect(calls[1]).toContain(proposal.id);
+    expect(f.runtime.memory.search({ role: "main", q: "pnpm" })).toEqual([]);
+    const url = path + "/memory-proposals/" + proposal.id + "/decision";
+    expect((await f.request(url, { accept: true })).statusCode).toBe(200);
+    expect((await f.request(url, { accept: true })).statusCode).toBe(409);
+    expect(f.runtime.memory.search({ role: "main", q: "pnpm" })).toHaveLength(1);
+  } finally { await f.close(); }
+});
+
 it("keeps each successful SDK read even when the provider reuses its tool ID across turns", async () => {
   const f = await fixture();
   try {

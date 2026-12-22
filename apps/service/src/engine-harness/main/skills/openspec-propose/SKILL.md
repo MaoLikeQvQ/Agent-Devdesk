@@ -17,7 +17,7 @@ metadata:
 
 - 以范围卡的 `question.id` 为 `scopeId`，调用 `prepare_task_plan`。服务端从项目已提交的 OpenSpec 配置准备规划根，并通过 OpenSpec CLI 建好 change。
 - 使用返回的 `cwd`、`changeName`、`writeDirectory`。在该 `cwd` 运行 `openspec context --json`，以工具给出的草稿作为本次规划根。项目实现和测试来自原项目，提案工件写入会话草稿。
-- 同一范围内修订已存在的提案时，沿用已有 change 及规划根。同一范围有多个独立候选 Task 时，逐个准备和发布。范围发生实质变化时，先重新发布范围卡。
+- 同一范围内修订已存在的提案时，沿用已有 change 及规划根。一个交付目标只拟一份提案，把实现步骤、不同状态和检查写为待办。仅在已确认范围内有多个可单独交付和验收的成果时，逐个准备和发布。范围发生实质变化时，先重新发布范围卡。
 
 ## 按 schema 编写和核对工件
 

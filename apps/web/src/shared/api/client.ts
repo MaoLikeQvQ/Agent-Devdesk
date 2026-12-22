@@ -1,4 +1,4 @@
-import type { AttachmentUpload, ChatCandidate, FileDiff, MainLive, Task, TaskTrashRequest, TrashedTask } from '@agent-devdesk/contracts'
+import type { AttachmentUpload, RequestLogEntry, RequestLogSnapshot, ChatCandidate, FileDiff, MainLive, Task, TaskTrashRequest, TrashedTask } from '@agent-devdesk/contracts'
 import { createEngineApi } from '../../engine'
 import { desktop, type Connection } from '../platform/desktop'
 import { copy } from '../i18n/zh-CN'
@@ -64,6 +64,11 @@ export const api = {
   engine: createEngineApi((path, init) => request(path, init).then(checked)),
   modelPrice: (modelId: string, hostname: string, signal: AbortSignal) =>
     json<ModelPriceLookup>('/api/settings/model-price', { method: 'POST', body: JSON.stringify({ modelId, hostname }), signal }),
+  requestLogs: (summary: boolean, signal: AbortSignal) =>
+    json<RequestLogSnapshot>('/api/request-logs' + (summary ? '?summary=true' : ''), { signal, cache: 'no-store', redirect: 'error' }),
+  requestLogDetail: (id: string, signal: AbortSignal) =>
+    json<RequestLogEntry>('/api/request-logs/' + encodeURIComponent(id), { signal, cache: 'no-store', redirect: 'error' }),
+  setRequestLogs: (enabled: boolean) => send<RequestLogSnapshot>('/api/request-logs', { enabled }, 'PUT'),
   snapshot: (signal?: AbortSignal) => json<Snapshot>('/api/snapshot', { signal }),
   taskTrash: (signal?: AbortSignal) => json<TrashedTask[]>('/api/task-trash', { signal }),
   updateTaskTrash: (projectId: string, request: TaskTrashRequest) =>

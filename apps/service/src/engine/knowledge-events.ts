@@ -87,8 +87,10 @@ export function readEvents(store: Store, cursor: number, enabledAfter: number) {
   return { refs, next, more: rows.length === 64 };
 }
 
-function messageInput(store: Store, id: string): LearningInput | undefined {
-  const message = store.raw
+export type WorkspaceMessage = (id: string) => { content: string; sessionId: string; createdAt: string } | undefined;
+
+function messageInput(store: Store, id: string, workspace?: WorkspaceMessage): LearningInput | undefined {
+  const message = id.startsWith("workspace:") ? workspace?.(id) : store.raw
     .prepare<[string], { content: string; sessionId: string }>(
       `
     SELECT m.content,m.sessionId FROM messages m JOIN sessions s ON s.id=m.sessionId
@@ -212,13 +214,13 @@ function taskInput(store: Store, seq: number): LearningInput | undefined {
   };
 }
 
-export function readLearningInput(store: Store, ref: InputRef) {
-  return ref.type === "message" ? messageInput(store, ref.id) : taskInput(store, ref.seq);
+export function readLearningInput(store: Store, ref: InputRef, workspace?: WorkspaceMessage) {
+  return ref.type === "message" ? messageInput(store, ref.id, workspace) : taskInput(store, ref.seq);
 }
 
-export function currentSource(store: Store, source: KnowledgeSource) {
+export function currentSource(store: Store, source: KnowledgeSource, workspace?: WorkspaceMessage) {
   if (source.kind === "message") {
-    const live = messageInput(store, source.id)?.source;
+    const live = messageInput(store, source.id, workspace)?.source;
     return live?.sessionId === source.sessionId && live?.version === source.version;
   }
   if (source.kind !== "task") return true;

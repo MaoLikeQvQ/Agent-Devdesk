@@ -25,7 +25,7 @@ const spec = [
   "- **WHEN** a user opens the app", "- **THEN** the delivered result is visible", "",
 ].join("\n");
 
-async function fixture(expectFailure = false, askQuestion = false, mode: "normal" | "skip" | "tamper" | "configure" = "normal") {
+async function fixture(expectFailure = false, askQuestion = false, mode: "normal" | "skip" | "tamper" | "configure" | "retry-conflict" = "normal") {
   const root = await mkdtemp(join(tmpdir(), "agent-devdesk-test-"));
   const project = join(root, "site");
   const data = join(root, "data");
@@ -78,6 +78,19 @@ async function fixture(expectFailure = false, askQuestion = false, mode: "normal
       assert.match(input.prompt, /本批次自动化证据/);
       await finish.execute("done", { summary: "正式复验通过" }, signal, undefined, {} as never);
       return "完成复验";
+    }
+    if (input.writePaths?.length) {
+      assert.deepEqual(input.writePaths, ["index.html"]);
+      assert.ok(input.askUser);
+      assert.ok(!input.tools.includes("bash"));
+      assert.equal(input.leadTools, undefined);
+      const page = join(input.cwd, "index.html");
+      const conflict = await readFile(page, "utf8");
+      assert.match(conflict, /<<<<<<< /);
+      if (conflict.includes("Other change")) return "需要核对业务规则，保留冲突现场";
+      const retry = input.prompt.includes("上一版解决冲突后项目测试失败");
+      await writeFile(page, mode === "retry-conflict" && !retry ? "<header>latest header</header>" : "<main>Delivered with latest header</main>");
+      return "保留最新标题和任务内容";
     }
     const tools = input.leadTools!;
     assert.ok(tools);
@@ -493,7 +506,8 @@ test("a conflicting target leaves the candidate branch and both working director
     const response = await f.send("POST", "/api/tasks/" + id + "/actions", { action: "refresh", candidateSha: task.candidateSha, targetSha });
     assert.equal(response.statusCode, 200, response.body);
     const after = await f.wait(id);
-    assert.match(after.task.error!, /原候选已保留/);
+    assert.match(after.task.error!, /已尝试 3 次.*原候选和目标分支已保留/);
+    assert.equal(f.inputs.filter(input => input.writePaths?.length).length, 3);
     assert.equal(after.task.candidateSha, task.candidateSha);
     assert.equal(after.task.verificationId, task.verificationId);
     assert.equal(await git(task.worktree!, ["rev-parse", "HEAD"]), task.candidateSha);
@@ -1007,5 +1021,42 @@ test("a plain folder can draft and review without creating a repository or execu
     assert.equal(next.proposal.baseSha, await git(folder, ["rev-parse", "HEAD"]), next.error);
     assert.notEqual(next.proposal.id, proposal.id);
     assert.equal((await replan()).statusCode, 409);
+  } finally { await f.close(); }
+});
+
+for (const approval of ["auto", "human"] as const) test("conflict refresh binds a new verification to " + approval + " delivery", async () => {
+  const f = await fixture(false, false, approval === "auto" ? "retry-conflict" : "normal");
+  try {
+    const id = await f.prepare(async id => {
+      const task = f.store.task(id);
+      f.store.saveTask({ ...task, deliveryPolicy: { approval, evidenceRequired: true }, verification: "non_application",
+        previewCommand: undefined, browserSteps: undefined });
+      await writeFile(join(f.project, "index.html"), "<header>latest header</header>");
+      await git(f.project, ["-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-am", "update header"]);
+      await writeFile(join(f.project, "notes.txt"), "mine");
+    });
+    const initial = (await f.wait(id)).task;
+    const actions = "/api/tasks/" + id + "/actions";
+    if (approval === "human") {
+      assert.equal(initial.status, "ready", initial.error);
+      const request = { action: "merge", revision: initial.revision, candidateSha: initial.candidateSha,
+        verificationId: initial.verificationId, goalVersion: initial.goalVersion ?? 1 };
+      const response = await f.send("POST", actions, request);
+      assert.equal(response.statusCode, 200, response.body);
+      const next = (await f.wait(id)).task;
+      assert.equal(next.status, "ready", next.error);
+      assert.notEqual(next.candidateSha, initial.candidateSha);
+      assert.notEqual(next.verificationId, initial.verificationId);
+      assert.equal(next.mergeApproval, undefined);
+      assert.equal((await f.send("POST", actions, request)).statusCode, 409);
+      assert.equal(await readFile(join(f.project, "index.html"), "utf8"), "<header>latest header</header>");
+    } else {
+      assert.equal(initial.status, "delivered", initial.error);
+      assert.equal(initial.mergeApproval?.candidateSha, initial.mergeSha);
+      assert.equal(f.inputs.filter(input => input.writePaths?.length).length, 2);
+      assert.ok(f.store.checks(id).some(check => !check.success && check.sha !== initial.mergeSha));
+      assert.equal(await readFile(join(f.project, "index.html"), "utf8"), "<main>Delivered with latest header</main>");
+    }
+    assert.equal(await readFile(join(f.project, "notes.txt"), "utf8"), "mine");
   } finally { await f.close(); }
 });

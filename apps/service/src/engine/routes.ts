@@ -1,4 +1,5 @@
 import { browserResumeMessage } from "../browser/sessions.js";
+import { registerSessionEdits } from "../http/session-edits.js";
 import { registerPrototypeRoutes } from "./prototype-routes.js";
 import { registerKnowledgeRoutes } from "./knowledge-routes.js";
 import { registerMemoryRoutes } from "./memory-routes.js";
@@ -156,6 +157,7 @@ function registerDeliveryRoutes(app: FastifyInstance, allowedOrigins?: ReadonlyS
   });
 }
 export function registerRuntimeRoutes(app: FastifyInstance, projects: ProjectAccess, allowedOrigins?: ReadonlySet<string>) {
+  registerSessionEdits(app, "", request => projectRuntime(request).edits);
   registerPrototypeRoutes(app, projects);
   registerMemoryRoutes(app);
   registerKnowledgeRoutes(app);
@@ -241,6 +243,7 @@ export function registerRuntimeRoutes(app: FastifyInstance, projects: ProjectAcc
     const { archived } = archiveSessionInput.parse(request.body);
     const runtime = projectRuntime(request);
     const session = runtime.store.setSessionArchived(id, archived);
+    if (archived) runtime.edits.finish(id, "stopped");
     if (archived) await runtime.browsers.close(id);
     return session;
   });

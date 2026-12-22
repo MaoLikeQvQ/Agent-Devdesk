@@ -11,7 +11,7 @@ export function RoleChoice({ role, set }: { role: Role; set: (role: Role) => voi
 }
 
 export function Read<T>({ project, name, load, children }: {
-  project: EngineProject
+  project: { id: string; runtimeId?: string }
   name: string[]
   load: (signal: AbortSignal) => Promise<T>
   children: (data: T) => ReactNode

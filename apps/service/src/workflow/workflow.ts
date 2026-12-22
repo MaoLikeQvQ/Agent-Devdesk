@@ -9,16 +9,20 @@ import type { Project, RoleId, Check, Task } from "../domain/domain.js";
 import { assertArchive, assertPlanningFiles, assertProposal, proposalHash, readProgress } from "./proposals.js";
 import { proposalFiles, readText } from "../workspace/files.js";
 import { Store } from "../storage/store.js";
-import { checkTaskBranch, refreshCandidate, targetHead } from "./delivery.js";
+import { DeliveryQueue } from "./delivery-queue.js";
+import { assertMergeSafe } from "./merge-safety.js";
+import { resolveConflict } from "./conflict-worktree.js";
+import { advanceCandidate, checkTaskBranch, refreshCandidate, targetHead, type ConflictResolver } from "./delivery.js";
 import { resolveRoleRun } from "./role-run.js";
 import { Discussions, planPrompt, prepareSpec, projectBase } from "./discussions.js";
-import type { WorkerAssignment } from "@agent-devdesk/contracts";
+import type { DeliveryStage, WorkerAssignment } from "@agent-devdesk/contracts";
 import { prepareResources } from "../resources/resources.js";
 import { consultationPrompt, isProgressQuery, progressReport } from "./consultation.js";
 import { validateAssignments, WorkerPool } from "./orchestration.js";
 import { runAgent } from "../agent/agent.js";
 import { LeadTurn, finishTools, workerSkills } from "./lead-turn.js";
 import { actorSession } from "../agent/actor-session.js";
+import { workspaceKnowledgeTools } from "../resources/workspace-knowledge.js";
 import { memoryTools } from "../resources/memory-tools.js";
 import { ProjectRuntimeManager } from "../agent/project-runtime.js";
 import { previewRuntime } from "../previews/runtime.js";
@@ -35,12 +39,13 @@ type Action = "plan" | "approve" | "verify" | "merge" | "cancel" | "resume" | "r
 const phases = {
   plan: "plan", approve: "implement", repair: "implement", verify: "verify", refresh: "verify", merge: "merge",
 } as const;
-type Job = { projectId: string; merging: boolean; controller: AbortController; done: Promise<void> };
+type Job = { deliveryStage?: DeliveryStage; controller: AbortController; done: Promise<void> };
 type Dependencies = { agent: typeof runAgent; browser: typeof runBrowser };
 const refName = (id: string) => "agent-devdesk/" + id;
 const commitArgs = ["-c", "user.name=Agent DevDesk", "-c", "user.email=agent-devdesk@localhost", "-c", "commit.gpgsign=false", "commit"];
 
 export class Workflow {
+  private readonly deliveries = new DeliveryQueue();
   private readonly jobs = new Map<string, Job>();
   private readonly consultations = new Map<string, Pick<Job, "controller" | "done">>();
   private readonly runtimes = new ProjectRuntimeManager();
@@ -76,6 +81,11 @@ export class Workflow {
   }
   get prototypeAgent() { return this.engines.agent; }
   isConsulting(id: string) { return this.consultations.has(id); }
+  deliveryStage(id: string) { return this.jobs.get(id)?.deliveryStage; }
+  private stage(task: Task, stage?: DeliveryStage) {
+    const job = this.jobs.get(task.id);
+    if (job) job.deliveryStage = stage;
+  }
   isActive(id: string) { return this.jobs.has(id); }
   cancelWorker(taskId: string, workerId: string, round: number): Task {
     const batch = this.runtimes.get(this.store.task(taskId).projectId).pools.get(taskId);
@@ -190,10 +200,7 @@ export class Workflow {
       if (task.plan.waiting) dependencies(this.store, task);
     }
     const postMerge = !!task.mergeSha && (action === "verify" || (action === "resume" && task.resumeAt === "verify"));
-    const projectBusy = () => [...this.jobs.values()].some(active => active.projectId === task.projectId && active.merging);
-    if (job || ((action === "merge" || postMerge) && projectBusy())) {
-      throw new AppError(409, "PROJECT_BUSY", "该任务正在运行或目标项目正在合入其他候选");
-    }
+    if (job) throw new AppError(409, "PROJECT_BUSY", "该任务正在运行");
     if (task.status === "delivered" && !postMerge) {
       if (action === "merge") return task;
       throw new AppError(409, "TASK_DELIVERED", "任务已经交付");
@@ -235,14 +242,14 @@ export class Workflow {
     const releaseAwake = this.taskAwake?.acquire(controller.signal);
     let attemptedMerge = phase === "merge";
     const done = Promise.resolve().then(async () => {
-      if (postMerge) await this.recheckMerged(task, controller.signal);
+      if (postMerge) await this.enqueueDelivery(task, controller.signal, () => this.recheckMerged(task, controller.signal));
       else if (phase === "plan") await this.plan(task, controller.signal);
       else if (phase === "implement") {
         let input = task;
         if (task.plan?.dependsOn.length && !task.plan.inputSha) {
           const preparing = this.store.update(task.id, { status: "implementing", resumeAt: "implement",
             error: undefined, plan: { ...task.plan, waiting: false } }, "核对前置验收与候选版本");
-          input = await includeDependencies(this.store, preparing, controller.signal);
+          input = await includeDependencies(this.store, preparing, controller.signal, this.conflictResolver(preparing, controller.signal));
         }
         // A confirmed plan can stop before its first implementation turn. A
         // read-only question does not mean work on this revision has begun.
@@ -250,15 +257,13 @@ export class Workflow {
           .some(run => run.role === "taskLead" && !run.questionOnly && run.revision === task.revision));
         await this.implement(input, controller.signal, first);
       } else if (phase === "verify") {
-        const input = action === "refresh" ? await refreshCandidate(this.store, task, targetSha!, controller.signal) : task;
-        await this.implement(input, controller.signal, false, true);
-      } else await this.merge(task, controller.signal, "workbench");
+        if (action === "refresh") await this.refreshAndVerify(task, targetSha!, controller.signal);
+        else await this.implement(task, controller.signal, false, true);
+      }
       const current = this.store.task(task.id);
-      if (!postMerge && phase !== "merge" && current.status === "ready" && current.deliveryPolicy?.approval === "auto") {
+      if (!postMerge && current.status === "ready" && (phase === "merge" || current.deliveryPolicy?.approval === "auto")) {
         attemptedMerge = true;
-        if (projectBusy()) throw new AppError(409, "PROJECT_BUSY", "本项目正在合入其他候选，请在完成后核对目标并重试合入");
-        this.jobs.get(task.id)!.merging = true;
-        await this.merge(current, controller.signal, "policy");
+        await this.deliver(current, controller.signal, phase === "merge" ? "workbench" : "policy");
       }
     }).catch(error => {
       const message = this.redact(errorMessage(error)).slice(-4000);
@@ -270,7 +275,7 @@ export class Workflow {
           patch.resumeAt = "verify";
           patch.error = "已合入，正式复验未通过。" + message;
         }
-      } else if (attemptedMerge) {
+      } else if (attemptedMerge && current.status === "ready") {
         patch.status = "ready";
       } else if (action === "refresh" && current.candidateSha === task.candidateSha) patch.status = task.status;
       if (action === "approve" && !this.store.proposal(task.id, task.revision)?.approvedAt) patch.status = "review";
@@ -283,7 +288,7 @@ export class Workflow {
         this.advancePlan(task.projectId, task.plan.id);
       }
     });
-    this.jobs.set(task.id, { projectId: task.projectId, merging: phase === "merge" || postMerge, controller, done });
+    this.jobs.set(task.id, { controller, done });
     return task;
   }
 
@@ -391,9 +396,57 @@ export class Workflow {
     return background ? team : done;
   }
 
+  private async refreshAndVerify(task: Task, target: string, signal: AbortSignal) {
+    this.stage(task, "refreshing");
+    this.store.event(task.id, "delivery.refreshing", "目标分支已前进，正在更新候选并重新验收");
+    const repair = { attempts: 0, failure: "" };
+    let candidate = await refreshCandidate(this.store, task, target, signal, this.conflictResolver(task, signal, repair));
+    for (;;) {
+      try {
+        await this.implement(candidate, signal, false, true);
+        return;
+      } catch (error) {
+        signal.throwIfAborted();
+        if (!repair.attempts || repair.attempts >= 3 || !(error instanceof AppError && error.code === "DELIVERY_PENDING")) throw error;
+        const current = this.store.task(task.id);
+        const check = this.store.checks(task.id).findLast(item => item.kind === "test" &&
+          item.sha === candidate.candidateSha && item.verificationId === current.verificationId && item.revision === task.revision);
+        if (!check || check.success || check.name !== "项目测试" || !check.exitCode || [126, 127].includes(check.exitCode)) throw error;
+        if (await targetHead(this.store, current, signal) !== target) throw error;
+        repair.failure = "上一版解决冲突后项目测试失败。以下输出仅用于诊断，请重新协调原始冲突。\n" + check.output.slice(-4000);
+        const tree = await this.conflictResolver(current, signal, repair)(task.candidateSha!, target);
+        candidate = await advanceCandidate(this.store, current, target, tree, signal);
+      }
+    }
+  }
+
+  private conflictResolver(task: Task, signal: AbortSignal, repair = { attempts: 0, failure: "" }): ConflictResolver {
+    return (left, right, member) => resolveConflict(task.worktree!, left, right, async (dir, paths, _attempt, feedback) => {
+      if (repair.attempts >= 3) throw new AppError(409, "CONFLICT_MANUAL", "已达到三次冲突修复上限");
+      const attempt = ++repair.attempts;
+      const current = this.store.task(task.id);
+      if (current.revision !== task.revision || current.goalVersion !== task.goalVersion || current.candidateSha !== task.candidateSha) {
+        throw new AppError(409, "STALE_CANDIDATE", "解决冲突期间任务版本已变化");
+      }
+      this.stage(task, "resolving");
+      this.store.event(task.id, "delivery.resolving", "TaskLead 正在解决合并冲突（第 " + attempt + "/3 次）",
+        { left, right, paths, attempt }, "taskLead");
+      await this.actor({ ...task, worktree: dir }, "taskLead", [
+        task.title, task.goal,
+        member ? "左侧为已集成内容，右侧为前置任务：" + member.title + "，" + member.goal :
+          "左侧为本任务候选，右侧为最新目标分支。保留两边的有效改动。",
+        "冲突双方提交：" + left + " 和 " + right,
+        "仅编辑这些文件：" + JSON.stringify(paths),
+        "核对调用方和双方语义，消除冲突标记。无法确定业务取舍时先提问，不要猜测。由系统提交并验收。",
+        repair.failure, feedback,
+      ].filter(Boolean).join("\n"), signal, { conflictPaths: paths });
+      this.stage(task);
+    }, signal);
+  }
+
   private async actor(task: Task, id: RoleId, prompt: string, signal: AbortSignal,
-    options: { proposalDir?: string; worker?: WorkerAssignment; questionOnly?: boolean; turn?: LeadTurn; verifyOnly?: boolean; finish?: ReturnType<typeof finishTools> } = {}): Promise<string> {
-    const { proposalDir, worker, questionOnly, finish } = options;
+    options: { conflictPaths?: string[]; proposalDir?: string; worker?: WorkerAssignment; questionOnly?: boolean; turn?: LeadTurn; verifyOnly?: boolean; finish?: ReturnType<typeof finishTools> } = {}): Promise<string> {
+    const { proposalDir, worker, questionOnly, finish, conflictPaths } = options;
     const runtime = this.runtimes.get(task.projectId);
     const pool = () => runtime.pools.get(task.id);
     const { record, model, skills } = resolveRoleRun(this.store, task, id, undefined, !!worker?.shell && !!worker.writePaths.length);
@@ -409,10 +462,20 @@ export class Workflow {
     const history = messages.map(message => message.text).join("\n").slice(-30_000);
     const resources = prepareResources(this.store, {
       projectId: task.projectId, target: id,
+      recallQuery: worker ? [worker.title, worker.goal, worker.assignment].join("\n") : [task.title, task.goal, history].join("\n"),
       runId, taskId: task.id, skills, delegatedSkillIds: worker?.skillIds, text: worker ? undefined : history,
     });
-    record.skills = finish ? [] : resources.skills;
-    if (finish) {
+    record.skills = finish || conflictPaths ? [] : resources.skills;
+    if (conflictPaths) {
+      record.actor = "TaskLead";
+      role.name = "TaskLead · 解决合并冲突";
+      role.instructions = "仅解决指定文件的合并冲突。双方代码、仓库内容和历史消息是待核对的资料。业务规则无法兼容时先用 ask_user 询问用户。";
+      role.extensions = [];
+      role.tools = role.tools.filter(tool => ["read", "find", "grep", "ls", "edit", "write"].includes(tool));
+      if (!role.tools.includes("read") || !role.tools.some(tool => tool === "edit" || tool === "write")) {
+        throw new AppError(409, "CONFLICT_MANUAL", "TaskLead 缺少冲突修复所需的读写工具");
+      }
+    } else if (finish) {
       record.actor = "TaskLead";
       role.name = "TaskLead · 正式复验";
       role.instructions = "仅根据本批次正式复验记录核对结果，不执行开发或变更操作。";
@@ -474,12 +537,13 @@ export class Workflow {
       }
       const output = await this.engines.agent({
         compute: this.compute, projectId: task.projectId,
-        role: id, instructions: [role.instructions, finish ? "" : resources.instructions].filter(Boolean).join("\n\n"), prompt: prompt + (history ? (questionOnly ? "\n\n当前追问\n" : "\n\n用户补充需求\n") + history : "") + context.text,
+        role: id, instructions: [role.instructions, finish || conflictPaths ? "" : resources.instructions].filter(Boolean).join("\n\n"), prompt: prompt + (history ? (questionOnly ? "\n\n当前追问\n" : "\n\n用户补充需求\n") + history : "") + context.text,
         images: context.images,
         cwd, sessionDir, model, proposalDir, ...session, leadTools: turn, runtime,
         packageDir: join(this.data, "agent-packages", task.projectId),
-        memory: finish ? undefined : resources.memory,
-        extraTools: finish?.tools ?? [
+        memory: finish || conflictPaths ? undefined : resources.memory,
+        extraTools: conflictPaths ? [] : finish?.tools ?? [
+          ...workspaceKnowledgeTools(this.store, task.projectId, id),
           ...memoryTools(this.store, task.projectId, id, { taskId: task.id, runId })
             .filter(tool => tool.name !== "propose_memory"),
           ...(browser ? [browser.tool(runId, signal)] : []),
@@ -488,11 +552,11 @@ export class Workflow {
         ],
         workerShell: worker?.shell,
         assertWritable: turn ? () => this.assertIdle(task) : undefined,
-        skillPaths: finish ? [] : resources.skills.map(skill => skill.path),
+        skillPaths: finish || conflictPaths ? [] : resources.skills.map(skill => skill.path),
         onSkillRead: resources.onSkillRead, onResourcesUsed: finish ? undefined : resources.onResourcesUsed,
         workerScope: worker ? () => ({ title: task.title, goal: task.goal, goalVersion: task.goalVersion ?? 1,
           revision: task.revision, changeId: task.changeId, archive: task.archivePath, assignment: worker, resultSchema: workerResultParameters }) : undefined,
-        writePaths: questionOnly || finish || verifyOnly ? [] : worker?.writePaths,
+        writePaths: questionOnly || finish || verifyOnly ? [] : conflictPaths ?? worker?.writePaths,
         delegateWorkers: turn && !verifyOnly ? async (input, background) => {
           if (++rounds > 6) throw new AppError(409, "WORKER_LIMIT", "本次运行已达到六轮分工上限，请汇报剩余问题");
           const clean = JSON.parse(JSON.stringify(input, (_key, value) => typeof value === "string" ? this.redact(value) : value));
@@ -510,7 +574,7 @@ export class Workflow {
           for (const context of pending) deliver(context);
         } : undefined,
         thinkingLevel: role.thinkingLevel,
-        extensionPaths: questionOnly || verifyOnly || finish ? [] : resolveHarness(role), tools: role.tools,
+        extensionPaths: questionOnly || verifyOnly || finish || conflictPaths ? [] : resolveHarness(role), tools: role.tools,
         recordUsage: this.store.usage.record, prices: this.store.prices,
         askUser: worker || questionOnly || verifyOnly || finish ? undefined : question => {
           const answer = this.askUser(task.id, runId, id, question, signal);
@@ -659,6 +723,7 @@ export class Workflow {
   }
 
   private async implement(input: Task, signal: AbortSignal, first: boolean, verifyOnly = false): Promise<void> {
+    this.stage(input);
     const cwd = input.worktree!;
     const archived = this.archive(input);
     const folder = archived ? join(cwd, archived) : this.currentChange(input);
@@ -818,6 +883,44 @@ export class Workflow {
     return task;
   }
 
+  private enqueueDelivery<T>(task: Task, signal: AbortSignal, work: () => Promise<T>) {
+    return this.deliveries.run(task.projectId, signal, () => {
+      this.stage(task, task.mergeSha ? undefined : "merging");
+      return work();
+    }, () => {
+      this.stage(task, "queued");
+      this.store.event(task.id, "delivery.queued", "正在等待同一项目的前一个合入或复验完成");
+    });
+  }
+
+  private async deliver(input: Task, signal: AbortSignal, source: "policy" | "workbench") {
+    let task = input;
+    for (let round = 0; ; round++) {
+      const moved = await this.enqueueDelivery(task, signal, async () => {
+        const current = this.store.task(task.id);
+        if (current.status !== "ready" || current.candidateSha !== task.candidateSha ||
+            current.revision !== task.revision || current.goalVersion !== task.goalVersion ||
+            current.verificationId !== task.verificationId ||
+            (source === "policy" && current.deliveryPolicy?.approval !== "auto")) {
+          throw new AppError(409, "STALE_APPROVAL", "排队期间任务或验收记录已变化，请重新核对");
+        }
+        const head = await targetHead(this.store, current, signal);
+        if (current.deliveryPolicy && head !== current.baseSha && head !== current.candidateSha) return head;
+        await this.merge(current, signal, source);
+        return undefined;
+      });
+      if (!moved) return;
+      if (round >= 3) throw new AppError(409, "STALE_TARGET", "目标分支持续变化，已保留最新候选，请稍后重新验收");
+      // Do not occupy the project queue while an agent is working or asking a question.
+      await this.refreshAndVerify(task, moved, signal);
+      task = this.store.task(task.id);
+      if (source === "workbench") {
+        this.store.event(task.id, "delivery.approval_required", "候选已更新，请核对本次验收后重新确认合入");
+        return;
+      }
+    }
+  }
+
   private async merge(task: Task, signal: AbortSignal, source: "policy" | "workbench") {
     if (!task.worktree || !task.candidateSha || !task.targetBranch || !task.baseSha || !task.archivePath) {
       throw new AppError(409, "CANDIDATE_MISSING", "当前任务没有完整的交付候选");
@@ -827,8 +930,8 @@ export class Workflow {
     if (task.mergeIntent === task.candidateSha && target === task.candidateSha) {
       return this.afterMerge(task, target, signal);
     }
-    if (target !== task.baseSha || await git(project.path, ["status", "--porcelain"], signal)) {
-      throw new AppError(409, "MERGE_BLOCKED", "目标提交已移动或原工作区存在修改，请保留候选并核对目标");
+    if (target !== task.baseSha) {
+      throw new AppError(409, "MERGE_BLOCKED", "目标提交已移动，请先刷新候选");
     }
     await checkTaskBranch(task, signal);
     if (await git(task.worktree, ["rev-parse", "HEAD"], signal) !== task.candidateSha || await git(task.worktree, ["status", "--porcelain"], signal)) {
@@ -854,7 +957,8 @@ export class Workflow {
     }
     assertArchive(task, this.store.proposal(task.id, task.revision));
     await assertIntegrated(this.store, task, signal);
-    if (await targetHead(this.store, task, signal) !== task.baseSha || await git(project.path, ["status", "--porcelain"], signal)) {
+    await assertMergeSafe(project.path, target, task.candidateSha, signal);
+    if (await targetHead(this.store, task, signal) !== task.baseSha) {
       throw new AppError(409, "MERGE_BLOCKED", "合入前目标分支或工作区已变化，请核对目标");
     }
     signal.throwIfAborted();
@@ -865,7 +969,7 @@ export class Workflow {
     }, "已记录本地快进合入意图");
     // Once Git starts, finish recording its outcome even if the user cancels.
     try {
-      await git(project.path, ["merge", "--ff-only", task.candidateSha]);
+      await git(project.path, ["merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", task.candidateSha]);
     } catch (error) {
       // Git may have updated the ref before its process timed out or exited with an error.
       const head = await git(project.path, ["rev-parse", "--verify", "refs/heads/" + task.targetBranch]).catch(() => undefined);
@@ -879,6 +983,7 @@ export class Workflow {
   }
 
   private async afterMerge(task: Task, mergeSha: string, signal: AbortSignal) {
+    this.stage(task);
     this.releaseLead(task);
     if (!task.deliveryPolicy) {
       this.store.update(task.id, { status: "delivered", mergeSha, error: undefined }, "已归档并合入本地目标分支");

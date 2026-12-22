@@ -1,0 +1,21 @@
+.kb-panel.kb-settings {
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+}
+.kb-settings > header.kb-row { justify-content: flex-start; }
+.kb-settings > header.kb-row .rt-SelectTrigger {
+  flex: 1 1 180px;
+  max-width: 100%;
+}
+.kb-settings > header.kb-row .rt-IconButton { margin-inline-start: auto; }
+.kb-settings h2 { font-size: 14px; }
+.kb-settings .kb-fields > div > label + small { margin: var(--space-1) 0 0 var(--space-6); }
+.kb-settings .form-field > * { min-width: 0; max-width: 100%; }
+.kb-settings .kb-fields > label:not(.form-field) {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+}
+.kb-settings .kb-fields > label:not(.form-field) .rt-CheckboxRoot { margin-block-start: var(--space-1); }

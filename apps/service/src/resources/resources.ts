@@ -9,6 +9,9 @@ import type { Store } from '../storage/store.js'
 import { readText } from '../workspace/files.js'
 import { MemoryContext } from './memory-context.js'
 import { registerSkillRoutes } from './skills.js'
+import { workspaceProposal, type ProposalLink } from './workspace-proposal.js'
+import type { MemoryProposal as EngineProposal } from '@agent-devdesk/contracts/engine/memory.js'
+import type { MemoryService } from '../engine/memory.js'
 
 const target = z.enum(['main', 'taskLead', 'worker'])
 const scope = z.object({ projectId: z.string().uuid().nullable(), target })
@@ -67,6 +70,14 @@ export function visibleMemories(store: Store, input: Scope, profile: AgentHarnes
   ].filter(entry => entry.enabled)
 }
 
+export function roleMemoryEntry(entry: MemoryEntry): import('@agent-devdesk/contracts/engine/memory.js').MemoryEntry {
+  return {
+    id: entry.id, title: entry.title, version: entry.version, content: entry.content, type: entry.category,
+    role: entry.target, scope: entry.projectId ? 'project' : 'global',
+    createdAt: entry.createdAt ?? '', updatedAt: entry.updatedAt ?? '',
+  }
+}
+
 export function registerResourceRoutes(app: FastifyInstance, store: Store, data: string) {
   registerSkillRoutes(app, store, data)
   function validate(input: Scope) {
@@ -75,31 +86,53 @@ export function registerResourceRoutes(app: FastifyInstance, store: Store, data:
   }
   function validateSession(projectId: string, sessionId: string) {
     const session = store.session(sessionId)
-    if (session.projectId !== projectId || session.target !== 'main') {
+    if ((session.projectId ?? 'ungrouped') !== projectId || session.target !== 'main') {
       throw new AppError(403, 'MEMORY_FORBIDDEN', '请在原主会话操作')
     }
   }
   function withAvailability(items: ResourceUse[]) {
     const check = store.db.prepare("SELECT 1 FROM records WHERE kind='memory' AND id=? AND owner=?")
+    // Every request is scoped to one project. Only open the service for
+    // receipts that actually refer to the new memory or knowledge store.
+    let service: MemoryService | undefined
     return items.map(item => {
       const source = item.memory ?? item.summary
+      if (source && (source.id.startsWith('K') || source.id.startsWith('M-'))) {
+        service ??= store.workspaceMemory?.(item.projectId === 'ungrouped' ? null : item.projectId)
+        if (source.id.startsWith('K'))
+          return { ...item, available: !!service?.knowledge?.hasSource(source.id, source.version) }
+        try {
+          const entry = service?.get(source.id)
+          return { ...item, available: entry?.role === source.target && entry.scope === (source.projectId ? 'project' : 'global') }
+        } catch (error) {
+          if (!(error instanceof AppError && error.code === 'MEMORY_NOT_FOUND')) throw error
+          return { ...item, available: false }
+        }
+      }
       return source ? { ...item, available: !!check.get(source.id, owner(source)) } : item
     })
   }
   app.get('/api/sessions/:id/memory', (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params)
-    const { projectId } = z.object({ projectId: z.string().uuid() }).strict().parse(request.query)
+    const { projectId } = z.object({ projectId: z.union([z.string().uuid(), z.literal('ungrouped')]) }).strict().parse(request.query)
     validateSession(projectId, id)
     reply.header('Cache-Control', 'no-store')
     const key = owner({ projectId, target: 'main' })
-    const rows = store.db.prepare(`SELECT kind, body FROM records WHERE kind IN ('memoryProposal','resourceUse')
+    const rows = store.db.prepare(`SELECT kind, body FROM records WHERE kind IN ('memoryProposal','memoryProposalLink','resourceUse')
       AND owner=? AND json_extract(body,'$.sessionId')=? ORDER BY rowid DESC`).all(key, id) as { kind: string; body: string }[]
     const proposals: MemoryProposal[] = []
     const usage: ResourceUse[] = []
+    let pending: Map<string, EngineProposal> | undefined
     for (const row of rows) {
       if (row.kind === 'memoryProposal') {
         const item = JSON.parse(row.body) as MemoryProposal
         if (item.status === 'pending' && item.expiresAt && Date.parse(item.expiresAt) > Date.now()) proposals.push(item)
+      } else if (row.kind === 'memoryProposalLink') {
+        const link = JSON.parse(row.body) as ProposalLink
+        if (projectId === 'ungrouped' || link.projectId !== projectId || link.sessionId !== id || Date.parse(link.expiresAt) <= Date.now()) continue
+        pending ??= new Map(store.workspaceMemory?.(projectId)?.pendingProposals(id).map(item => [item.id, item]))
+        const item = pending.get(link.id)
+        if (item) proposals.push(workspaceProposal(link, item))
       } else {
         const item = JSON.parse(row.body) as ResourceUse
         if (item.memory || item.summary || item.collection) usage.push(item)
@@ -140,9 +173,31 @@ export function registerResourceRoutes(app: FastifyInstance, store: Store, data:
   })
   app.post('/api/resources/memory/review', request => store.db.transaction(() => {
     const input = scope.extend({
-      projectId: z.string().uuid(), sessionId: z.string().uuid().optional(), id: z.string().uuid(), decision: z.enum(['accepted', 'rejected']),
+      projectId: z.string().uuid(), sessionId: z.string().uuid().optional(),
+      id: z.union([z.string().uuid(), z.string().regex(/^MP-[0-9a-f-]{36}$/)]), decision: z.enum(['accepted', 'rejected']),
     }).strict().parse(request.body)
     const key = validate(input)
+    if (input.id.startsWith('MP-')) {
+      const row = store.db.prepare("SELECT body FROM records WHERE kind='memoryProposalLink' AND owner=? AND id=?")
+        .get(key, input.id) as { body: string } | undefined
+      const link: ProposalLink | undefined = row && JSON.parse(row.body)
+      if (!link || input.target !== 'main' || link.sessionId !== input.sessionId || link.projectId !== input.projectId ||
+          !(Date.parse(link.expiresAt) > Date.now()))
+        throw new AppError(409, 'PROPOSAL_CHANGED', '提议已过期或不属于此会话')
+      validateSession(input.projectId, link.sessionId)
+      const service = store.workspaceMemory?.(input.projectId)
+      if (!service) throw new AppError(409, 'MEMORY_UNAVAILABLE', '当前项目记忆暂不可用，请稍后重试')
+      const proposal = service.proposal(link.id)
+      const accept = input.decision === 'accepted'
+      if (accept) {
+        const profile = effectiveHarness(store, input)
+        const entry = proposal.after ?? proposal.before
+        if (!(entry?.scope === 'global' ? profile.globalMemory : profile.projectMemory))
+          throw new AppError(403, 'MEMORY_DISABLED', '该范围已关闭记忆')
+      }
+      service.decide(link.id, link.sessionId, accept)
+      return { ...workspaceProposal(link, proposal), status: input.decision, reviewedAt: now() }
+    }
     const row = store.db.prepare("SELECT body FROM records WHERE kind='memoryProposal' AND owner=? AND id=?")
       .get(key, input.id) as { body: string } | undefined
     const proposal: MemoryProposal | undefined = row && JSON.parse(row.body)
@@ -187,6 +242,7 @@ type Input = {
   taskId?: string
   skills: Skill[]
   text?: string
+  recallQuery?: string
   references?: ChatReference[]
   delegatedSkillIds?: string[]
 }
@@ -255,8 +311,18 @@ export function prepareResources(store: Store, input: Input) {
   }
   return {
     skills,
-    memory: new MemoryContext(store, { projectId, target, taskId, runId, sessionId }, () =>
-      visibleMemories(store, input, effectiveHarness(store, input))),
+    memory: new MemoryContext(store, { projectId, target, taskId, runId, sessionId }, () => {
+      const current = effectiveHarness(store, input)
+      const entries = visibleMemories(store, input, current)
+      const engine = store.workspaceMemory?.(projectId)
+      if (!engine) return entries
+      // The workspace task id belongs to a different scheduler. Its messages
+      // can select project knowledge, never an engine task's private records.
+      return engine.selectForRequest(target, input.recallQuery ?? input.text, undefined, {
+        projectMemory: current.projectMemory, globalMemory: current.globalMemory,
+        legacy: entries.map(roleMemoryEntry),
+      })
+    }),
     instructions: blocks.join('\n\n'),
     onResourcesUsed() {
       store.db.transaction(() => queue.forEach(record))()

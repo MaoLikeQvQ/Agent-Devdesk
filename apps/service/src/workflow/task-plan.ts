@@ -2,7 +2,8 @@ import { z } from "zod";
 import type { PlanItem, Task, TaskScope } from "@agent-devdesk/contracts";
 import { AppError, TaskInput } from "../domain/domain.js";
 import type { Store } from "../storage/store.js";
-import { git, run } from "../workspace/commands.js";
+import { integrationTree, type ConflictResolver } from "./delivery.js";
+import { git } from "../workspace/commands.js";
 import { assertArchive, assertPlanningFiles, assertProposal } from "./proposals.js";
 import { requiredChecks } from "./review-evidence.js";
 import { join } from "node:path";
@@ -13,13 +14,22 @@ const scopeItem = TaskInput.pick({ title: true, goal: true }).extend({
 });
 const key = z.string().regex(/^[a-zA-Z0-9_-]{1,48}$/);
 const scope = scopeItem.extend({
-  tasks: z.array(scopeItem.extend({ key, dependsOn: z.array(key).max(7) })).min(2).max(8).optional(),
+  tasks: z.array(scopeItem.extend({
+    key,
+    dependsOn: z.array(key).max(7),
+    independentOutcome: z.string().trim().min(1).max(1000)
+      .describe("单独交付这一项后用户能获得什么。属于同一个交互或同一成果的不同步骤时，请合并为一个任务并省略 tasks。"),
+  })).min(2).max(8).optional().describe("仅用于多个可分别交付和验收的成果。一个目标默认省略 tasks。"),
 });
 export const scopeParameters = z.toJSONSchema(scope);
 
+function outcomeKey(value: string) {
+  return value.normalize("NFKC").toLowerCase().replace(/\s+/gu, "").replace(/[。.!?]+$/u, "");
+}
+
 export function parseScope(input: unknown): Omit<TaskScope, "id"> {
   const result = scope.safeParse(input);
-  if (!result.success) throw new Error("请提供开发标题、目标和可验证的验收条件。独立子任务需提供 key 和 dependsOn，共 2 至 8 项");
+  if (!result.success) throw new Error("请提供开发标题、目标和可验证的验收条件。单一目标省略 tasks。多个独立成果需提供 key、independentOutcome 和 dependsOn，共 2 至 8 项");
   const tasks = result.data.tasks;
   if (!tasks) return result.data;
   const remaining = new Set(tasks.map(item => item.key));
@@ -31,13 +41,21 @@ export function parseScope(input: unknown): Omit<TaskScope, "id"> {
     resolved.add(next.key);
     remaining.delete(next.key);
   }
+  const outcomes = new Set<string>();
+  for (const task of tasks) {
+    const outcome = outcomeKey(task.independentOutcome);
+    if (!outcome || outcomes.has(outcome)) {
+      throw new Error("各子任务必须有不同的独立交付成果。请合并同一成果的步骤并保留所有验收条件，只有一个目标时省略 tasks。");
+    }
+    outcomes.add(outcome);
+  }
   if (tasks.some(item => item.verification !== "non_application")) result.data.verification = "web";
   return result.data;
 }
 
 export function planContext(scope: TaskScope, item?: PlanItem) {
   if (!scope.tasks) return "";
-  const graph = scope.tasks.map(({ key, title, dependsOn }) => ({ key, title, dependsOn }));
+  const graph = scope.tasks.map(({ key, title, independentOutcome, dependsOn }) => ({ key, title, independentOutcome, dependsOn }));
   return "\n方案：" + scope.title + "，任务关系：" + JSON.stringify(graph) +
     (item ? "\n仅规划 " + item.key + " 的独立实现与验收，前置候选由系统纳入工作树。"
       : "\n这是集成任务。所有前置候选由系统纳入工作树，仅规划接口联调、集成修复和整体验收，不重复子任务。") +
@@ -71,7 +89,7 @@ async function assertContains(cwd: string, head: string, inputs: Task[], signal:
 
 // Keep the intent until the caller records the start of implementation. A restart
 // between Git and SQLite can then recognize our exact fast-forward.
-export async function includeDependencies(store: Store, task: Task, signal: AbortSignal) {
+export async function includeDependencies(store: Store, task: Task, signal: AbortSignal, resolve?: ConflictResolver) {
   const plan = task.plan!;
   const cwd = task.worktree!;
   const inputs = dependencies(store, task);
@@ -97,16 +115,15 @@ export async function includeDependencies(store: Store, task: Task, signal: Abor
       head = sha;
       continue;
     }
-    const merged = await run("git", ["merge-tree", "--write-tree", head, sha], { cwd, signal });
-    if (merged.code !== 0) throw new AppError(409, "PLAN_CONFLICT", "前置候选集成冲突，原候选和目标分支已保留。\n" + merged.output.slice(-2000));
+    const tree = await integrationTree(cwd, head, sha, signal, resolve, member);
     head = await git(cwd, ["-c", "user.name=Agent DevDesk", "-c", "user.email=agent-devdesk@localhost",
-      "commit-tree", merged.output.split("\n")[0], "-p", head, "-p", sha, "-m", "Integrate " + member.id], signal);
+      "commit-tree", tree, "-p", head, "-p", sha, "-m", "Integrate " + member.id], signal);
   }
   await assertPlanningFiles(task, signal);
   signal.throwIfAborted();
   if (head !== task.baseSha) {
     store.update(task.id, { plan: { ...plan, inputIntent: head } }, "已记录待纳入的前置候选");
-    await git(cwd, ["merge", "--ff-only", head]);
+    await git(cwd, ["merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", head]);
   }
   return prepared(head);
 }

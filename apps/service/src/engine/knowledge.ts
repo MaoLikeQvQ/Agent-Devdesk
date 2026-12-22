@@ -82,6 +82,7 @@ export class KnowledgeService {
   readonly documents: KnowledgeDocuments;
   readonly learning: KnowledgeLearning;
   readonly model: KnowledgeModel;
+  private readonly workspaceMessage: ServerConfig["workspaceMessage"];
   private settings: KnowledgeSettings;
   private policy = new AbortController();
   private readonly stop = new AbortController();
@@ -93,9 +94,10 @@ export class KnowledgeService {
   constructor(
     config: ServerConfig,
     private store: Store,
-    factory: AgentFactory,
+    factory: Pick<AgentFactory, "modelSettingsStore" | "modelTransport" | "config">,
     private memory: MemoryService,
   ) {
+    this.workspaceMessage = config.workspaceMessage;
     const db = new Database(join(config.dataDir, "knowledge.sqlite"));
     try {
       db.pragma("journal_mode = WAL");
@@ -110,7 +112,7 @@ export class KnowledgeService {
         save: (item, source, roles) => this.save(item, source, roles),
         extract: (text, signal) => this.model.extract(text, this.settings, signal),
         summarize: (topic, roles, taskId, signal) => this.summarize(topic, roles, taskId, signal),
-      });
+      }, config.workspaceMessage);
       this.reconcileLearnedStatements();
       this.pauseDue();
       this.learning.start();
@@ -369,7 +371,7 @@ export class KnowledgeService {
       const roles: Role[] = reader ? [reader.role] : ["main", "taskLead", "worker"];
       for (const role of roles) {
         const phrases = [...new Set([query.q, ...tokens.original.slice(0, 4), ...tokens.topics])];
-        const matches = new Map(phrases.flatMap((q) => this.memory.search({ role, q })).map((m) => [m.id, m])).values();
+        const matches = new Map(phrases.flatMap((q) => this.memory.search({ role, q }, true)).map((m) => [m.id, m])).values();
         for (const match of matches) {
           if (query.kind && query.kind !== match.type) continue;
           const entry = this.memory.get(match.id);
@@ -539,6 +541,12 @@ export class KnowledgeService {
       this.index.edited(older.id) ||
       this.index.edited(newer.id)
     ) return false;
+    if (newer.source.id.startsWith("workspace:") || older.source.id.startsWith("workspace:")) {
+      const createdAt = (id: string) => id.startsWith("workspace:") ? this.workspaceMessage?.(id)?.createdAt
+        : this.store.raw.prepare<[string], { createdAt: string }>("SELECT createdAt FROM messages WHERE id=?").get(id)?.createdAt;
+      const a = createdAt(newer.source.id), b = createdAt(older.source.id);
+      return !!a && !!b && a > b;
+    }
     return !!this.store.raw
       .prepare(
         "SELECT 1 FROM messages older JOIN messages newer ON newer.rowid>older.rowid WHERE older.id=? AND newer.id=?",

@@ -2,7 +2,30 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { KnowledgeHit, KnowledgeMutation, KnowledgeQuery } from '@agent-devdesk/contracts/engine/knowledge.js'
 import { createEngineApi } from '../src/engine/index'
+import { graphLayout, graphLinks, graphNode, summarizeMemories, type GraphEntry } from '../src/features/knowledge/graph'
 import { canPublishExperience, localTime, parseSchedule } from '../src/features/runtime/knowledge/lifecycle'
+
+test('workspace knowledge scopes never start an engine or send an ungrouped query to a project', async () => {
+  const calls: { path: string; init: RequestInit }[] = []
+  const api = createEngineApi(async (path, init = {}) => {
+    calls.push({ path, init })
+    return new Response('{}')
+  })
+  const { signal } = new AbortController()
+  const q = { q: '回复偏好', view: 'user' as const }
+  await api.workspaceKnowledge(null).status(signal)
+  await api.workspaceKnowledge(null).search(q, signal)
+  await api.workspaceKnowledge('project-a').search(q, signal)
+  await api.workspaceKnowledge('project-b').ask(q, signal)
+  assert.deepEqual(calls.map(call => call.path), [
+    '/api/workspace-knowledge/ungrouped/knowledge/status',
+    '/api/workspace-knowledge/ungrouped/knowledge/search',
+    '/api/workspace-knowledge/project-a/knowledge/search',
+    '/api/workspace-knowledge/project-b/knowledge/ask',
+  ])
+  assert.ok(calls.every(({ init }) => init.signal === signal))
+  assert.ok(calls.slice(1).every(({ init }) => init.method === 'POST' && init.body === JSON.stringify(q)))
+})
 
 test('knowledge lookups are project-scoped, cancellable, and keep query text out of URLs', async () => {
   const calls: { path: string; init: RequestInit }[] = []
@@ -69,4 +92,57 @@ test('only an active, recorded task check can offer reusable project experience'
   assert.equal(canPublishExperience({ ...item, outcome: 'unknown' }), false)
   assert.equal(canPublishExperience({ ...item, source: { ...item.source, attemptId: 'merge:1' } }), false)
   assert.equal(canPublishExperience({ ...item, source: { ...item.source, taskId: undefined } }), false)
+})
+
+test('graph preserves the memory horizon and links related entries in both directions', () => {
+  const fact: GraphEntry = { id: 'a', title: '发布', content: '桌面构建', category: 'fact', enabled: true }
+  const a = graphNode(fact)
+  const b = graphNode({ ...fact, id: 'b', category: 'procedure' })
+  const c = graphNode({ ...fact, id: 'c', category: 'decision', content: '主题配色' })
+  assert.equal(a.horizon, 'short')
+  assert.equal(graphNode(fact, 2).horizon, 'long')
+  assert.equal(b.horizon, 'long')
+  const { edges, neighbors } = graphLinks([a, b, c])
+  assert.deepEqual(edges, [{ from: 'a', to: 'b' }])
+  assert.deepEqual(neighbors.get('a'), [{ node: b, sharedContext: true }])
+  assert.deepEqual(neighbors.get('b'), [{ node: a, sharedContext: true }])
+})
+
+test('dense graphs keep labels and the overflow action apart and prioritize selected matches', () => {
+  const nodes = Array.from({ length: 80 }, (_, i) => graphNode({
+    id: String(i), title: '长标题'.repeat(30), content: '', enabled: true, category: i % 2 ? 'procedure' : 'fact',
+  }))
+  const matches = new Set(['72', '73'])
+  for (const [width, height] of [[330, 340], [720, 480], [1440, 860]]) {
+    const { positions, labelWidth, hiddenCount } = graphLayout(nodes, width, height, { showOverflow: true })
+    assert.ok(hiddenCount > 0)
+    assert.equal(positions.size + hiddenCount, nodes.length)
+    const points = [...positions.values()]
+    for (const [i, { x, y }] of points.entries()) {
+      assert.ok(x >= labelWidth / 2 && x <= width - labelWidth / 2)
+      assert.ok(y >= 16 && y <= height - 36 - 16)
+      assert.ok(points.slice(i + 1).every(p => Math.abs(p.x - x) >= labelWidth || Math.abs(p.y - y) >= 31))
+    }
+    const filtered = graphLayout(nodes, width, height, { selectedId: '79', matches, showOverflow: true })
+    assert.equal(filtered.hiddenCount, 0)
+    assert.ok(['79', ...matches].every(id => filtered.positions.has(id)))
+  }
+  assert.equal(graphLayout(nodes, 0, 0).positions.size, 0)
+})
+
+test('local summaries keep relevant source sentences per project and exclude disabled advice', () => {
+  const note: GraphEntry = {
+    id: 'a', projectId: 'p1', category: 'procedure', enabled: true,
+    title: '开发步骤', content: '安装依赖。发布前验证桌面应用能否启动。完成归档。',
+  }
+  const summary = summarizeMemories([
+    note, { ...note, id: 'duplicate' }, { ...note, id: 'b', projectId: 'p2' },
+    { ...note, id: 'c', enabled: false, content: '发布前跳过检查。' },
+    { ...note, id: 'd', category: 'preference', content: '发布前优先说明结论。' },
+  ], '发布前需要验证什么？')
+  assert.deepEqual(summary.map(({ entry, text, actionable }) => [entry.id, text, actionable]), [
+    ['a', '发布前验证桌面应用能否启动。', true],
+    ['b', '发布前验证桌面应用能否启动。', true],
+    ['d', '发布前优先说明结论。', false],
+  ])
 })

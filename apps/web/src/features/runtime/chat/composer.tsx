@@ -1,7 +1,7 @@
 import { Button, DropdownMenu } from '@radix-ui/themes'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronDown } from 'lucide-react'
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import type { ChatSession, Snapshot } from '@agent-devdesk/contracts/engine/contracts.js'
 import { attachmentKind, attachmentLimits } from '@agent-devdesk/contracts/engine/chat.js'
 import type { EngineProject } from '../../../engine'
@@ -21,6 +21,7 @@ type Props = {
   session: ChatSession
   model?: string
   pending: boolean
+  accessControl: ReactNode
   onStop?: () => void
   onContext: (action: ContextCommand) => void
   onNew: () => void
@@ -40,7 +41,7 @@ function validateFiles(files: File[]) {
   return ''
 }
 
-export function Composer({ project, snapshot, session, model, pending, draftKey, send, onStop, onContext, onNew, onSession, onModel }: Props) {
+export function Composer({ project, snapshot, session, model, pending, accessControl, draftKey, send, onStop, onContext, onNew, onSession, onModel }: Props) {
   const role = 'Main'
   const { draft, save, clear, warning } = useRuntimeDraft(draftKey)
   const [error, setError] = useState('')
@@ -110,7 +111,7 @@ export function Composer({ project, snapshot, session, model, pending, draftKey,
       }}
       disabled={pending} label={chat.receiver(role)} placeholder={chat.placeholder(role)} onSubmit={() => send(draft, () => clear(draft))}
       attachmentLimits={{ ...attachmentLimits, message: chat.attachments }}
-      access={chat.mainAccess} sessionModel={control}
+      accessControl={accessControl} sessionModel={control}
       queue={!!onStop} onStop={onStop} />
   </>
 }

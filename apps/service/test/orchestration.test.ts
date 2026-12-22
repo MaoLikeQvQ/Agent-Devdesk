@@ -299,9 +299,10 @@ test("same-project tasks execute in parallel, let the same lead choose rework fr
       store.update(id, { status: "ready" });
     }
     workflow.action(ids[0], "merge");
-    assert.throws(() => workflow.action(ids[1], "merge"), /正在合入/);
+    workflow.action(ids[1], "merge");
     await wait(ids);
-    assert.match(store.task(ids[0]).error!, /缺少最新/);
+    assert.ok(store.detail(ids[1]).events.some(event => event.kind === "delivery.queued"));
+    for (const id of ids) assert.match(store.task(id).error!, /缺少最新/);
     assert.equal(await git(repo, ["rev-parse", "HEAD"]), initial);
   } finally {
     await workflow.close();

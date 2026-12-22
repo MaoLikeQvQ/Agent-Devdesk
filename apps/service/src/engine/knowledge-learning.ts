@@ -28,12 +28,14 @@ export class KnowledgeLearning {
   private active?: AbortController;
   private closed = false;
   private paused = true;
+  private interval = 0;
   private failure?: string;
 
   constructor(
     private readonly store: Store,
     private readonly db: Database.Database,
     private readonly hooks: LearningHooks,
+    private readonly workspace?: import("./knowledge-events.js").WorkspaceMessage,
   ) {
     db.exec(`
       CREATE TABLE IF NOT EXISTS learning_cursor (
@@ -66,6 +68,7 @@ export class KnowledgeLearning {
     this.active?.abort();
     clearTimeout(this.timer);
     if (this.paused) {
+      this.interval++;
       // Pausing keeps already admitted jobs, but never indexes the disabled interval.
       this.db.prepare("DELETE FROM learning_cursor").run();
       return;
@@ -79,6 +82,22 @@ export class KnowledgeLearning {
     this.db.prepare("UPDATE learning_jobs SET attempts=0, nextAt=0, error=NULL WHERE attempts>0").run();
     this.failure = undefined;
     this.wake();
+  }
+
+  // Capture consent before dispatch. Only a successfully saved reply may
+  // admit its matching turn, and pausing learning invalidates in-flight turns.
+  admission() {
+    if (this.closed || this.paused || !this.workspace) return;
+    const interval = this.interval;
+    return (userId: string, replyId: string) => {
+      if (this.closed || this.paused || this.interval !== interval) return;
+      try {
+        this.enqueue({ type: "message", id: "workspace:" + userId + ":" + replyId });
+        this.wake();
+      } catch {
+        this.failure = "未能加入会话学习队列";
+      }
+    };
   }
 
   enqueueSummary(topic: string, roles: Role[], taskId?: string) {
@@ -104,7 +123,7 @@ export class KnowledgeLearning {
   }
 
   valid(source: KnowledgeSource) {
-    return currentSource(this.store, source);
+    return currentSource(this.store, source, this.workspace);
   }
 
   close() {
@@ -193,7 +212,7 @@ export class KnowledgeLearning {
       remove.run(job.id);
       return;
     }
-    const input = readLearningInput(this.store, ref);
+    const input = readLearningInput(this.store, ref, this.workspace);
     if (!input) {
       remove.run(job.id);
       return;

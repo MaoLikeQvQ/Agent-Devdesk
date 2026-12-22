@@ -92,7 +92,7 @@ export type MainMessage = {
   activity?: MainActivity; attachments?: Attachment[];
 };
 export type ScopeItem = { verification?: Verification; title: string; goal: string; criteria: string[] };
-export type PlanItem = ScopeItem & { key: string; dependsOn: string[] };
+export type PlanItem = ScopeItem & { key: string; dependsOn: string[]; independentOutcome?: string };
 export type TaskScope = ScopeItem & { id: string; tasks?: PlanItem[] };
 export type TaskDraft = Proposal & { verification?: Verification; prototypeContext?: string; id: string; summary: string };
 export type SessionProposal = TaskDraft & { tasks?: (TaskDraft & { key: string })[] };
@@ -169,7 +169,8 @@ export type Snapshot = {
   projects: Project[]; tasks: BoardTask[]; skills: Skill[]; roles: Role[]; model: ModelSettings; connections: ModelConnection[];
   usage?: UsageSummary; chromiumInstalled?: boolean; browserRuntime?: BrowserRuntime | null; defaultConnectionId?: string | null; awaitingAnswerTaskIds?: string[];
 };
-export type TaskDetail = { planBlockers?: PlanBlocker[]; workerResults?: import("./orchestration.js").WorkerAssignment[]; rechecking?: boolean; task: Task; runs: Run[]; events: TaskEvent[]; messages: TaskMessage[]; proposal?: Proposal; proposalHistory: Proposal[]; checks: Check[]; question?: TaskQuestion; stats?: SessionStats };
+export type DeliveryStage = "queued" | "resolving" | "refreshing" | "merging";
+export type TaskDetail = { deliveryStage?: DeliveryStage; planBlockers?: PlanBlocker[]; workerResults?: import("./orchestration.js").WorkerAssignment[]; rechecking?: boolean; task: Task; runs: Run[]; events: TaskEvent[]; messages: TaskMessage[]; proposal?: Proposal; proposalHistory: Proposal[]; checks: Check[]; question?: TaskQuestion; stats?: SessionStats };
 export * from './compute.js';
 
-export type { PrivacyScope, PrivacyPreview, PrivacyAnalysis } from "./privacy.js";
+export type { PrivacyScope, PrivacyPreview, PrivacyAnalysis, RequestLogEntry, RequestLogSummary, RequestLogSnapshot } from "./privacy.js";

@@ -1,3 +1,5 @@
+import type { RequestLogs } from "./request-logs.js";
+import { requestLogFetch } from "./request-log-fetch.js";
 import { createModelRuntime } from "../agent/model-runtime.js";
 import { portable } from "../compute/proxy.js";
 import type { ModelSettings } from "../domain/domain.js";
@@ -16,7 +18,7 @@ export function destination(model: ModelSettings | undefined) {
 
 /** A fresh, tool-free call. No conversation, file handles, retries, shared inference or background title. */
 export async function analyzeCopy(
-  connection: ModelSettings, text: string, signal: AbortSignal, check: () => void,
+  connection: ModelSettings, text: string, signal: AbortSignal, check: () => void, logs?: RequestLogs,
 ) {
   if (!destination(connection)) throw new Error("Invalid target");
   const origin = new URL(connection.baseUrl).origin;
@@ -47,7 +49,7 @@ export async function analyzeCopy(
     signal.throwIfAborted();
     check();
     sent = true;
-    return fetch(request, { redirect: "error" });
+    return requestLogFetch(logs, connection.modelId, connection.apiKey)(request, { redirect: "error" });
   };
   const { model, modelRuntime } = await createModelRuntime(connection, signal);
   const reply = await modelRuntime.completeSimple(model, {

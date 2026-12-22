@@ -3,6 +3,8 @@ import type { ProjectDirectories, ProjectSummary } from '@agent-devdesk/contract
 import { query, scope, segment, type CheckedRequest } from './transport'
 import { globalSkills, models } from './resources'
 import { fileReader, projectClient } from './project'
+import { sessionEdits } from './session-edits'
+import { knowledge } from './knowledge'
 
 export type { EngineEvent } from './events'
 export type EngineProject = ReturnType<typeof projectClient>
@@ -15,6 +17,8 @@ export function createEngineApi(request: CheckedRequest) {
   const { read, write, raw } = service
   return {
     models: models(service),
+    workspaceKnowledge: (projectId: string | null) =>
+      knowledge(scope(request, '/api/workspace-knowledge/' + segment(projectId ?? 'ungrouped'))),
     importWorkspaceModel: (input: { connectionId?: string; expectedRevision: number }) =>
       write<ModelSettings>('/models/from-workspace', input),
     skills: globalSkills(service),
@@ -27,6 +31,7 @@ export function createEngineApi(request: CheckedRequest) {
     stop: (id: string, confirmed = false) => write<ProjectSummary>(projectPath(id) + '/stop', { confirmed }),
     remove: (id: string, confirmed: true) => write<void>(projectPath(id) + '/remove', { confirmed }),
     workspaceFiles: (id: string) => fileReader(scope(request, '/api' + projectPath(id)), '/browse'),
+    workspaceEdits: (id: string) => sessionEdits(scope(request, '/api'), id),
     openFromWorkspace: (id: string) => scope(request, '/api').write<ProjectSummary>(projectPath(id) + '/engine', {}),
     project({ id, runtimeId, status }: ProjectSummary) {
       if (status !== 'running' || !runtimeId) throw new Error('Project runtime not started')

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useState } from 'react'
 import { Button } from '@radix-ui/themes'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import type { ChatSession, Snapshot } from '@agent-devdesk/contracts/engine/contracts.js'
@@ -9,7 +9,8 @@ import { Composer } from './composer'
 import { MessagePreview } from '../prototype'
 import { ContextPanel, ContextTrigger, useContextCommand } from '../../session/context-panel'
 import { SessionMemory, Records } from '../task/memory-records'
-import { TaskChanges, TaskWorkspace } from '../../session/task-changes'
+import { EditWorkspace, TaskChanges, TaskWorkspace } from '../../session/task-changes'
+import { useSessionEdits } from '../../session/session-edits'
 import { ThinkingLabel } from '../../session/activity-disclosure'
 import { ReplyLog, AttachmentItem } from './transcript'
 import { replyBuffer, type LiveReplyState } from './reply-buffer'
@@ -139,6 +140,11 @@ function Conversation({ project, snapshot, sessionId, refresh, onTask, session, 
     const taskLinks = new Map(messages.filter(item => item.taskId).map(item => [item.taskId, item.id]))
     return { messages, taskLinks, saved: new Set(messages.map(item => item.id)) }
   }, [project, history.data])
+  const edits = useSessionEdits({
+    sessionId, project, enabled: main, messages, busy: busy || pending,
+    blocked: !!session.pendingQuestionId || !!session.pendingProposal || !!snapshot.browserHandoffs?.[sessionId],
+    send: content => run(() => client.send({ content, references: [], attachments: [] })),
+  })
   const proposals = memory.data?.filter(item => item.status === 'pending') ?? []
   const found = !!messageId && saved.has(messageId)
   const scroll = useMessageScroll(
@@ -158,41 +164,48 @@ function Conversation({ project, snapshot, sessionId, refresh, onTask, session, 
           <h2 className="discussion-empty">{copy.mainWelcome}</h2>}
         <ErrorBox error={history.error} retry={() => void reload()} />
         {messages.map(message => {
+          const edit = edits.history.get(message.id)
           const proposal = message.role === 'assistant' && message.proposal
           const progress = message.replyActivity
           const linked = main && message.taskId && taskLinks.get(message.taskId) === message.id
             ? snapshot.tasks.find(item => item.id === message.taskId) : undefined
-          return <article id={'runtime-message-' + message.id} className={'message message-' + message.role} key={message.id}>
-            {message.role !== 'user' && <header>{message.role === 'system' ? chat.system : role}</header>}
-            {progress && <ReplyLog activity={progress} />}
-            {message.content && <><MarkdownBody>{message.content}</MarkdownBody><CopyMessage text={message.content} /></>}
-            {!!message.attachments.length && <div className="attachment-list">
-              {message.attachments.map(file => <AttachmentItem project={project} file={file} key={file.id} />)}
-            </div>}
-            {message.preview && <MessagePreview project={project} message={message} />}
-            {message.question && session.pendingQuestionId !== message.id && message.question.description &&
-              <MarkdownBody>{message.question.description}</MarkdownBody>}
-            {message.question && session.pendingQuestionId === message.id && <fieldset disabled={pending}>
-              <Answer question={message.question} draftKey={draftKey + '/' + message.id}
-                answer={(optionIds, text, reset) => run(async () => {
-                  await client.answer({ questionId: message.id, optionIds, text })
-                  reset()
-                })} />
-            </fieldset>}
-            {proposal && <fieldset disabled={pending}>
-              <ProposalCard project={project} sessionId={sessionId} proposal={proposal}
-                pending={session.pendingProposal?.id === proposal.id}
-                decide={(decision, approval) => run(() => client.confirm({ proposalId: proposal.id, action: decision, approval }))} />
-            </fieldset>}
-            {main && message.taskId && (message.reviewAttention || taskLinks.get(message.taskId) === message.id) &&
-              <div><Button variant="soft" size="1" onClick={() => onTask(message.taskId!, message.reviewAttention?.revision)}>
-                {message.reviewAttention ? chat.review(message.reviewAttention.revision) : chat.task}
-              </Button></div>}
-            {linked && <TaskChanges task={linked} project={project} />}
-          </article>
+          return <Fragment key={message.id}>
+            <article id={'runtime-message-' + message.id} className={'message message-' + message.role}>
+              {message.role !== 'user' && <header>{message.role === 'system' ? chat.system : role}</header>}
+              {progress && <EditWorkspace.Provider value={edit?.workspace}><ReplyLog activity={progress} /></EditWorkspace.Provider>}
+              {message.content && <><MarkdownBody>{message.content}</MarkdownBody><CopyMessage text={message.content} /></>}
+              {!!message.attachments.length && <div className="attachment-list">
+                {message.attachments.map(file => <AttachmentItem project={project} file={file} key={file.id} />)}
+              </div>}
+              {message.preview && <MessagePreview project={project} message={message} />}
+              {message.question && session.pendingQuestionId !== message.id && message.question.description &&
+                <MarkdownBody>{message.question.description}</MarkdownBody>}
+              {message.question && session.pendingQuestionId === message.id && <fieldset disabled={pending}>
+                <Answer question={message.question} draftKey={draftKey + '/' + message.id}
+                  answer={(optionIds, text, reset) => run(async () => {
+                    await client.answer({ questionId: message.id, optionIds, text })
+                    reset()
+                  })} />
+              </fieldset>}
+              {proposal && <fieldset disabled={pending}>
+                <ProposalCard project={project} sessionId={sessionId} proposal={proposal}
+                  pending={session.pendingProposal?.id === proposal.id}
+                  decide={(decision, approval) => run(() => client.confirm({ proposalId: proposal.id, action: decision, approval }))} />
+              </fieldset>}
+              {main && message.taskId && (message.reviewAttention || taskLinks.get(message.taskId) === message.id) &&
+                <div><Button variant="soft" size="1" onClick={() => onTask(message.taskId!, message.reviewAttention?.revision)}>
+                  {message.reviewAttention ? chat.review(message.reviewAttention.revision) : chat.task}
+                </Button></div>}
+              {linked && <TaskChanges task={linked} project={project} />}
+            </article>
+            {edit?.changes}
+          </Fragment>
         })}
-        <LiveReply project={project} sessionId={sessionId} role={role} busy={busy}
-          keepReply={keepReply} saved={saved} />
+        <EditWorkspace.Provider value={edits.live}>
+          <LiveReply project={project} sessionId={sessionId} role={role} busy={busy}
+            keepReply={keepReply} saved={saved} />
+        </EditWorkspace.Provider>
+        {edits.summary}
         <ErrorBox error={memory.error} retry={() => void reloadMemory()} />
         {proposals.map(item => <fieldset key={item.id} disabled={pending}>
           <MemoryCard proposal={item} decide={accept => run(() => project.memory.decide(sessionId, item.id, accept))} />
@@ -205,8 +218,9 @@ function Conversation({ project, snapshot, sessionId, refresh, onTask, session, 
       <BrowserHandoff id={snapshot.browserHandoffs?.[sessionId]} disabled={pending || busy}
         resume={handoffId => run(() => client.resumeBrowser(handoffId))} />
       <ErrorBox error={action.error} />
+      {edits.approval}
       {main && <Composer onContext={onContext} project={project} snapshot={snapshot} draftKey={draftKey} session={session} model={model}
-        pending={pending} onSession={onSession} onNew={onNew} onModel={onModel}
+        pending={pending || edits.saving} accessControl={edits.accessControl} onSession={onSession} onNew={onNew} onModel={onModel}
         onStop={busy ? () => run(client.stop) : undefined}
         send={(draft, clear) => run(async () => {
           const body = await messageBody(draft)

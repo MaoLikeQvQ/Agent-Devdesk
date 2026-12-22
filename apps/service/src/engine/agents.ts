@@ -1,3 +1,4 @@
+import { requestLogFetch } from "../privacy/request-log-fetch.js";
 import { protectModelPayload } from "../privacy/credentials.js";
 import { compactSession } from "../agent/session-context.js";
 import { ActivityRecorder } from "../activity-trace.js";
@@ -81,6 +82,7 @@ export interface Actor {
   dispose(): void;
 }
 export interface ActorInput {
+  onMainInput?: (userMessageId: string | undefined) => void;
   investigation?: { instructions: string; reportTokens(delta: number): void };
   collaborationUpdates?: () => string;
   investigations?: { start(limits?: Settings["investigations"]): void; close(): Promise<void> };
@@ -621,9 +623,11 @@ export class AgentFactory {
       const routing = compute && connection && compute.service.canUse(compute.projectId);
       if (compute && settingsManager.getRetryEnabled() !== (routing ? false : retry))
         settingsManager.applyOverrides({ retry: { enabled: routing ? false : retry } });
+      const local = requestLogFetch(compute?.service.requestLogs, model.id, connection?.apiKey ?? options?.apiKey,
+        modelFetch ?? options?.fetch);
       const routed = compute && connection && compute.service.fetchFor(compute.projectId, {
         ...connection, protocol: managedModelApi(connection),
-      }, modelFetch ?? options?.fetch, input.sessionId);
+      }, local, input.sessionId);
       const requestMemory = turn && options?.signal && memoryContext?.take(options.signal);
       const delivery = requestMemory && observeMemory(requestMemory, evidence => this.store.memoryHistory.record(record, evidence));
       const run = (requestSignal: AbortSignal, progress?: (state: ModelTransportProgress) => void,
@@ -652,7 +656,7 @@ export class AgentFactory {
         ...(routing ? { maxRetries: 0 } : {}),
         fetch: routing ? routed : modelRetryFetch((state) => {
           if (transportActive && !signal.aborted) input.onModelAvailability?.(state);
-        }, routed ?? modelFetch ?? options?.fetch, options?.timeoutMs, progress, protectRequest),
+        }, routed ?? local, options?.timeoutMs, progress, protectRequest),
       });
       const recoverResponses = turn && !routing && model.api === "openai-responses";
       if (!modelActivity && !recoverResponses) return run(signal);
@@ -885,8 +889,8 @@ export class AgentFactory {
     };
     const toolCategory = (name: string): ReplyTool => {
       if (["read", "read_scope"].includes(name)) return "read";
-      if (["write", "edit"].includes(name)) return "write";
-      if (["bash"].includes(name)) return "command";
+      if (["write", "edit", "session_edit", "session_create"].includes(name)) return "write";
+      if (["bash", "session_check"].includes(name)) return "command";
       if (["grep", "find", "ls"].includes(name)) return "search";
       return "other";
     };
@@ -963,6 +967,7 @@ export class AgentFactory {
           if (input.role === "main" && event.message.role === "user") {
             const inputId = inputIds.get(event.message);
             adoptMainInput(inputId);
+            input.onMainInput?.(inputId);
             if (inputId) runInputIds.push(inputId);
           }
           // The SDK emits a synthetic failed result for every tool in a
@@ -1080,7 +1085,8 @@ export class AgentFactory {
         const trace = recorder.start(event, prototypeRead || hiddenTools.has(event.toolName));
         addReplyEvent("tool_start", toolCategory(event.toolName), trace);
         messageOutput?.flush();
-        const privateTool = isolated || isCollaborationTool(event.toolName) || hiddenTools.has(event.toolName);
+        const privateTool = isolated || isCollaborationTool(event.toolName) || hiddenTools.has(event.toolName)
+          || ["session_check", "session_edit", "session_create", "start_project"].includes(event.toolName);
         const action = trace.skill ? `读取技能 ${trace.skill}` : privateTool
           ? event.toolName : toolAction(event.toolName, event.args);
         // Public traces contain only validated metadata, never collaboration payloads.

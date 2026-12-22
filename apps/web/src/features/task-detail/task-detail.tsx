@@ -153,7 +153,7 @@ export function TaskDetails({ id, project, initialTab = 'plan', onBack, onOpenSe
   const data = detail.data
   const task = data?.task
   const member = task?.plan && !task.plan.integration
-  const active = task && activeStatuses.includes(task.status)
+  const active = task && (activeStatuses.includes(task.status) || !!data?.deliveryStage)
   const delivery = useQuery({
     queryKey: ['delivery', id, task?.candidateSha, task?.updatedAt],
     queryFn: ({ signal }) => api.delivery(id, signal),
@@ -174,12 +174,12 @@ export function TaskDetails({ id, project, initialTab = 'plan', onBack, onOpenSe
   if (mergedRetry || (task?.status === 'delivered' && task.mergeSha && task.archivePath)) {
     buttons.push(data?.rechecking ? { name: 'cancel', primary: false } : { name: 'verify', primary: !!mergedRetry, label: copy.recheckMerged })
   }
-  if (!member && task?.status === 'ready' && !task.mergeSha) {
+  if (!active && !member && task?.status === 'ready' && !task.mergeSha) {
     buttons.push({ name: 'verify', primary: false })
     if (!moved && (!task.deliveryPolicy || (task.verificationId && task.candidateSha))) buttons.push({ name: 'merge', primary: true })
   }
   if (!member && moved && !active && task && !isMerged(task)) buttons.push({ name: 'refresh', primary: true })
-  if (!mergedRetry && (task?.status === 'failed' || task?.status === 'interrupted')) {
+  if (!active && !mergedRetry && (task?.status === 'failed' || task?.status === 'interrupted')) {
     if (task.archivePath) buttons.push({ name: 'verify', primary: !moved && task.resumeAt === 'verify' })
     if (task.archivePath && task.resumeAt !== 'implement') buttons.push({ name: 'repair', primary: false })
     if (task.resumeAt && (!task.archivePath || task.resumeAt !== 'verify')) buttons.push({ name: 'resume', primary: true })
@@ -241,7 +241,8 @@ export function TaskDetails({ id, project, initialTab = 'plan', onBack, onOpenSe
           <span>{boardStatusLabel[blocker.reason]}<ChevronRight size={14} aria-hidden="true" /></span>
         </Button>)}
       </section>}
-      {['ready', 'failed', 'interrupted'].includes(task.status) && <TaskReviewSummary detail={data}
+      {data.deliveryStage && <p role="status">{copy.deliveryStage[data.deliveryStage]}</p>}
+      {!active && ['ready', 'failed', 'interrupted'].includes(task.status) && <TaskReviewSummary detail={data}
         target={targetUnavailable ? undefined : delivery.data?.targetSha} moved={moved} openChecks={() => setTab('acceptance')} />}
       {task.goal && <TaskGoal key={task.id} goal={task.goal} />}
       <GoalVersion task={task} />

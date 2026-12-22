@@ -11,12 +11,13 @@ import { runAgent } from "../src/agent/agent.js";
 import { Store } from "../src/storage/store.js";
 import { progressReport } from "../src/workflow/consultation.js";
 import { proposalHash } from "../src/workflow/proposals.js";
-import { includeDependencies, parseScope, scopeParameters } from "../src/workflow/task-plan.js";
+import { includeDependencies, parseScope, planContext, scopeParameters } from "../src/workflow/task-plan.js";
 import { Workflow } from "../src/workflow/workflow.js";
 import { git } from "../src/workspace/commands.js";
 
 const item = (key: string, dependsOn: string[] = []) => ({
-  key, title: key, goal: "完成 " + key, criteria: ["输出 " + key], verification: "non_application", dependsOn,
+  key, title: key, goal: "完成 " + key, independentOutcome: "用户可读取 " + key,
+  criteria: ["输出 " + key], verification: "non_application" as const, dependsOn,
 });
 const scope = { title: "生成文档", goal: "集成文档", verification: "non_application", criteria: ["文档可读"] };
 
@@ -168,6 +169,29 @@ test("Main keeps simple scopes and validates dependencies before planning", () =
   assert.equal(parseScope({ ...scope, tasks: [item("a"), { ...item("b"), verification: "web" }] }).verification, "web");
 });
 
+test("one interaction stays in one scope even when different rows need separate checks", () => {
+  const arrows = {
+    title: "统一展开箭头", goal: "仅在悬停时显示展开箭头", verification: "web",
+    criteria: ["分组悬停显示箭头", "明细行悬停显示箭头", "移开后均隐藏"],
+  };
+  const rows = [
+    { ...item("group"), goal: "修改分组", independentOutcome: "悬停时显示展开箭头。", criteria: [arrows.criteria[0]] },
+    { ...item("row"), goal: "修改明细行", independentOutcome: "悬停时 显示展开箭头", criteria: [arrows.criteria[1]] },
+  ];
+  assert.throws(() => parseScope({ ...arrows, tasks: rows }), /合并同一成果.*保留所有验收条件/);
+  assert.throws(() => parseScope({ ...arrows, tasks: rows.map(row => ({ ...row, independentOutcome: undefined })) }), /independentOutcome/);
+  assert.deepEqual(parseScope(arrows), arrows);
+});
+
+test("independent outcomes survive planning and historical reviewed plans still work without the new field", () => {
+  const tasks = [item("api"), item("ui", ["api"])];
+  const plan = { ...parseScope({ ...scope, tasks }), id: "plan" };
+  assert.match(planContext(plan, tasks[1]), /用户可读取 ui/);
+  const legacy = { ...plan, tasks: tasks.map(({ independentOutcome, ...rest }) => rest) };
+  assert.match(planContext(legacy, legacy.tasks[1]), /仅规划 ui/);
+  assert.doesNotMatch(planContext(legacy), /independentOutcome/);
+});
+
 test("Pi advertises independent deliverables to Main and accepts a corrected dependency graph", async t => {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), "devdesk-plan-main-")));
   const card = { ...scope, tasks: [item("api"), item("ui", ["api"])] };
@@ -202,11 +226,17 @@ test("Pi advertises independent deliverables to Main and accepts a corrected dep
   }, AbortSignal.timeout(15000), () => {});
   const tool = JSON.parse(requests[0]).tools.find((entry: { function: { name: string } }) => entry.function.name === "review_task_scope");
   assert.ok(tool.function.parameters.properties.tasks.items.properties.dependsOn);
+  assert.ok(tool.function.parameters.properties.tasks.items.required.includes("independentOutcome"));
   assert.match(requests[1], /不可重复或形成循环/);
   assert.deepEqual(accepted, [card]);
 });
 
-for (const conflict of [false, true]) test("reviewed plan isolates work and " + (conflict ? "preserves conflicting candidates" : "merges only after combined checks"), async () => {
+for (const { scenario, conflict, unresolved, attempts } of [
+  { scenario: "merges only after combined checks", conflict: false, unresolved: false, attempts: 0 },
+  { scenario: "resolves conflicts with the integration TaskLead", conflict: true, unresolved: false, attempts: 1 },
+  { scenario: "preserves conflicting candidates", conflict: true, unresolved: true, attempts: 3 },
+]) test("reviewed plan isolates work and " + scenario, async () => {
+  const repairDirs: string[] = [];
   const root = await mkdtemp(join(tmpdir(), "devdesk-plan-"));
   const path = join(root, "project");
   await mkdir(path);
@@ -235,6 +265,21 @@ for (const conflict of [false, true]) test("reviewed plan isolates work and " + 
       ].join("\n\n"));
       return capability;
     }
+    if (input.role === "taskLead" && input.writePaths?.length) {
+      assert.deepEqual(input.writePaths, ["same"]);
+      assert.equal(input.tools.includes("bash"), false);
+      assert.equal(input.leadTools, undefined);
+      assert.notEqual(input.cwd, path);
+      assert.ok(store.tasks().every(task => task.worktree !== input.cwd));
+      repairDirs.push(input.cwd);
+      const current = await readFile(join(input.cwd, "same"), "utf8");
+      assert.match(current, /^<<<<<<< /m);
+      assert.match(current, /alpha/);
+      assert.match(current, /beta/);
+      if (unresolved) return "无法判断如何合并";
+      await writeFile(join(input.cwd, "same"), "alpha 和 beta");
+      return "已保留两项内容";
+    }
     const call = (name: string, params: object) => input.extraTools!.find(tool => tool.name === name)!
       .execute(name, params, signal, undefined, {} as never);
     if (input.extraTools?.some(tool => tool.name === "finish_task")) {
@@ -244,8 +289,12 @@ for (const conflict of [false, true]) test("reviewed plan isolates work and " + 
     const tools = input.leadTools!;
     const task = store.tasks().find(row => row.worktree === input.cwd)!;
     const plan = task.plan!;
-    for (const key of plan.dependsOn) assert.equal(await readFile(join(input.cwd, key), "utf8"), key);
-    await writeFile(join(input.cwd, conflict ? "same" : plan.key), plan.key);
+    if (conflict && plan.integration) {
+      assert.equal(await readFile(join(input.cwd, "same"), "utf8"), "alpha 和 beta");
+    } else {
+      for (const key of plan.dependsOn) assert.equal(await readFile(join(input.cwd, key), "utf8"), key);
+    }
+    await writeFile(join(input.cwd, conflict && !plan.integration ? "same" : plan.key), plan.key);
     await call("update_plan_progress", { completed: [1], evidence: "文件存在" });
     await call("configure_verification", { testCommand: "node --version" });
     const receipt = await tools.runDelivery("验证文档") as { ok: boolean; verificationId: string; candidateSha: string };
@@ -289,10 +338,13 @@ for (const conflict of [false, true]) test("reviewed plan isolates work and " + 
     const members = tasks.filter(task => !task.plan!.integration);
     for (const task of members) {
       assert.equal(task.status, "ready", task.error);
+      assert.ok(task.goal.includes("用户可读取 " + task.plan!.key));
       assert.throws(() => workflow.action(task.id, "merge", 1, task.candidateSha, undefined, task.verificationId), /统一集成/);
       assert.equal(await git(task.worktree!, ["rev-parse", "HEAD"]), task.candidateSha);
     }
-    if (conflict) {
+    assert.equal(repairDirs.length, attempts, integration.error);
+    for (const dir of new Set(repairDirs)) await assert.rejects(readFile(join(dir, "same")), { code: "ENOENT" });
+    if (unresolved) {
       assert.equal(integration.status, "failed", integration.error);
       assert.match(integration.error!, /集成冲突/);
       assert.equal(await git(integration.worktree!, ["rev-parse", "HEAD"]), base);
@@ -305,6 +357,7 @@ for (const conflict of [false, true]) test("reviewed plan isolates work and " + 
     workflow.action(integration.id, "merge", 1, integration.candidateSha, undefined, integration.verificationId);
     await idle();
     assert.equal(await git(path, ["rev-parse", "HEAD"]), integration.candidateSha);
+    if (conflict) assert.equal(await readFile(join(path, "same"), "utf8"), "alpha 和 beta");
     for (const task of store.tasks()) {
       assert.equal(task.status, "delivered", task.error);
       if (!task.plan!.integration) assert.equal(task.plan!.deliveredIn, integration.candidateSha);

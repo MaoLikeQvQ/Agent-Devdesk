@@ -1,3 +1,4 @@
+import { requestLogFetch } from "../privacy/request-log-fetch.js";
 import { protectModelPayload } from "../privacy/credentials.js";
 import { randomUUID } from "node:crypto";
 import { estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
@@ -29,7 +30,7 @@ const citationsPrompt = `仅依据提供的 evidence。每项结论必须引用�
 
 const prompts: Record<Purpose, string> = {
   extract: extractionPrompt,
-  answer: `简明回答 question。优先直接给出有依据的部分，说明仍需核对什么。\n${citationsPrompt}`,
+  answer: `围绕 question 简要总结有依据的结论。资料支持具体做法时，另列以“建议”开头的下一步，注明适用条件。保留需要核对的事项，不虚构建议。\n${citationsPrompt}`,
   summary: `归纳可复用的经验，保留适用环境、动作、验证范围、失败反例和未知项。\n${citationsPrompt}`,
 };
 
@@ -66,7 +67,8 @@ function checkInput(...fields: string[]) {
 
 /** Independent, tool-free requests. Never persist a question, prompt or response in usage records. */
 export class KnowledgeModel {
-  constructor(private db: Database.Database, private factory: Pick<AgentFactory, "modelSettingsStore" | "modelTransport">) {
+  constructor(private db: Database.Database, private factory: Pick<AgentFactory, "modelSettingsStore" | "modelTransport"> &
+    Partial<Pick<AgentFactory, "config">>) {
     db.exec(`CREATE TABLE IF NOT EXISTS knowledge_model_usage (
       id TEXT PRIMARY KEY, date TEXT NOT NULL, purpose TEXT NOT NULL,
       connectionId TEXT NOT NULL, model TEXT NOT NULL, tokens INTEGER, reservation INTEGER NOT NULL
@@ -188,7 +190,8 @@ export class KnowledgeModel {
       const result = await runtime.completeSimple(model, {
         systemPrompt,
         messages: [{ role: "user", content, timestamp: Date.now() }],
-      }, { fetch: guarded, sessionId: id, timeoutMs, signal, maxRetries: 0, maxTokens,
+      }, { fetch: requestLogFetch(this.factory.config?.compute?.service.requestLogs, model.id, connection.apiKey, guarded),
+        sessionId: id, timeoutMs, signal, maxRetries: 0, maxTokens,
         onPayload: body => protectModelPayload(body, connection.apiKey) });
       const usage = result.usage;
       if (this.db.open && result.provider === model.provider && result.model === model.id && usage) {

@@ -14,6 +14,17 @@ function fixture() {
 }
 
 describe("projected public activity", () => {
+  it("reuses file and command traces without exposing session patch content or shell bodies", () => {
+    const { start } = fixture();
+    const edit = start("session_edit", { path: "view.ts", oldText: "PRIVATE", newText: "PRIVATE" });
+    const create = start("session_create", { path: "new.ts", content: "PRIVATE" });
+    expect(edit).toMatchObject({ name: "edit", path: "view.ts" });
+    expect(create).toMatchObject({ name: "write", path: "new.ts" });
+    expect(start("session_check", { command: "git diff --check" })).toMatchObject({ name: "run_check", command: "git diff --check" });
+    const custom = start("session_check", { command: "pnpm test && echo PRIVATE" });
+    expect(JSON.stringify([edit, create, custom])).not.toContain("PRIVATE");
+  });
+
   it("projects only known browser actions, including when the call fails", () => {
     const { start, end } = fixture();
     const args = { action: "fill", selector: "#PRIVATE", text: "PRIVATE", url: "https://mock.example/?q=PRIVATE" };

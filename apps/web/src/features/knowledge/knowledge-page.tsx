@@ -2,7 +2,6 @@ import type { AgentTarget, MemoryEntry, MemoryProposal, Project, ResourceUse } f
 import { Badge, Button, Checkbox, IconButton, TextArea, TextField, Tooltip } from '@radix-ui/themes'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  ArrowUp,
   Check,
   Clock,
   Download,
@@ -12,18 +11,20 @@ import {
   History,
   Pencil,
   RefreshCw,
-  Search,
+  List,
   Sparkles,
   Trash2,
   Upload,
   X,
 } from 'lucide-react'
-import { useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState, type ReactNode } from 'react'
 import { json, send } from '../../shared/api/client'
 import { copy, date } from '../../shared/i18n/zh-CN'
 import { Choice, ErrorBox, Field, Loading, Modal } from '../../shared/ui/ui'
 import { resources as t } from '../resources/zh-CN'
-import { ConnectingOrb } from './connecting-orb'
+import { t as labels } from '../runtime/knowledge/zh-CN'
+import { GraphCanvas, GraphLegend, GraphQuery } from './graph-canvas'
+import { graphLinks, graphNode, memorySearchTerms, summarizeMemories } from './graph'
 
 type ResourceData = {
   proposals: MemoryProposal[]
@@ -31,71 +32,14 @@ type ResourceData = {
   usage: ResourceUse[]
 }
 type Draft = Omit<MemoryEntry, 'id'> & { id?: string }
-type Horizon = 'long' | 'short'
 
-type EnrichedNode = {
-  entry: MemoryEntry
-  horizon: Horizon
-  usageCount: number
-  lastUsedAt?: string
-  tokens: Set<string>
-}
-
-type GraphEdge = {
-  from: string
-  to: string
-  reason: string
-}
-
-const stopBigrams = new Set(['我们', '可以', '需要', '进行', '使用', '通过', '支持', '当前', '一个', '以及', '保持', '自动', '所有', '采用'])
-
-function extractTokens(entry: MemoryEntry) {
-  const raw = (entry.title + ' ' + entry.content).toLocaleLowerCase()
-  const tokens = new Set<string>()
-  for (const word of raw.match(/[a-z0-9_-]{3,}/g) ?? []) tokens.add(word)
-  for (const seg of raw.match(/[\u4e00-\u9fa5]{2,}/g) ?? []) {
-    for (let i = 0; i <= seg.length - 2; i++) {
-      const bi = seg.slice(i, i + 2)
-      if (!stopBigrams.has(bi)) tokens.add(bi)
-    }
-  }
-  return tokens
-}
-
-function classifyHorizon(entry: MemoryEntry, usageCount: number): Horizon {
-  if (entry.category === 'decision' || entry.category === 'preference' || entry.category === 'procedure') return 'long'
-  if (usageCount >= 2) return 'long'
-  return 'short'
-}
-
-function computeLinks(nodes: EnrichedNode[]): GraphEdge[] {
-  const edges: GraphEdge[] = []
-  for (let i = 0; i < nodes.length; i++) {
-    for (let j = i + 1; j < nodes.length; j++) {
-      const a = nodes[i]
-      const b = nodes[j]
-      let shared = 0
-      for (const token of a.tokens) {
-        if (b.tokens.has(token)) shared++
-      }
-      const sameCategory = a.entry.category === b.entry.category
-      if (shared >= 2 || (sameCategory && shared >= 1)) {
-        edges.push({
-          from: a.entry.id,
-          to: b.entry.id,
-          reason: shared >= 2 ? copy.knowledgeSharedContext : t.categories[a.entry.category],
-        })
-      }
-    }
-  }
-  return edges.slice(0, 36)
-}
-
-export function KnowledgePage({ projects }: { projects: Project[]; initialProjectId?: string | null }) {
+export function RoleMemoryGraph({ projects, scope }: { projects: Project[]; scope: ReactNode }) {
   const client = useQueryClient()
   const [search, setSearch] = useState('')
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [hoveredId, setHoveredId] = useState<string | null>(null)
+  const [panel, setPanel] = useState<'summary' | 'list'>()
+  const lastTrigger = useRef<HTMLElement | null>(null)
+  const listButton = useRef<HTMLButtonElement>(null)
   const [proposalsOpen, setProposalsOpen] = useState(false)
   const [editing, setEditing] = useState<Draft>()
   const [ioNotice, setIoNotice] = useState('')
@@ -106,29 +50,26 @@ export function KnowledgePage({ projects }: { projects: Project[]; initialProjec
   const projectIdsKey = projects.map(p => p.id).join(',')
   const projectNames = useMemo(() => new Map(projects.map(p => [p.id, p.name])), [projects])
 
-  // 不区分全局与项目，统一汇聚全局与全部项目的会话记忆到同一张知识网络中
+  // 只汇总主助手的角色记忆。这里的全局记录与未分组知识相互独立。
   const query = useQuery({
     queryKey: ['resources', 'unified', target, projectIdsKey],
-    queryFn: async ({ signal }): Promise<ResourceData> => {
+    queryFn: async ({ signal }) => {
       const urls = ['/api/resources?target=' + target, ...projects.map(p => '/api/resources?target=' + target + '&projectId=' + encodeURIComponent(p.id))]
       const results = await Promise.all(urls.map(url => json<ResourceData>(url, { signal }).catch(() => null)))
       const memoryMap = new Map<string, MemoryEntry>()
       const proposalMap = new Map<string, MemoryProposal>()
       const usageMap = new Map<string, ResourceUse>()
-      let anySuccess = false
+      const failures = results.filter(data => !data).length
       for (const data of results) {
         if (!data) continue
-        anySuccess = true
         for (const m of data.memories ?? []) memoryMap.set(m.id, m)
         for (const p of data.proposals ?? []) proposalMap.set(p.id, p)
         for (const u of data.usage ?? []) {
           usageMap.set(`${u.runId}:${u.memory?.id ?? ''}:${u.createdAt}`, u)
         }
       }
-      if (!anySuccess) {
-        return json<ResourceData>(urls[0], { signal })
-      }
       return {
+        failures,
         memories: Array.from(memoryMap.values()),
         proposals: Array.from(proposalMap.values()),
         usage: Array.from(usageMap.values()),
@@ -178,7 +119,7 @@ export function KnowledgePage({ projects }: { projects: Project[]; initialProjec
   const proposals = query.data?.proposals ?? []
   const usage = query.data?.usage ?? []
 
-  const enriched = useMemo<EnrichedNode[]>(() => {
+  const enriched = useMemo(() => {
     const usageById = new Map<string, { count: number; lastAt?: string }>()
     for (const item of usage) {
       const memId = item.memory?.id
@@ -191,86 +132,53 @@ export function KnowledgePage({ projects }: { projects: Project[]; initialProjec
     }
     return memories.map(entry => {
       const stats = usageById.get(entry.id)
-      const count = stats?.count ?? 0
-      return {
-        entry,
-        horizon: classifyHorizon(entry, count),
-        usageCount: count,
-        lastUsedAt: stats?.lastAt,
-        tokens: extractTokens(entry),
-      }
+      return graphNode(entry, stats?.count, stats?.lastAt)
     })
   }, [memories, usage])
 
   const needle = search.trim().toLocaleLowerCase()
-  const queryTerms = useMemo(() => {
-    if (!needle) return []
-    const parts = new Set<string>()
-    for (const w of needle.split(/\s+/).filter(Boolean)) parts.add(w)
-    for (const seg of needle.match(/[\u4e00-\u9fa5]{2,}/g) ?? []) {
-      for (let i = 0; i <= seg.length - 2; i++) parts.add(seg.slice(i, i + 2))
-    }
-    return Array.from(parts)
-  }, [needle])
-
+  const queryTerms = useMemo(() => memorySearchTerms(needle), [needle])
   const matchedIds = useMemo(() => {
     if (!needle) return null
     const set = new Set<string>()
     for (const node of enriched) {
       const hay = (node.entry.title + ' ' + node.entry.content).toLocaleLowerCase()
-      if (hay.includes(needle) || queryTerms.some(term => term.length >= 2 && hay.includes(term))) {
+      if (hay.includes(needle) || queryTerms.some(term => hay.includes(term))) {
         set.add(node.entry.id)
       }
     }
     return set
   }, [enriched, needle, queryTerms])
 
-  const filteredNodes = enriched
   const matchedNodes = useMemo(
     () => matchedIds ? enriched.filter(n => matchedIds.has(n.entry.id)) : [],
     [enriched, matchedIds],
   )
 
-  const edges = useMemo(() => computeLinks(filteredNodes), [filteredNodes])
-  const neighborMap = useMemo(() => {
-    const map = new Map<string, { node: EnrichedNode; reason: string }[]>()
-    const byId = new Map(filteredNodes.map(n => [n.entry.id, n]))
-    for (const edge of edges) {
-      const a = byId.get(edge.from)
-      const b = byId.get(edge.to)
-      if (!a || !b) continue
-      const listA = map.get(edge.from) ?? []
-      listA.push({ node: b, reason: edge.reason })
-      map.set(edge.from, listA)
-      const listB = map.get(edge.to) ?? []
-      listB.push({ node: a, reason: edge.reason })
-      map.set(edge.to, listB)
-    }
-    return map
-  }, [filteredNodes, edges])
+  const links = useMemo(() => graphLinks(enriched), [enriched])
+  const activeNode = selectedId ? enriched.find(n => n.entry.id === selectedId) : undefined
+  const summary = useMemo(() => panel === 'summary'
+    ? summarizeMemories(matchedNodes.map(item => item.entry), needle) : [], [panel, matchedNodes, needle])
 
-  const activeNode = selectedId ? filteredNodes.find(n => n.entry.id === selectedId) ?? null : null
-
-  // 尽可能撑满画布的双环大知识网络坐标
-  const graphLayout = useMemo(() => {
-    const width = 1040
-    const height = 660
-    const cx = width / 2
-    const cy = height / 2
-    const longNodes = filteredNodes.filter(n => n.horizon === 'long')
-    const shortNodes = filteredNodes.filter(n => n.horizon === 'short')
-    const positions = new Map<string, { x: number; y: number }>()
-
-    longNodes.forEach((node, idx) => {
-      const angle = (idx / Math.max(1, longNodes.length)) * Math.PI * 2 - Math.PI / 2
-      positions.set(node.entry.id, { x: cx + Math.cos(angle) * 285, y: cy + Math.sin(angle) * 195 })
+  function selectNode(id: string) {
+    if (!selectedId && !panel) lastTrigger.current = document.activeElement as HTMLElement
+    setSelectedId(current => current === id ? null : id)
+    setPanel(undefined)
+  }
+  function closePanel() {
+    setSelectedId(null)
+    setPanel(undefined)
+    if (selectedId || panel) requestAnimationFrame(() => {
+      const trigger = lastTrigger.current
+      if (trigger?.isConnected && trigger !== document.body) trigger.focus()
+      else listButton.current?.focus()
     })
-    shortNodes.forEach((node, idx) => {
-      const angle = (idx / Math.max(1, shortNodes.length)) * Math.PI * 2 - Math.PI / 5
-      positions.set(node.entry.id, { x: cx + Math.cos(angle) * 425, y: cy + Math.sin(angle) * 272 })
-    })
-    return { width, height, cx, cy, positions }
-  }, [filteredNodes])
+  }
+  function showPanel(next: 'list' | 'summary') {
+    lastTrigger.current = document.activeElement as HTMLElement
+    setSelectedId(null)
+    setPanel(next)
+  }
 
   function handleExport() {
     const payload = {
@@ -301,7 +209,15 @@ export function KnowledgePage({ projects }: { projects: Project[]; initialProjec
 
   return <div className="knowledge-stage-page">
     <div className="knowledge-minimal-bar">
-      <div className="knowledge-bar-right" style={{ marginLeft: 'auto' }}>
+      <div className="knowledge-bar-left">
+        {scope}
+        <Button ref={listButton} type="button" size="1" variant="ghost" color="gray" aria-label={labels.showList}
+          aria-pressed={panel === 'list'} disabled={!memories.length}
+          onClick={() => panel === 'list' ? closePanel() : showPanel('list')}>
+          <List size={15} />{labels.count(memories.length)}
+        </Button>
+      </div>
+      <div className="knowledge-bar-right">
         {proposals.length > 0 && <Button type="button" size="1" variant="soft" color="gray" className="knowledge-proposal-pill" onClick={() => setProposalsOpen(true)}>
           <Sparkles size={13} aria-hidden="true" />{copy.pendingKnowledge} <strong className="count">{proposals.length}</strong>
         </Button>}
@@ -323,7 +239,7 @@ export function KnowledgePage({ projects }: { projects: Project[]; initialProjec
           </Button>
         </Tooltip>
         <Tooltip content={copy.exportMemory}>
-          <Button type="button" size="1" variant="surface" color="gray" className="knowledge-io-btn" disabled={!memories.length}
+          <Button type="button" size="1" variant="surface" color="gray" className="knowledge-io-btn" disabled={!memories.length || !!query.data?.failures}
             onClick={handleExport}>
             <Download size={13} aria-hidden="true" />{copy.exportMemory}
           </Button>
@@ -341,87 +257,43 @@ export function KnowledgePage({ projects }: { projects: Project[]; initialProjec
       {ioNotice && <span className="success-text" role="status">{ioNotice}</span>}
       {ioError && <ErrorBox error={ioError} />}
     </div>}
-    <ErrorBox error={query.error} retry={() => void query.refetch()} />
+    <ErrorBox error={query.data?.failures ? labels.graphFailure(query.data.failures) : query.error} retry={() => void query.refetch()} />
 
-    <div className={'knowledge-orb-workspace' + (activeNode ? ' has-inspector' : '')}>
-      <div className="knowledge-orb-canvas" onClick={e => { if (e.target === e.currentTarget) setSelectedId(null) }}>
-        {query.isPending ? <Loading /> : <>
-          <svg viewBox={`0 0 ${graphLayout.width} ${graphLayout.height}`} preserveAspectRatio="none" className="knowledge-svg" aria-label={copy.knowledgeBase}>
-            <ellipse cx={graphLayout.cx} cy={graphLayout.cy} rx={285} ry={195} className="orb-ring orb-ring-long" />
-            <ellipse cx={graphLayout.cx} cy={graphLayout.cy} rx={425} ry={272} className="orb-ring orb-ring-short" />
-
-            {filteredNodes.map(node => {
-              const pos = graphLayout.positions.get(node.entry.id)
-              if (!pos) return null
-              const focused = hoveredId === node.entry.id || activeNode?.entry.id === node.entry.id
-              return <line
-                key={'hub-' + node.entry.id}
-                x1={graphLayout.cx}
-                y1={graphLayout.cy}
-                x2={pos.x}
-                y2={pos.y}
-                className={'orb-hub-line' + (focused ? ' is-focused' : '')}
-              />
-            })}
-
-            {edges.map(edge => {
-              const a = graphLayout.positions.get(edge.from)
-              const b = graphLayout.positions.get(edge.to)
-              if (!a || !b) return null
-              const mx = (a.x + b.x) / 2 + (graphLayout.cx - (a.x + b.x) / 2) * 0.22
-              const my = (a.y + b.y) / 2 + (graphLayout.cy - (a.y + b.y) / 2) * 0.22
-              const focusId = hoveredId ?? activeNode?.entry.id
-              const focused = !!focusId && (edge.from === focusId || edge.to === focusId)
-              return <path
-                key={edge.from + ':' + edge.to}
-                d={`M ${a.x} ${a.y} Q ${mx} ${my} ${b.x} ${b.y}`}
-                className={'orb-link-edge' + (focused ? ' is-focused' : '')}
-              />
-            })}
-          </svg>
-
-          {/* 巨幅中央知识网络大节点 */}
-          <div className="orb-center-hub orb-center-giant" style={{ left: '50%', top: '50%' }}>
-            <ConnectingOrb size={376} />
-          </div>
-
-          {/* 环绕的各条统一记忆节点 */}
-          {filteredNodes.map(node => {
-            const pos = graphLayout.positions.get(node.entry.id)
-            if (!pos) return null
-            const isSelected = activeNode?.entry.id === node.entry.id
-            const neighbors = neighborMap.get(node.entry.id) ?? []
-            const focusId = hoveredId ?? activeNode?.entry.id
-            const isMatched = matchedIds ? matchedIds.has(node.entry.id) : false
-            const isDimmed = matchedIds ? !isMatched && !isSelected : false
-            const isConnected = isMatched || (!!focusId && (focusId === node.entry.id || neighbors.some(n => n.node.entry.id === focusId)))
-            return <button
-              type="button"
-              key={node.entry.id}
-              className={'orb-node orb-' + node.horizon + (isSelected ? ' is-selected' : '') + (isConnected ? ' is-connected' : '') + (isDimmed || !node.entry.enabled ? ' is-muted' : '')}
-              style={{ left: (pos.x / graphLayout.width * 100) + '%', top: (pos.y / graphLayout.height * 100) + '%' }}
-              onMouseEnter={() => setHoveredId(node.entry.id)}
-              onMouseLeave={() => setHoveredId(null)}
-              onClick={() => setSelectedId(isSelected ? null : node.entry.id)}
-              title={node.entry.title}
-            >
-              <span className="orb-node-dot" aria-hidden="true" />
-              <span className="orb-node-label">{node.entry.title}</span>
-              {neighbors.length > 0 && <small className="count">{neighbors.length}</small>}
-            </button>
+    <div className={'knowledge-orb-workspace' + (activeNode || panel ? ' has-inspector' : '')}
+      onKeyDown={event => { if (event.key === 'Escape') closePanel() }}>
+      {query.isPending ? <Loading /> : <GraphCanvas nodes={enriched} links={links} selectedId={selectedId}
+        matches={matchedIds} select={selectNode} clear={closePanel} showAll={panel === 'list' ? undefined : () => showPanel('list')}
+        empty={!memories.length && !query.data?.failures && <><strong>{labels.graphEmpty}</strong><p>{labels.graphStart}</p></>} />}
+      {panel && <aside className="knowledge-inspector" aria-label={panel === 'summary' ? labels.localSummary : labels.list}>
+        <header className="knowledge-inspector-head">
+          <h3>{panel === 'summary' ? labels.localSummary : labels.list}</h3>
+          <IconButton autoFocus={panel === 'list'} type="button" variant="ghost" color="gray" aria-label={copy.close} onClick={closePanel}><X size={16}/></IconButton>
+        </header>
+        {panel === 'summary' ? <div className="knowledge-summary" role="status">
+          {!summary.length && <p>{matchedNodes.length ? labels.disabledMatches : t.empty}</p>}
+          {[false, true].map(actionable => {
+            const points = summary.filter(point => point.actionable === actionable)
+            return points.length ? <div key={String(actionable)}>
+              {actionable && <h4>{labels.suggestions}</h4>}
+              {points.map(({ entry, text }) => <button type="button" className="knowledge-source" key={entry.id}
+                onClick={() => selectNode(entry.id)}>
+                <span>{text}</span>
+                <small>{entry.projectId ? projectNames.get(entry.projectId) : t.global} · {entry.title}</small>
+              </button>)}
+            </div> : null
           })}
-
-          {!filteredNodes.length && <p className="orb-floating-hint">{copy.knowledgeAutoHint}</p>}
-
-          {filteredNodes.length > 0 && <div className="orb-canvas-legend" aria-hidden="true">
-            <span><i className="dot-long" />{copy.longTermMemory}</span>
-            <span><i className="dot-short" />{copy.shortTermMemory}</span>
-          </div>}
-        </>}
-      </div>
-
-      {/* 点击记忆节点后出现的右侧精简详情面板 */}
-      {activeNode && <aside className="knowledge-inspector">
+          <small>{labels.localOnly}</small>
+        </div> : <div className="knowledge-related-list">
+          {matchedIds && !matchedNodes.length && <p>{t.empty}</p>}
+          {(matchedIds ? matchedNodes : enriched).map(({ entry, horizon }) =>
+            <button type="button" key={entry.id} className="knowledge-related-item" onClick={() => selectNode(entry.id)}>
+              <span className={'dot-' + horizon} aria-hidden="true" />
+              <span title={entry.title}>{entry.title}</span>
+              <small>{entry.projectId ? projectNames.get(entry.projectId) : t.global}</small>
+            </button>)}
+        </div>}
+      </aside>}
+      {activeNode && <aside className="knowledge-inspector" aria-label={activeNode.entry.title}>
         <header className="knowledge-inspector-head">
           <div className="knowledge-inspector-badges">
             <span className={'horizon-pill horizon-' + activeNode.horizon}>
@@ -434,7 +306,7 @@ export function KnowledgePage({ projects }: { projects: Project[]; initialProjec
             <IconButton type="button" size="1" variant="ghost" color="gray" aria-label={t.edit} onClick={() => setEditing(activeNode.entry)}>
               <Pencil size={13} />
             </IconButton>
-            <IconButton type="button" size="1" variant="ghost" color="gray" aria-label={copy.close} onClick={() => setSelectedId(null)}>
+            <IconButton autoFocus type="button" size="1" variant="ghost" color="gray" aria-label={copy.close} onClick={closePanel}>
               <X size={14} />
             </IconButton>
           </div>
@@ -454,8 +326,8 @@ export function KnowledgePage({ projects }: { projects: Project[]; initialProjec
 
         <div className="knowledge-related">
           <h4><GitFork size={13} aria-hidden="true" />{copy.relatedKnowledge}</h4>
-          {(neighborMap.get(activeNode.entry.id) ?? []).length ? <div className="knowledge-related-list">
-            {(neighborMap.get(activeNode.entry.id) ?? []).map(({ node, reason }) => <button
+          {(links.neighbors.get(activeNode.entry.id) ?? []).length ? <div className="knowledge-related-list">
+            {(links.neighbors.get(activeNode.entry.id) ?? []).map(({ node, sharedContext }) => <button
               type="button"
               key={node.entry.id}
               className="knowledge-related-item"
@@ -463,62 +335,29 @@ export function KnowledgePage({ projects }: { projects: Project[]; initialProjec
             >
               <span className={'dot-' + node.horizon} aria-hidden="true" />
               <span>{node.entry.title}</span>
-              <small>{reason}</small>
+              <small>{sharedContext ? copy.knowledgeSharedContext : t.categories[node.entry.category]}</small>
             </button>)}
           </div> : <p className="muted">{copy.noRelatedKnowledge}</p>}
         </div>
       </aside>}
     </div>
 
-    {/* 底部记忆检索会话框 */}
-    <div className="knowledge-query-dock">
+    <div className="knowledge-graph-footer"><GraphLegend /></div>
+    <GraphQuery placeholder={labels.localInput} value={search} action={labels.localSummary}
+      change={text => { setSearch(text); setSelectedId(null); setPanel(undefined) }}
+      disabled={query.isPending} submit={() => showPanel('summary')}>
       {matchedIds && <div className="knowledge-match-strip" role="status">
         <span className="knowledge-match-label">{matchedNodes.length ? copy.knowledgeMatchCount(matchedNodes.length) : t.empty}</span>
         <div className="knowledge-match-chips">
-          {matchedNodes.slice(0, 5).map(node => <button
-            type="button"
-            key={node.entry.id}
+          {matchedNodes.slice(0, 5).map(node => <button type="button" key={node.entry.id}
             className={'knowledge-match-chip' + (activeNode?.entry.id === node.entry.id ? ' is-selected' : '')}
-            onClick={() => setSelectedId(node.entry.id)}
-          >
+            onClick={() => selectNode(node.entry.id)}>
             <span className={'dot-' + node.horizon} aria-hidden="true" />
             <span>{node.entry.title}</span>
           </button>)}
         </div>
       </div>}
-
-      <form
-        className="knowledge-query-box"
-        onSubmit={e => {
-          e.preventDefault()
-          if (matchedNodes.length) setSelectedId(matchedNodes[0].entry.id)
-        }}
-      >
-        <Search size={16} className="knowledge-query-icon" aria-hidden="true" />
-        <input
-          type="text"
-          className="knowledge-query-input"
-          aria-label={t.search}
-          placeholder={copy.knowledgeQueryPlaceholder}
-          value={search}
-          onChange={e => setSearch(e.target.value)}
-        />
-        {search && <IconButton type="button" size="1" variant="ghost" color="gray" className="knowledge-query-clear"
-          aria-label={copy.clearFilters} onClick={() => setSearch('')}>
-          <X size={14} />
-        </IconButton>}
-        <IconButton
-          type="submit"
-          size="1"
-          radius="full"
-          className="knowledge-query-submit"
-          aria-label={t.search}
-          disabled={!matchedNodes.length}
-        >
-          <ArrowUp size={16} />
-        </IconButton>
-      </form>
-    </div>
+    </GraphQuery>
 
     {proposalsOpen && <Modal title={copy.pendingKnowledge} onClose={() => setProposalsOpen(false)}>
       <div className="form-stack">

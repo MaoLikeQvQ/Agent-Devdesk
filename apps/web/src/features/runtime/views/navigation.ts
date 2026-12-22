@@ -3,7 +3,7 @@ import type { ChatSession } from '@agent-devdesk/contracts/engine/contracts.js'
 export type WorkPage = 'board' | 'graph' | 'files'
 export type WorkspaceView = { page: 'chat'; id: string; messageId?: string }
   | { page: 'task'; id: string; revision?: number }
-  | { page: 'settings' | 'inbox' | 'skills' | 'knowledge' | WorkPage }
+  | { page: 'settings' | 'inbox' | 'skills' | 'knowledge' | 'requestLogs' | WorkPage }
 
 type Layout = { chat: string; panel: WorkPage; paired: boolean; showChat: boolean }
 

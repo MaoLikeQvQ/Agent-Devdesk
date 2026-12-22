@@ -1,7 +1,7 @@
 import { isCollaborationTool, type CompactionTrace, type SessionTrace, type ToolTrace } from '@agent-devdesk/contracts/engine/trace.js'
 import { CircleAlert, FilePenLine, FileText, FolderOpen, FoldVertical, LoaderCircle, Search, Wrench } from 'lucide-react'
 import { useContext } from 'react'
-import { DiffLink, TaskWorkspace } from './task-changes'
+import { DiffLink, EditWorkspace, TaskWorkspace } from './task-changes'
 import { copy, toolLabel } from '../../shared/i18n/zh-CN'
 import { traceCopy as t } from './trace-zh-CN'
 import { ActivityDisclosure } from './activity-disclosure'
@@ -38,6 +38,7 @@ function target(item: ToolTrace) {
 
 function ToolGroup({ items, outputs }: { items: ToolTrace[]; outputs?: Map<string, string> }) {
   const workspace = useContext(TaskWorkspace)
+  const edits = useContext(EditWorkspace)
   const first = items[0]
   if (first.name === 'bash' || first.name === 'run_check') return <CommandTrace items={items} outputs={outputs} />
   const label = first.skill ? t.skill : Object.hasOwn(toolLabel, first.name)
@@ -58,8 +59,11 @@ function ToolGroup({ items, outputs }: { items: ToolTrace[]; outputs?: Map<strin
     </ActivityDisclosure>
   }
   const { path, status } = first
-  if (edit && path && workspace?.task.worktree && workspace.task.baseSha && status === 'completed') {
-    return <DiffLink workspace={workspace} path={path}>
+  if (edit && path && status === 'completed') {
+    const run = edits?.runs.findLast(run => run.files.some(file => file.path === path))
+    const source = edits && run ? { sessionId: edits.sessionId, project: edits.project, runId: run.id }
+      : workspace?.task.worktree && workspace.task.baseSha ? workspace : null
+    if (source) return <DiffLink workspace={source} path={path}>
       <Icon size={14} aria-hidden /><span>{label}</span><span className="trace-target">{path}</span>
     </DiffLink>
   }

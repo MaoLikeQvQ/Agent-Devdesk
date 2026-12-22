@@ -11,6 +11,7 @@ import { MemoryContext, selectMemory } from '../src/resources/memory-context.js'
 import { registerResourceRoutes } from '../src/resources/resources.js'
 import { memoryTools } from '../src/resources/memory-tools.js'
 import { Store } from '../src/storage/store.js'
+import { MemoryService } from '../src/engine/memory.js'
 
 function fixture(t: TestContext) {
   const data = mkdtempSync(join(tmpdir(), 'devdesk-memory-'))
@@ -52,6 +53,82 @@ function fixture(t: TestContext) {
 }
 
 const fields = { title: '规范', content: 'Alpha', category: 'decision' as const }
+
+test('workspace Main accepts empty create IDs, reviews in the original session and reads both generations', async t => {
+  const { store, projectId, tools, review, post, get, session, sessionId, another, runId } = fixture(t)
+  const root = mkdtempSync(join(tmpdir(), 'devdesk-proposal-'))
+  const engine = new MemoryService(join(root, 'project.sqlite'), join(root, 'global.sqlite'))
+  t.after(() => { engine.close(); rmSync(root, { recursive: true, force: true }) })
+  const invoke = tools()
+  const propose = async (input: object) => (await invoke('propose_memory', input) as { id: string }).id
+  const after = { role: 'main', type: 'fact', title: '项目结构', scope: 'project', content: 'Alpha' } as const
+  const legacy = await propose({ operation: 'create', after, id: '' })
+  store.workspaceMemory = id => id === projectId ? engine : undefined
+  const created = await propose({ operation: 'create', after, id: '' })
+  assert.match(created, /^MP-/)
+  const { proposals } = await session()
+  assert.deepEqual(proposals.map(item => item.id), [created, legacy])
+  assert.equal(proposals[0].runId, runId)
+  assert.equal(proposals[0].after?.category, 'fact')
+  assert.equal(proposals[0].after?.projectId, projectId)
+  assert.deepEqual((await session(another)).proposals, [])
+  assert.equal((await review(created, 'accepted', another)).statusCode, 409)
+  assert.deepEqual(await invoke('search_memory', {}), [])
+  assert.equal((await review(created)).statusCode, 200)
+  assert.equal((await review(created)).statusCode, 409)
+  assert.equal((await review(legacy)).statusCode, 200)
+  const [entry] = engine.search({ role: 'main', q: 'Alpha' })
+  const old = (await get()).memories[0]
+  const matches = await invoke('search_memory', { q: 'Alpha' }) as { id: string }[]
+  assert.deepEqual(matches.map(item => item.id).sort(), [old.id, entry.id].sort())
+  assert.ok(matches.every(item => !('content' in item)))
+  assert.deepEqual(await invoke('read_memory', { id: entry.id }), engine.get(entry.id))
+  await assert.rejects(tools('worker')('read_memory', { id: entry.id }))
+  await assert.rejects(tools('worker')('search_memory', { role: 'main' }))
+  for (const input of [
+    { operation: 'create', id: entry.id, after }, { operation: 'create', id: ' ', after },
+    { operation: 'create', id: '', extra: 1, after }, { operation: 'create', id: '' },
+    { operation: 'update', id: '', after }, { operation: 'delete', id: '' },
+    { operation: 'update', id: entry.id }, { operation: 'delete', id: entry.id, after },
+    { operation: 'update', id: entry.id, after: { ...after, scope: 'global' } },
+  ]) await assert.rejects(propose(input))
+  assert.deepEqual((await session()).proposals, [])
+  for (const id of [old.id, entry.id]) {
+    const change = await propose({ operation: 'update', id, after: { ...after, content: 'Beta' } })
+    assert.equal((await review(change)).statusCode, 200)
+    const changed = await invoke('read_memory', { id }) as MemoryEntry
+    assert.equal(changed.content, 'Beta')
+    assert.equal(changed.version, 2)
+  }
+  const removal = await propose({ operation: 'delete', id: entry.id })
+  const { harness } = await get()
+  assert.equal((await post('harness', { ...harness, projectMemory: false })).statusCode, 200)
+  assert.deepEqual(await invoke('search_memory', {}), [])
+  await assert.rejects(invoke('read_memory', { id: entry.id }))
+  await assert.rejects(propose({ operation: 'create', after }))
+  assert.equal((await review(removal)).statusCode, 403)
+  assert.equal((await review(removal, 'rejected')).statusCode, 200)
+  assert.equal(engine.get(entry.id).version, 2)
+  const global = await propose({ operation: 'create', after: { ...after, scope: 'global' } })
+  assert.equal((await review(global)).statusCode, 200)
+  const [shared] = engine.search({ role: 'main', scope: 'global', q: 'Alpha' })
+  assert.deepEqual(await invoke('search_memory', {}), [shared])
+  const context = new MemoryContext(store, { projectId, sessionId, target: 'main', runId }, () => [])
+  context.read('first', 'call', await invoke('read_memory', { id: shared.id }))
+  assert.equal((await session()).usage[0].available, true)
+  const forget = await propose({ operation: 'delete', id: shared.id })
+  assert.equal((await review(forget)).statusCode, 200)
+  assert.equal((await session()).usage[0].available, false)
+  assert.deepEqual(await invoke('search_memory', {}), [])
+})
+
+test('an unavailable workspace engine does not redirect new proposals to legacy storage', async t => {
+  const { store, tools, session } = fixture(t)
+  store.workspaceMemory = () => undefined
+  const after = { role: 'main', type: 'fact', title: '项目结构', scope: 'project', content: 'Alpha' }
+  await assert.rejects(tools()('propose_memory', { operation: 'create', after }), /暂不可用/)
+  assert.deepEqual((await session()).proposals, [])
+})
 
 test('Main may maintain other groups but neither Worker nor TaskLead can cross roles or propose', async t => {
   const { projectId, other, store, sessionId, post, get, tools } = fixture(t)

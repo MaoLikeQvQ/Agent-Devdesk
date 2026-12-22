@@ -18,7 +18,10 @@ export function ConnectingOrb({ size = 320, active = true }: { size?: number; ac
     canvas.height = size * dpr
     ctx.scale(dpr, dpr)
 
-    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    const motion = window.matchMedia('(prefers-reduced-motion: reduce)')
+    let primary = ''
+    let warm = ''
+    let secondary = ''
     const count = size >= 240 ? 108 : size >= 80 ? 54 : 28
     const golden = Math.PI * (3 - Math.sqrt(5))
     const points = Array.from({ length: count }, (_, i) => {
@@ -38,12 +41,8 @@ export function ConnectingOrb({ size = 320, active = true }: { size?: number; ac
     const start = performance.now()
 
     function render(now: number) {
-      if (!ctx || !canvas) return
-      const style = getComputedStyle(canvas)
-      const primary = style.getPropertyValue('--running').trim() || '#2563eb'
-      const warm = style.getPropertyValue('--attention').trim() || '#ad5c08'
-      const secondary = style.getPropertyValue('--ink').trim() || '#141416'
-      const elapsed = reduced || !active ? 0.8 : (now - start) / 1000
+      if (!ctx) return
+      const elapsed = motion.matches || !active ? 0.8 : (now - start) / 1000
       const rotY = elapsed * 0.28
       const rotX = Math.sin(elapsed * 0.22) * 0.24
       const cosY = Math.cos(rotY), sinY = Math.sin(rotY)
@@ -116,12 +115,27 @@ export function ConnectingOrb({ size = 320, active = true }: { size?: number; ac
       }
       ctx.globalAlpha = 1
 
-      if (!reduced && active) raf = requestAnimationFrame(render)
+      if (!motion.matches && active) raf = requestAnimationFrame(render)
     }
 
-    raf = requestAnimationFrame(render)
-    return () => cancelAnimationFrame(raf)
+    const repaint = () => {
+      const style = getComputedStyle(canvas)
+      primary = style.getPropertyValue('--running').trim()
+      warm = style.getPropertyValue('--attention').trim()
+      secondary = style.getPropertyValue('--ink').trim()
+      cancelAnimationFrame(raf)
+      raf = requestAnimationFrame(render)
+    }
+    const theme = new MutationObserver(repaint)
+    theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+    motion.addEventListener('change', repaint)
+    repaint()
+    return () => {
+      theme.disconnect()
+      motion.removeEventListener('change', repaint)
+      cancelAnimationFrame(raf)
+    }
   }, [size, active])
 
-  return <canvas ref={canvasRef} className="connecting-orb" width={size} height={size} style={{ width: size, height: size }} aria-hidden="true" />
+  return <canvas ref={canvasRef} className="connecting-orb" width={size} height={size} aria-hidden="true" />
 }

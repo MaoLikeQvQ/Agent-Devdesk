@@ -1,4 +1,6 @@
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { homedir } from "node:os";
+import { desktopPnpmBin } from "./desktop-pnpm.js";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { gitEnvironment } from "./git-environment.js";
 import { bundledOpenSpecCommandDirectory } from "./openspec-runtime.js";
@@ -18,10 +20,15 @@ export function initializeAgentProcessEnvironment() {
   };
   const hostPath = path.filter(directory =>
     ![sdkBin, openSpecBin].some(added => canonical(added) === canonical(directory)));
+  const commandPath = [...hostPath, dirname(process.execPath)];
+  if (process.platform === "darwin" && process.env.AGENT_DEVDESK_MANAGED === "1") {
+    const pnpmBin = desktopPnpmBin(commandPath, homedir(), process.env);
+    if (pnpmBin) commandPath.push(pnpmBin);
+  }
   // Include the SDK bin directory at the end so Pi does not prepend it.
   // OpenSpec retains its packaged command entry; host tools keep their order.
   const env = gitEnvironment({
-    PATH: [...new Set([openSpecBin, ...hostPath, dirname(process.execPath), sdkBin])].join(delimiter),
+    PATH: [...new Set([openSpecBin, ...commandPath, sdkBin])].join(delimiter),
     // A noninteractive Bash sources BASH_ENV before reading the Agent command.
     // An exported git() function also takes precedence over executable search.
     BASH_ENV: undefined,

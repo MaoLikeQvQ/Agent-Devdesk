@@ -2,8 +2,11 @@ import { randomUUID } from 'node:crypto'
 import type { AgentSession, ContextEvent, ExtensionFactory } from '@earendil-works/pi-coding-agent'
 import { estimateTextTokens } from '@earendil-works/pi-ai/utils/estimate'
 import type { MemoryEntry, ResourceUse } from '@agent-devdesk/contracts'
+import type { MemorySelection } from '@agent-devdesk/contracts/engine/memory.js'
 import type { Store } from '../storage/store.js'
 import { now } from '../domain/domain.js'
+import { renderMemory } from '../engine/memory.js'
+import { workspaceMemoryEntry } from './workspace-proposal.js'
 import { z } from 'zod'
 
 type Origin = Pick<ResourceUse, 'projectId' | 'target' | 'runId' | 'sessionId' | 'taskId'>
@@ -46,21 +49,42 @@ export function selectMemory(entries: MemoryEntry[]): Selection {
 }
 
 const readResult = z.object({
-  id: z.string().uuid(), title: z.string(), content: z.string(), version: z.number().int().positive(),
+  id: z.union([z.string().uuid(), z.string().max(160).regex(/^(?:M|K[SD]?)-[a-zA-Z0-9-]+$/)]),
+  title: z.string(), content: z.string(), version: z.number().int().positive(),
   type: z.enum(['fact', 'decision', 'procedure', 'preference']), scope: z.enum(['project', 'global']),
   role: z.enum(['main', 'worker', 'taskLead']), createdAt: z.string().optional(), updatedAt: z.string().optional(),
 })
 
+function workspaceSelection(projectId: string, selected: MemorySelection): Selection {
+  return {
+    preferences: [...selected.preferences, ...selected.knowledge ?? []].map(entry => workspaceMemoryEntry(projectId, entry)),
+    index: selected.index.map(({ id, title, version, createdAt, updatedAt, scope, type, role }) => ({
+      id, title, version, createdAt, updatedAt, enabled: true, category: type, target: role,
+      projectId: scope === 'project' ? projectId : null,
+    })),
+    omitted: selected.omitted, text: renderMemory(selected),
+  }
+}
+
+export function ungroupedMemoryContext(store: Store, sessionId: string, text: string) {
+  if (!store.workspaceMemory?.(null)?.knowledge?.recall) return
+  return new MemoryContext(store, { projectId: 'ungrouped', target: 'main', runId: randomUUID(), sessionId }, () =>
+    store.workspaceMemory?.(null)?.selectForRequest('main', text, undefined, {
+      projectMemory: true, globalMemory: false, knowledgeOnly: true, legacy: [],
+    }) ?? [])
+}
+
 export class MemoryContext {
   private pending = new WeakMap<AbortSignal, Request>()
   private previous?: { signature: string; ids: string[] }
-  constructor(private store: Store, private origin: Origin, private entries: () => MemoryEntry[]) {}
+  constructor(private store: Store, private origin: Origin, private entries: () => MemoryEntry[] | MemorySelection) {}
 
   prepare(event: ContextEvent, signal?: AbortSignal) {
     if (!signal || signal.aborted) return
     let selection: Selection
     try {
-      selection = selectMemory(this.entries())
+      const entries = this.entries()
+      selection = Array.isArray(entries) ? selectMemory(entries) : workspaceSelection(this.origin.projectId, entries)
     } catch {
       this.pending.set(signal, { marker: '' })
       return

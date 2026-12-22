@@ -10,7 +10,7 @@ import { clearDraft, messageBody, useDraft, type Draft } from './drafts'
 import { MessageAttachments } from './attachments'
 import { ThinkingLabel } from './activity-disclosure'
 import { MainActivity } from './activity'
-import { SessionAccessMode, useSessionApprovalMode } from './access-mode'
+import { useSessionEdits, type EditHistory } from './session-edits'
 import { SessionModel } from './session-model'
 import { ContextPanel, useContextCommand, sessionMetrics } from './context-panel'
 import { contextCopy } from './context-zh-CN'
@@ -20,7 +20,7 @@ import { contextCommands, referencesForSend, type ContextCommand } from '../runt
 import { SessionMemory } from '../resources/session-memory'
 import { PreviewControls } from '../previews/PreviewControls'
 import type { TaskTab } from '../workbench/workbench-state'
-import { TaskChanges } from './task-changes'
+import { EditWorkspace, TaskChanges } from './task-changes'
 import { ChatWindow } from './chat-window'
 import { PlanScope, ProposalCard, ProposalPanel, type ProposalActions } from './proposal-review'
 import { conversationRows } from './plan-progress'
@@ -84,7 +84,6 @@ export function MainConversation({ id, tasks, openTask, openLead, awaiting, conn
   const queryKey = ['discussion', id]
   const query = useQuery({ queryKey, select: withoutStream, queryFn: ({ signal }) => api.discussion(id, signal),
     refetchInterval: query => query.state.data?.busy ? 500 : 6000 })
-  const [approvalMode, setApprovalMode] = useSessionApprovalMode(id)
   const [reviewId, setReviewId] = useState<string>()
   const [policy, setPolicy] = useState<{ id: string; approval: 'auto' | 'human' }>()
   const reviewTrigger = useRef<HTMLButtonElement>(null)
@@ -113,15 +112,20 @@ export function MainConversation({ id, tasks, openTask, openLead, awaiting, conn
     },
     onError: () => void query.refetch(),
   })
+  const edits = useSessionEdits({
+    sessionId: id, enabled: !!query.data?.session.projectId, messages, busy: !!busy || mutation.isPending,
+    blocked: !!scope || !!proposal || !!queued.length || !!query.data?.browserHandoffId,
+    send: text => mutation.mutate({ action: 'messages', body: { text, files: [] } }),
+  })
   if (query.isPending) return <Loading label={copy.loadingSession} />
   if (!query.data || !messages) return <ErrorBox error={query.error} retry={() => void query.refetch()} />
-  const pending = mutation.isPending || !!busy
+  const pending = mutation.isPending || !!busy || edits.saving
   const projectId = query.data.session.projectId
   const submit = (draft: Draft) => {
-    if (mutation.isPending || (!draft.text.trim() && !draft.files.length)) return
+    if (mutation.isPending || edits.saving || (!draft.text.trim() && !draft.files.length)) return
     if (!busy || busy === 'chat') mutation.mutate({ action: busy ? 'queue' : 'messages', body: draft })
   }
-  const approval = policy && policy.id === proposal?.id ? policy.approval : approvalMode === 'full' ? 'auto' : 'human'
+  const approval = policy && policy.id === proposal?.id ? policy.approval : 'human'
   const review: ProposalActions | undefined = proposal && scope ? {
     scope, proposal, pending, approval,
     onApproval: approval => setPolicy({ id: proposal.id, approval }),
@@ -143,9 +147,9 @@ export function MainConversation({ id, tasks, openTask, openLead, awaiting, conn
     <section className="conversation main-conversation" aria-label={copy.chatWindow}>
       <MessageViewport {...scroll.list}>
         {!messages.length && <h2 className="discussion-empty">{projectId ? copy.mainWelcome : copy.ungroupedWelcome}</h2>}
-        <MainHistory session={query.data.session} messages={messages} tasks={tasks}
+        <MainHistory session={query.data.session} messages={messages} tasks={tasks} edits={edits.history}
           awaiting={awaiting} openTask={openTask} openLead={openLead} />
-        {projectId && <SessionMemory key={id + messages.length} projectId={projectId} sessionId={id} busy={!!busy} onUpdate={scroll.follow} />}
+        <SessionMemory key={id + messages.length} projectId={projectId} sessionId={id} busy={!!busy} onUpdate={scroll.follow} />
         {review ? <ProposalCard review={review} trigger={reviewTrigger} expanded={reviewing}
           reject={() => mutation.mutate({ action: 'reject', body: { version: review.proposal.id } })}
           open={() => {
@@ -168,14 +172,16 @@ export function MainConversation({ id, tasks, openTask, openLead, awaiting, conn
           </div>}
         </section>}
         {busy && (activity
-          ? <LiveReply id={id} activity={activity} busy={busy} />
+          ? <EditWorkspace.Provider value={edits.live}><LiveReply id={id} activity={activity} busy={busy} /></EditWorkspace.Provider>
           : <ThinkingLabel>{copy.discussionBusy[busy]}</ThinkingLabel>)}
+        {edits.summary}
       </MessageViewport>
       <div className="composer-wrap" ref={composer}>
         {scroll.control}
         <BrowserHandoff id={query.data.browserHandoffId} disabled={pending || queued.length > 0}
           resume={handoffId => mutation.mutate({ action: 'browser-resume', body: { handoffId } })} />
         <ErrorBox error={mutation.error ?? query.error ?? error} />
+        {edits.approval}
         {queued.length > 0 && <div className="queued-messages">
           {queued.map((item, i) => <div key={item.id}>
             <small>{copy.queued}</small>
@@ -189,31 +195,32 @@ export function MainConversation({ id, tasks, openTask, openLead, awaiting, conn
           commands={contextCommands} onCommand={onContext}
           candidates={(kind, q, signal) => api.discussionCandidates(id, kind, q, signal)}
           queue={busy === 'chat'} ungrouped={projectId === null}
-          accessControl={<SessionAccessMode value={approvalMode} onChange={mode => { setApprovalMode(mode); setPolicy(undefined) }} disabled={pending} />}
+          accessControl={edits.accessControl}
           sessionModel={<SessionModel detail={query.data} connections={connections} disabled={pending} openModels={openModels}
             change={preferences => mutation.mutate({ action: 'preferences', body: preferences })} />}
-          disabled={mutation.isPending} label={projectId ? copy.mainInput : copy.ungroupedInput} placeholder={proposal ? copy.adjustPlaceholder : projectId ? copy.mainPlaceholder : messages.length ? copy.continueChat : copy.ungroupedInput}
+          disabled={mutation.isPending || edits.saving} label={projectId ? copy.mainInput : copy.ungroupedInput} placeholder={proposal ? copy.adjustPlaceholder : projectId ? copy.mainPlaceholder : messages.length ? copy.continueChat : copy.ungroupedInput}
           onStop={busy ? () => mutation.mutate({ action: 'cancel', body: {} }) : undefined} />
         <SessionStatusBar stats={query.data.stats} onContext={showContext} />
         {command && <ContextPanel key={id} command={command} open={onContext}
           data={sessionMetrics(query.data)} busy={pending || !!queued.length}
           compact={signal => api.compact(id, signal)} refresh={() => void query.refetch()}>
-          {projectId ? <SessionMemory projectId={projectId} sessionId={id} busy={!!busy} onUpdate={scroll.follow} empty={contextCopy.noMemory} />
-            : <p>{contextCopy.noProject}</p>}
+          <SessionMemory projectId={projectId} sessionId={id} busy={!!busy} onUpdate={scroll.follow} empty={contextCopy.noMemory} />
         </ContextPanel>}
       </div>
     </section>
   </ChatWindow>
 }
 
-const MainHistory = memo(function MainHistory({ session, messages, tasks, awaiting, openTask, openLead }:
-  Pick<MainDetail, 'session' | 'messages'> & Pick<MainProps, 'tasks' | 'awaiting' | 'openTask' | 'openLead'>) {
+const MainHistory = memo(function MainHistory({ session, messages, edits, tasks, awaiting, openTask, openLead }:
+  Pick<MainDetail, 'session' | 'messages'> & Pick<MainProps, 'tasks' | 'awaiting' | 'openTask' | 'openLead'> &
+  { edits: EditHistory }) {
   const id = session.id
   const rows = conversationRows({ session, messages }, tasks)
   const grouped = new Set(rows.flatMap(row => row.group?.map(item => item.id) ?? []))
   const visibleTasks = new Map(tasks.map(task => [task.id, task]))
   const lastNotice = new Map(messages.filter(item => item.taskId).map(item => [item.taskId, item.id]))
   return rows.map(({ message, group, notices }) => {
+    const edit = edits.get(message.id)
     const linkedTask = message.taskId ? visibleTasks.get(message.taskId) : undefined
     const task = linkedTask && lastNotice.get(linkedTask.id) === message.id ? linkedTask : undefined
     const [notice, ...details] = message.taskId ? message.text.split('\n') : []
@@ -221,7 +228,9 @@ const MainHistory = memo(function MainHistory({ session, messages, tasks, awaiti
       {group && <PlanProgressCard tasks={group} notices={notices} awaiting={awaiting} openTask={openTask} openLead={openLead} />}
       {!notices && <article className={'message message-' + message.role}>
         <MessageAttachments files={message.attachments} />
-        {message.activity && <MainActivity activity={message.activity} label={copy.thought} end={message.createdAt} />}
+        {message.activity && <EditWorkspace.Provider value={edit?.workspace}>
+          <MainActivity activity={message.activity} label={copy.thought} end={message.createdAt} />
+        </EditWorkspace.Provider>}
         {message.activity?.preview && <Button type="button" variant="soft" onClick={() => {
           window.dispatchEvent(new CustomEvent('preview-request', { detail: { sessionId: id, ...message.activity?.preview } }))
         }}>{copy.previewActions[message.activity.preview.action]}</Button>}
@@ -237,6 +246,7 @@ const MainHistory = memo(function MainHistory({ session, messages, tasks, awaiti
           {details.length > 0 && <MarkdownBody>{details.join('\n')}</MarkdownBody>}
         </> : message.text && <><MarkdownBody>{message.text}</MarkdownBody><CopyMessage text={message.text} /></>}
       </article>}
+      {edit?.changes}
     </Fragment>
   })
 })

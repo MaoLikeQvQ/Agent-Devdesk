@@ -73,6 +73,21 @@ test('Main operates only the authorized project command, reuses the live instanc
   assert.equal(store.tasks().length, 0)
 })
 
+test('full session can start, inspect and restart without a shared project grant', async t => {
+  const { store, project, data, signal } = await fixture(t)
+  const turn = new AbortController()
+  const full = mainPreviewTools(store, data, project.id, signal, () => turn.signal)
+  const other = mainPreviewTools(store, data, project.id, signal)
+  await assert.rejects(call(other, 'start_project', { command: 'node serve.mjs' }), /授权/)
+  assert.equal((await call(full, 'start_project', { command: 'node serve.mjs' })).state, 'running')
+  assert.equal((await call(full, 'inspect_project')).httpStatus, 200)
+  await assert.rejects(call(other, 'stop_project'), /授权/)
+  assert.equal((await call(full, 'start_project', { restart: true })).state, 'running')
+  assert.equal((await call(full, 'stop_project')).state, 'stopped')
+  turn.abort()
+  await assert.rejects(call(full, 'start_project', { command: 'node serve.mjs' }), { name: 'AbortError' })
+})
+
 test('lead tools pin tracked materials, preview and receipts to the approved candidate and reject stale finalization', async t => {
   const { store, project, data, path, signal } = await fixture(t)
   await mkdir(join(path, 'archive'))
