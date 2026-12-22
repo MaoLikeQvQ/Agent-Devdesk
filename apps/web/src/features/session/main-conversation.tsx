@@ -8,6 +8,7 @@ import { copy } from '../../shared/i18n/zh-CN'
 import { ErrorBox, Loading, MarkdownBody } from '../../shared/ui/ui'
 import { clearDraft, messageBody, useDraft, type Draft } from './drafts'
 import { MessageAttachments } from './attachments'
+import { ThinkingLabel } from './activity-disclosure'
 import { MainActivity } from './activity'
 import { SessionAccessMode, useSessionApprovalMode } from './access-mode'
 import { SessionModel } from './session-model'
@@ -19,6 +20,7 @@ import { contextCommands, referencesForSend, type ContextCommand } from '../runt
 import { SessionMemory } from '../resources/session-memory'
 import { PreviewControls } from '../previews/PreviewControls'
 import type { TaskTab } from '../workbench/workbench-state'
+import { TaskChanges } from './task-changes'
 import { ChatWindow } from './chat-window'
 import { PlanScope, ProposalCard, ProposalPanel, type ProposalActions } from './proposal-review'
 import { conversationRows } from './plan-progress'
@@ -167,7 +169,7 @@ export function MainConversation({ id, tasks, openTask, openLead, awaiting, conn
         </section>}
         {busy && (activity
           ? <LiveReply id={id} activity={activity} busy={busy} />
-          : <Loading label={copy.discussionBusy[busy]} />)}
+          : <ThinkingLabel>{copy.discussionBusy[busy]}</ThinkingLabel>)}
       </MessageViewport>
       <div className="composer-wrap" ref={composer}>
         {scroll.control}
@@ -208,6 +210,7 @@ const MainHistory = memo(function MainHistory({ session, messages, tasks, awaiti
   Pick<MainDetail, 'session' | 'messages'> & Pick<MainProps, 'tasks' | 'awaiting' | 'openTask' | 'openLead'>) {
   const id = session.id
   const rows = conversationRows({ session, messages }, tasks)
+  const grouped = new Set(rows.flatMap(row => row.group?.map(item => item.id) ?? []))
   const visibleTasks = new Map(tasks.map(task => [task.id, task]))
   const lastNotice = new Map(messages.filter(item => item.taskId).map(item => [item.taskId, item.id]))
   return rows.map(({ message, group, notices }) => {
@@ -230,6 +233,7 @@ const MainHistory = memo(function MainHistory({ session, messages, tasks, awaiti
               {awaiting.includes(task.id) ? copy.answerTask : copy.openTaskSession}</Button>}
             {task && <PreviewControls projectId={task.projectId} task={task} />}
           </div>
+          {task && !grouped.has(task.id) && <TaskChanges task={task} />}
           {details.length > 0 && <MarkdownBody>{details.join('\n')}</MarkdownBody>}
         </> : message.text && <><MarkdownBody>{message.text}</MarkdownBody><CopyMessage text={message.text} /></>}
       </article>}

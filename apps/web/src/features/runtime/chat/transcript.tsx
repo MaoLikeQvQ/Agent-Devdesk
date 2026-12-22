@@ -6,27 +6,29 @@ import { imageMimeTypes } from '@agent-devdesk/contracts/engine/chat.js'
 import type { EngineProject } from '../../../engine'
 import { copy } from '../../../shared/i18n/zh-CN'
 import { ImagePreview } from '../../session/attachments'
+import { ActivityDisclosure, ThinkingLabel } from '../../session/activity-disclosure'
 import { SessionActivity } from '../../session/session-trace'
 import { chat } from './zh-CN'
 
-export const ReplyLog = memo(function ReplyLog({ activity }: { activity: Omit<ReplyActivity, 'message'> }) {
+export const ReplyLog = memo(function ReplyLog({ activity, writing }: { activity: Omit<ReplyActivity, 'message'>; writing?: boolean }) {
   const { status, events, thinkingLevel } = activity
-  const latest = status === 'running' ? events.at(-1)?.kind ?? 'started' : status
+  const latest = status !== 'running' ? status : writing ? 'text' : events.at(-1)?.kind ?? 'started'
   const entries = events.flatMap(event => event.trace ? [event.trace] : [])
-  return <>
-    <details className="runtime-reply-log">
-      <summary>{copy.thinking} · {thinkingLevel ? copy.thinkingLevels[thinkingLevel] : chat.unknown}
-        {!(status === 'running' && events.at(-1)?.trace) && ' · ' + chat.progress[latest]}</summary>
-      <ol>
-        {events.map((event, i) => !event.trace && <li key={i}>
-          {chat.progress[event.kind]}
-          {event.tool && ' · ' + chat.tools[event.tool]}
-          {event.reason && ' · ' + chat.reasons[event.reason]}
-        </li>)}
-      </ol>
-    </details>
-    <SessionActivity entries={entries} live={status === 'running'} />
-  </>
+  const running = status === 'running'
+  const thinking = latest === 'started' || latest === 'tool_end' || latest === 'model_recovered'
+  const text = thinking ? copy.discussionBusy.chat : chat.progress[latest]
+  const label = running ? <ThinkingLabel>{text}</ThinkingLabel> : <span>{text}</span>
+  return <ActivityDisclosure className="runtime-reply-log" label={label} autoOpen={running && entries.length > 0 && latest !== 'text'}>
+    <SessionActivity entries={entries} live={running} />
+    <div className="reply-meta">{copy.thinking} · {thinkingLevel ? copy.thinkingLevels[thinkingLevel] : chat.unknown}</div>
+    <ol>
+      {events.map((event, i) => !event.trace && <li key={i}>
+        {chat.progress[event.kind]}
+        {event.tool && ' · ' + chat.tools[event.tool]}
+        {event.reason && ' · ' + chat.reasons[event.reason]}
+      </li>)}
+    </ol>
+  </ActivityDisclosure>
 })
 
 export function AttachmentItem({ project, file }: { project: EngineProject; file: Attachment }) {

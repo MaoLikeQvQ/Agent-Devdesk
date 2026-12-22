@@ -31,7 +31,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ## Animate UI
 
-- `@animate-ui/react` 2.5.1 的 Button 原语用于主题和任务面板开关。
+- `@animate-ui/react` 2.5.1 的 Button 原语用于主题和任务面板开关。Collapsible 原语用于会话中的思考、工具和文件列表，按应用设置调整展开和收拢时长。
 - Panel Right 和 Sun Moon 源于 Animate UI 注册表，源码位于 `src/shared/ui/animate-ui`，已调整动画时长和弹簧参数。
 - 许可为 MIT + Commons Clause，允许在应用中使用，限制单独或以组件包形式销售、再分发原样组件。随组件保留上游许可文本。
 - 来源 [Animate UI](https://animate-ui.com/) · [Panel Right](https://animate-ui.com/r/icons-lucide-panel-right.json) · [Sun Moon](https://animate-ui.com/r/icons-lucide-sun-moon.json) · [许可证](src/shared/ui/animate-ui/LICENSE.md)。

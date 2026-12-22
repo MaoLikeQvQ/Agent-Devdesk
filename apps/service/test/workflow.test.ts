@@ -662,6 +662,11 @@ test("project discussions persist independently and only reviewed proposals crea
       assert.equal(changes.statusCode, 200);
       assert.deepEqual(changes.json().find((item: { path: string }) => item.path === "index.html"),
         i === 1 ? { path: "index.html", added: 1, deleted: 1 } : undefined);
+      if (i === 1) {
+        const diff = await f.send("GET", "/api/tasks/" + task.id + "/file-diff?path=index.html");
+        assert.equal(diff.statusCode, 200, diff.body);
+        assert.match(diff.json().diff, /\+<main>Delivered<\/main>/);
+      }
       const board = await snapshot();
       assert.equal(board.tasks.length, i);
       assert.equal(board.tasks.at(-1)?.activity?.passed, 3);

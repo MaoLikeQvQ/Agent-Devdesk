@@ -1,6 +1,7 @@
 import { discussionCandidates } from "../workflow/discussion-references.js";
 import { MainMessageInput, MessageInput, messageBodyLimit, prepareAttachments } from "../domain/attachments.js";
-import type { FileChange, MainLive } from "@agent-devdesk/contracts";
+import { taskChanges, taskFileDiff } from "../workspace/task-changes.js";
+import type { MainLive } from "@agent-devdesk/contracts";
 import { requestDeliveryChanges } from "../workflow/delivery-feedback.js";
 import { readMaterial } from "../workflow/delivery-materials.js";
 import { targetHead } from "../workflow/delivery.js";
@@ -319,22 +320,16 @@ export function createApi(workflow: Workflow, token?: string, logger: false | Wr
     store.event(task.id, "file.saved", "已保存 " + path);
     return saved;
   });
-  app.get("/api/tasks/:id/changes", async request => {
-    const { worktree, baseSha } = store.task(TaskPath.parse(request.params).id);
-    if (!worktree || !baseSha || !existsSync(worktree)) return [];
-    // Keep file contents out of the conversation. NUL separators preserve spaces, tabs and Unicode.
-    const options = ["--no-ext-diff", "--no-textconv", "--no-renames", "--numstat", "-z"];
-    const stats = await git(worktree, ["diff", ...options, baseSha, "--"], undefined, 2_000_000);
-    const changes: FileChange[] = [];
-    for (const row of stats.split("\0")) {
-      const match = /^(\d+|-)\t(\d+|-)\t(.+)$/s.exec(row);
-      if (!match) continue;
-      const [, added, deleted, path] = match;
-      changes.push(added === "-" ? { path } : { path, added: Number(added), deleted: Number(deleted) });
-    }
-    const untracked = await git(worktree, ["ls-files", "--others", "--exclude-standard", "-z"], undefined, 2_000_000);
-    for (const path of untracked.split("\0")) if (path) changes.push({ path, untracked: true });
-    return changes;
+  app.get("/api/tasks/:id/changes", async (request, reply) => {
+    const task = store.task(TaskPath.parse(request.params).id);
+    reply.header("Cache-Control", "private, no-store");
+    return taskChanges(task, task.worktreeBranch ?? "agent-devdesk/" + task.id, request.signal);
+  });
+  app.get("/api/tasks/:id/file-diff", async (request, reply) => {
+    const task = store.task(TaskPath.parse(request.params).id);
+    const { path } = z.strictObject({ path: z.string().min(1).max(4096) }).parse(request.query);
+    reply.header("Cache-Control", "private, no-store");
+    return taskFileDiff(task, task.worktreeBranch ?? "agent-devdesk/" + task.id, path, request.signal);
   });
   app.get("/api/tasks/:id/diff", async request => {
     const task = store.task(TaskPath.parse(request.params).id);

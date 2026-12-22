@@ -19,7 +19,8 @@ import {
   thinkingLevelSchema,
 } from "@agent-devdesk/contracts/engine/contracts.js";
 import { AppError, errorText } from "./store.js";
-import { existingWithin } from "./engineering.js";
+import { existingWithin, taskBranch } from "./engineering.js";
+import { taskChanges, taskFileDiff } from "../workspace/task-changes.js";
 import type { Runtime } from "./runtime.js";
 import { projectRuntime, projectLease } from "./project-request.js";
 import { notifyProjectResourceChange, type ProjectAccess } from "./project-runtime.js";
@@ -409,6 +410,17 @@ export function registerRuntimeRoutes(app: FastifyInstance, projects: ProjectAcc
     return runtime.view(idParams.parse(request.params).id);
   },
   );
+  app.get("/tasks/:id/changes", async (request, reply) => {
+    const task = projectRuntime(request).store.task(idParams.parse(request.params).id);
+    reply.header("Cache-Control", "private, no-store");
+    return taskChanges(task, taskBranch(task.id), request.signal);
+  });
+  app.get("/tasks/:id/file-diff", async (request, reply) => {
+    const task = projectRuntime(request).store.task(idParams.parse(request.params).id);
+    const { path } = z.strictObject({ path: z.string().min(1).max(4096) }).parse(request.query);
+    reply.header("Cache-Control", "private, no-store");
+    return taskFileDiff(task, taskBranch(task.id), path, request.signal);
+  });
   app.get("/tasks/:id/change", async (request, reply) => {
     const runtime = projectRuntime(request);
     const { id } = idParams.parse(request.params);

@@ -1,3 +1,4 @@
+import type { FileChange, FileDiff } from '@agent-devdesk/contracts'
 import type { SessionContext, CompactionReceipt } from '@agent-devdesk/contracts/engine/session-context.js'
 import { teamUpdates } from './team'
 import { MessageAlerts, projectInbox, type AlertDelivery } from './inbox'
@@ -63,6 +64,8 @@ function taskClient({ read, write, raw }: Scope, id: string, team: ReturnType<ty
   const delivery = (revision: number) => path + '/deliveries/' + revision
   return {
     detail: (signal?: AbortSignal) => read<TaskView>(path, signal),
+    changes: (signal?: AbortSignal) => read<FileChange[]>(path + '/changes', signal),
+    fileDiff: (file: string, signal?: AbortSignal) => read<FileDiff>(path + '/file-diff' + query({ path: file }), signal),
     change: (signal?: AbortSignal) => read<ChangeDirectory>(path + '/change', signal),
     changeFile: (file: string, version: string, signal?: AbortSignal) =>
       read<ChangeFile>(path + '/change/file' + query({ path: file, version }), signal),

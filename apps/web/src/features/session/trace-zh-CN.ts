@@ -22,15 +22,18 @@ export const traceCopy = {
   max: (n: number) => '上限 ' + n,
   skill: '读取技能',
   hidden: '参数已隐藏',
+  command: {
+    title: { running: '正在运行命令', completed: '已运行命令', failed: '命令运行失败', cancelled: '命令已中断' },
+    prefix: { running: '正在运行', completed: '已运行', failed: '运行失败', cancelled: '已中断' },
+    shell: 'Shell',
+    copy: '复制命令',
+    success: '成功',
+  },
   investigationProgress: ({ running, completed, failed, cancelled, tokens }: NonNullable<ToolTrace['investigations']>) =>
     [running && running + ' 项进行中', completed && completed + ' 项已完成',
       failed && failed + ' 项失败', cancelled && cancelled + ' 项已取消',
       tokens && tokens.toLocaleString('zh-CN') + ' tokens'].filter(Boolean).join(' · ') || '本轮暂无调查',
   repeated: (label: string, n: number) => label + ' ' + n + ' 次',
-  output: '查看输出',
-  summary: (name: string, n: number) => name === 'bash' ? '执行了 ' + n + ' 条命令'
-    : name === 'browser' ? '浏览器操作 ' + n + ' 次'
-    : name === 'read' ? '读取文件 ' + n + ' 次'
-    : name === 'grep' || name === 'find' ? '搜索了 ' + n + ' 次'
-    : '调用了 ' + n + ' 次工具',
+  directoryCount: (n: number) => '列出了 ' + n + ' 个目录',
+  commandCount: (n: number) => '执行了 ' + n + ' 条命令',
 }

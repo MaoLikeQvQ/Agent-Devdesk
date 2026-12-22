@@ -233,10 +233,11 @@ export function RuntimeWorkspace({ destination, projects, compact, back, open, n
             acknowledge={()=>{warn(!project.inbox.acknowledge(pending).saved);mark(value=>value+1)}} /> :
           view.page === 'task' ? <RuntimeTask revision={view.revision} project={project} snapshot={data} refresh={refresh} taskId={view.id}
             onSession={chat} onDelete={() => {deletion.reset(); setRemove(view.id)}} /> :
-          <Panes projectId={project.id} conversation={session && <RuntimeChat
-            messageId={view.page === 'chat' ? view.messageId : undefined} model={model} project={project} snapshot={data}
-            refresh={refresh} sessionId={session.id} onTask={showTask} onNew={() => {if (!create.isPending) create.mutate()}}
-            onModel={() => go({page:'settings'})} onSession={chat} />}>
+          <Panes projectId={project.id} scope={JSON.stringify([project.runtimeId, session?.id, view.page, workPage, paired])}
+            conversation={session && <RuntimeChat
+              messageId={view.page === 'chat' ? view.messageId : undefined} model={model} project={project} snapshot={data}
+              refresh={refresh} sessionId={session.id} onTask={showTask} onNew={() => {if (!create.isPending) create.mutate()}}
+              onModel={() => go({page:'settings'})} onSession={chat} />}>
             {(dual || workView) && panel(workPage)}
           </Panes>}
       </div>

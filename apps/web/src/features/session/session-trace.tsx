@@ -1,7 +1,11 @@
 import { isCollaborationTool, type CompactionTrace, type SessionTrace, type ToolTrace } from '@agent-devdesk/contracts/engine/trace.js'
-import { ChevronRight, CircleAlert, FoldVertical, LoaderCircle } from 'lucide-react'
+import { CircleAlert, FilePenLine, FileText, FolderOpen, FoldVertical, LoaderCircle, Search, Wrench } from 'lucide-react'
+import { useContext } from 'react'
+import { DiffLink, TaskWorkspace } from './task-changes'
 import { copy, toolLabel } from '../../shared/i18n/zh-CN'
 import { traceCopy as t } from './trace-zh-CN'
+import { ActivityDisclosure } from './activity-disclosure'
+import { CommandTrace } from './command-trace'
 import { traceGroups } from './trace-groups'
 import './session-trace.css'
 
@@ -33,37 +37,48 @@ function target(item: ToolTrace) {
 }
 
 function ToolGroup({ items, outputs }: { items: ToolTrace[]; outputs?: Map<string, string> }) {
-  const active = items.find(item => item.status === 'running')
-  const latest = active ?? items[items.length - 1]!
-  const status = active ? 'running' : items.find(item => item.status === 'failed')?.status
-    ?? items.find(item => item.status === 'cancelled')?.status ?? latest.status
-  const label = latest.skill ? t.skill : Object.hasOwn(toolLabel, latest.name)
-    ? toolLabel[latest.name as keyof typeof toolLabel] : copy.toolCall
-  const collaboration = isCollaborationTool(latest.name)
-  const title = items.length === 1 ? label : collaboration ? t.repeated(label, items.length) : t.summary(latest.name, items.length)
-  const preview = latest.name === 'spawn_agent' ? items.map(target).join(' · ') : target(latest) || (collaboration ? '' : latest.name)
-  return <details className="session-trace-group">
-    <summary data-status={status}>
-      <StatusIcon status={status} />
-      <span>{title}</span>{preview && <code title={preview}>{preview}</code>}
-      {status !== 'completed' && <span>{t.status[status]}</span>}
-      <ChevronRight className="trace-chevron" size={14} aria-hidden />
-    </summary>
-    <ol>
-      {items.map(item => {
-        const facts = [item.name, item.offset !== undefined && t.offset(item.offset),
-          item.limit !== undefined && t.max(item.limit), item.count !== undefined && t.matches(item.count),
-          item.exitCode !== undefined && t.exit(item.exitCode), t.status[item.status],
-          item.elapsedMs !== undefined && t.elapsed(item.elapsedMs)].filter(Boolean)
-        const output = !collaboration && outputs?.get(item.id)
-        return <li key={item.id} data-status={item.status}>
-          <code>{target(item) || label}</code>
-          <small>{facts.join(' · ')}</small>
-          {output && <details className="tool-output"><summary>{t.output}</summary><pre>{output}</pre></details>}
-        </li>
-      })}
-    </ol>
-  </details>
+  const workspace = useContext(TaskWorkspace)
+  const first = items[0]
+  if (first.name === 'bash' || first.name === 'run_check') return <CommandTrace items={items} outputs={outputs} />
+  const label = first.skill ? t.skill : Object.hasOwn(toolLabel, first.name)
+    ? toolLabel[first.name as keyof typeof toolLabel] : copy.toolCall
+  const edit = first.name === 'edit' || first.name === 'write'
+  const Icon = first.name === 'ls' ? FolderOpen : first.name === 'read' ? FileText
+    : first.name === 'grep' || first.name === 'find' ? Search : edit ? FilePenLine : Wrench
+  if (items.length > 1) {
+    const title = first.name === 'ls' ? t.directoryCount(items.length) : t.repeated(label, items.length)
+    const trigger = <><Icon size={14} aria-hidden /><span>{title}</span>
+      {items.some(item => item.status === 'failed') && <span data-status="failed">{t.status.failed}</span>}
+      {items.some(item => item.status === 'running') && <span>{t.status.running}</span>}
+    </>
+    return <ActivityDisclosure className="session-trace-group" label={trigger}>
+      <div className="trace-items">
+        {items.map(item => <ToolGroup key={item.id} items={[item]} />)}
+      </div>
+    </ActivityDisclosure>
+  }
+  const { path, status } = first
+  if (edit && path && workspace?.task.worktree && workspace.task.baseSha && status === 'completed') {
+    return <DiffLink workspace={workspace} path={path}>
+      <Icon size={14} aria-hidden /><span>{label}</span><span className="trace-target">{path}</span>
+    </DiffLink>
+  }
+  const preview = target(first)
+  const facts = [first.offset !== undefined && t.offset(first.offset),
+    first.limit !== undefined && t.max(first.limit), first.count !== undefined && t.matches(first.count),
+    first.exitCode !== undefined && t.exit(first.exitCode), t.status[status],
+    first.elapsedMs !== undefined && t.elapsed(first.elapsedMs)].filter(Boolean)
+  const trigger = <>
+    <Icon size={14} aria-hidden /><span data-status={status}>{label}</span>
+    {preview && preview !== t.hidden && <span className="trace-target" title={preview}>{preview}</span>}
+    {status !== 'completed' && <span data-status={status}>{t.status[status]}</span>}
+  </>
+  return <ActivityDisclosure className="session-trace-group" label={trigger}>
+    <div className="trace-items">
+      {preview && <code>{preview}</code>}
+      <small data-status={status}>{facts.join(' · ')}</small>
+    </div>
+  </ActivityDisclosure>
 }
 
 export function SessionActivity({ entries, live, outputs }: {

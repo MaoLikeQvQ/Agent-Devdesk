@@ -1,4 +1,4 @@
-import type { AttachmentUpload, ChatCandidate, MainLive, Task, TaskTrashRequest, TrashedTask } from '@agent-devdesk/contracts'
+import type { AttachmentUpload, ChatCandidate, FileDiff, MainLive, Task, TaskTrashRequest, TrashedTask } from '@agent-devdesk/contracts'
 import { createEngineApi } from '../../engine'
 import { desktop, type Connection } from '../platform/desktop'
 import { copy } from '../i18n/zh-CN'
@@ -113,6 +113,7 @@ export const api = {
   file: (id: string, path: string, signal?: AbortSignal) => json<FileContent>(taskPath(id) + '/file?' + new URLSearchParams({ path }), { signal }),
   saveFile: (task: Task, path: string, content: string, version: string) => send<FileContent>(taskPath(task.id) + '/file', { path, content, version, goalVersion: task.goalVersion ?? 1 }, 'PUT'),
   changes: (id: string, signal?: AbortSignal) => json<FileChange[]>(taskPath(id) + '/changes', { signal }),
+  fileDiff: (id: string, path: string, signal?: AbortSignal) => json<FileDiff>(taskPath(id) + '/file-diff?' + new URLSearchParams({ path }), { signal }),
   diff: (id: string, signal?: AbortSignal) => json<{ diff: string }>(taskPath(id) + '/diff', { signal }),
   roles: (projectId?: string, signal?: AbortSignal) => json<Role[] | { roles: Role[]; sources?: Partial<Record<Role['id'], string>> }>(rolePath(projectId), { signal }),
   saveRoles: (roles: Role[], projectId?: string) => send<unknown>(rolePath(projectId), { roles }, 'PUT'),

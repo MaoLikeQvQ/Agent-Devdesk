@@ -1,9 +1,10 @@
 import { useState, type ReactNode } from 'react'
 import { ConversationDivider } from '../../session/conversation-divider'
+import { OpenDiff, useDiffPanel } from '../../session/task-changes'
 import { work } from '../zh-CN'
 
-export function Panes({ projectId, conversation, children }: {
-  projectId: string; conversation?: ReactNode; children?: ReactNode
+export function Panes({ projectId, scope, conversation, children }: {
+  projectId: string; scope: string; conversation?: ReactNode; children?: ReactNode
 }) {
   const key = 'agent-devdesk:panes:' + projectId
   const [width, set] = useState(() => {
@@ -13,12 +14,14 @@ export function Panes({ projectId, conversation, children }: {
     set(value)
     try { localStorage.setItem(key, String(value)) } catch { /* Retain the current layout in memory. */ }
   }
-  const split = !!(conversation && children)
+  const diff = useDiffPanel(scope)
+  const split = !!(conversation && (children || diff.panel))
   const columns = `var(--drag-width, ${width}%) 7px minmax(0, 1fr)`
   return <div className="project-panes" style={{ gridTemplateColumns: split ? columns : 'minmax(0,1fr)' }}>
-    {conversation && <div key="chat" className="project-pane">{conversation}</div>}
+    {conversation && <div key="chat" className="project-pane"><OpenDiff.Provider value={diff.control}>{conversation}</OpenDiff.Provider></div>}
     {split && <ConversationDivider className="project-grip" label={work.resize} width={width}
       min={35} max={65} initial={48} onChange={resize} />}
-    {children && <div key="work" className="project-pane">{children}</div>}
+    {diff.panel}
+    {children && <div hidden={!!diff.panel} key="work" className="project-pane">{children}</div>}
   </div>
 }

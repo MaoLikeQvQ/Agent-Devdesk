@@ -1,0 +1,55 @@
+.command-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 3px;
+  margin: 3px 0 4px 7px;
+  padding-inline-start: 16px;
+  border-inline-start: 1px solid var(--line);
+}
+.command-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.command-list .activity-toggle > svg:first-child { color: var(--muted); }
+@media (hover: hover) {
+  .command-list .activity-toggle[aria-expanded=false]:not(:hover, :focus-visible) > svg:last-child { opacity: 0; }
+}
+.command-panel {
+  margin-block: 6px;
+  padding: 6px 9px;
+  background: var(--message-fill);
+  color: var(--secondary);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--round);
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.command-heading, .command-status {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.command-heading { margin-bottom: 8px; padding-inline-end: 3px; }
+.command-heading > span:first-child { margin-inline-end: auto; }
+.command-heading button { color: var(--muted); }
+.command-copy-error { color: var(--risk); }
+.command-panel pre { font: 13px/1.5 var(--font-mono); }
+.command-panel .command-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.command-text > span { color: var(--muted); user-select: none; }
+.command-panel .command-result {
+  max-height: 7.5em;
+  overflow: auto;
+  overscroll-behavior: contain;
+  white-space: pre;
+}
+.command-status {
+  justify-content: flex-end;
+  margin-top: 9px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.command-status > span { margin-inline-end: 6px; font-size: 12px; }

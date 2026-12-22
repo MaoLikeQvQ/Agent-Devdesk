@@ -468,7 +468,7 @@ export function Workbench() {
                     else ui.openTask(id, 'execution')
                   }}
                   awaiting={model.awaitingAnswerTaskIds ?? []} connections={model.connections} openModels={() => openSettings('model')} />
-              : session ? <ChatWindow board={sessionBoard}>
+              : session ? <ChatWindow key={session.id} board={sessionBoard}>
                 <Conversation key={session.id} id={session.taskId} openDetails={() => ui.openTask(session.taskId)}
                   onOrigin={selected?.originMainSessionId ? () => ui.selectSession(selected.originMainSessionId!, selected.projectId) : undefined} />
               </ChatWindow>

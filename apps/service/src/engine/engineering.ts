@@ -166,7 +166,7 @@ function unfinishedPlan(todos: Todo[], remaining?: number) {
   return error;
 }
 
-const taskBranch = (taskId: string) => `codex/${taskId.toLowerCase()}`;
+export const taskBranch = (taskId: string) => `codex/${taskId.toLowerCase()}`;
 const sourceChanged = (taskId: string) => new IntegrationBlocked(
   "TASK_SOURCE_CHANGED", `任务工作区的签出分支或来源版本已变化，预期分支为 ${taskBranch(taskId)}`,
   "保留当前工作区，核对任务分支及其版本后继续验证和交付",

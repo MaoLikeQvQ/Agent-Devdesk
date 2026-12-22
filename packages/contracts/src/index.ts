@@ -71,6 +71,7 @@ export type Run = { effectiveThinkingLevel?: Role["thinkingLevel"]; questionOnly
 };
 export type Check = { delivery?: import("./delivery.js").DeliveryVersion; id: string; taskId: string; kind: "test" | "browser" | "review"; name: string; success: boolean; output: string; sha?: string; screenshot?: string; revision?: number; verificationId?: string; runId?: string; exitCode?: number };
 export type TaskEvent = { seq: number; taskId: string; kind: string; role?: RoleId; text: string; data?: unknown; createdAt: string };
+export type FileDiff = { diff: string; truncated?: boolean };
 export type FileChange = { path: string; added?: number; deleted?: number; untracked?: boolean };
 export type AttachmentUpload = { name: string; data: string };
 export type Attachment = {

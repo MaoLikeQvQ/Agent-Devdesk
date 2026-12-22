@@ -84,7 +84,8 @@
   grid-template-columns: minmax(0, 1fr);
   justify-items: start;
   align-content: start;
-  gap: 28px;
+  --message-gap: 28px;
+  gap: var(--message-gap);
 }
 .conversation-scroll {
   flex: 1;
@@ -988,12 +989,12 @@
   background: var(--paper);
 }
 @container workspace (max-width: 625px) {
-  .chat-window[data-split="true"] > :not(.chat-board) { display: none; }
+  .chat-window[data-split="true"] > :not(.chat-board, .file-diff-pane) { display: none; }
   .chat-board { grid-column: 1 / -1; }
 }
 
 /* 思维过程、工具调用执行步骤与工作区文件变更 */
-.activity-line, .tool-row, .change-chips summary {
+.activity-line, .tool-row {
   display: flex;
   align-items: center;
   gap: 7px;
@@ -1002,7 +1003,7 @@
   font-size: 12.5px;
   min-height: 28px;
 }
-.conversation :is(.activity-line, .tool-row, .scope-review summary, .file-changes summary)::-webkit-details-marker { display: none; }
+.conversation :is(.activity-line, .tool-row, .scope-review summary)::-webkit-details-marker { display: none; }
 .activity-line {
   width: fit-content;
   max-width: 100%;
@@ -1013,6 +1014,7 @@
   flex-wrap: wrap;
   transition: background-color 120ms ease, color 120ms ease;
 }
+.activity-trace time,
 .activity-line time,
 .activity-line small {
   font-family: var(--font-mono);
@@ -1026,22 +1028,8 @@
   border: 1px solid var(--line-subtle);
   line-height: 18px;
 }
-.activity-line .spinner { color: var(--running); }
+
 .activity-trace { min-width: 0; width: 100%; }
-.activity-trace > summary { cursor: pointer; }
-.activity-trace > summary > svg:last-child,
-.tool-output > summary > svg:last-child {
-  color: var(--muted);
-  transition: transform 150ms ease;
-}
-.activity-trace > summary:hover, .change-chips summary:hover {
-  color: var(--ink);
-  background: var(--well);
-}
-.activity-trace[open] > summary > svg:last-child,
-.tool-output[open] > summary > svg:last-child {
-  transform: rotate(90deg);
-}
 .activity-steps {
   display: grid;
   gap: 3px;
@@ -1061,16 +1049,12 @@
   border-radius: var(--round-xs);
   transition: background-color 120ms ease;
 }
-.tool-output > summary.tool-row { cursor: pointer; }
-.tool-output > summary.tool-row:hover { background: var(--well); color: var(--ink); }
 .tool-row > svg:first-child { color: var(--muted); flex: none; }
 .tool-row span { flex: none; color: var(--secondary); font-weight: 500; font-size: 12px; }
-.tool-row code, .change-chips summary span {
+.tool-output code, .tool-row code {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.tool-row code {
   padding: 1px 7px;
   border-radius: var(--round-xs);
   background: var(--well);
@@ -1079,7 +1063,7 @@
   font-size: 11.5px;
 }
 .tool-row > svg[aria-label]:not(.tool-failure) { color: var(--success); margin-left: auto; }
-.tool-failure, .change-chips em { color: var(--risk); }
+.tool-failure { color: var(--risk); }
 .tool-row > .tool-failure { margin-left: auto; }
 .tool-output pre {
   margin: 4px 0 6px 22px;
@@ -1093,64 +1077,10 @@
   color: var(--secondary);
 }
 
-.file-changes { width: 100%; min-width: 0; color: var(--muted); font-size: 12px; }
-.file-changes > details > summary {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 8px;
-  margin-left: -8px;
-  border-radius: var(--round-xs);
-  font-weight: 520;
-  color: var(--secondary);
-  transition: background-color 120ms ease;
-}
-.file-changes > details > summary:hover { background: var(--well); color: var(--ink); }
-.change-chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: start; margin-top: 6px; }
-.change-chips details { max-width: 100%; }
-.change-chips details[open] { flex: 1 0 100%; }
-.change-chips details code {
-  display: block;
-  margin-top: 4px;
-  padding: 6px 9px;
-  border-radius: var(--round-xs);
-  background: var(--well);
-  border: 1px solid var(--line-subtle);
-  font-size: 11.5px;
-  color: var(--secondary);
-}
-.change-chips summary {
-  gap: 6px;
-  padding: 3px 9px;
-  min-height: 26px;
-  border: 1px solid var(--line);
-  border-radius: var(--round-xs);
-  background: var(--paper);
-  color: var(--ink);
-  font-size: 12px;
-  transition: background-color 120ms ease, border-color 120ms ease;
-}
-.change-chips summary:hover { background: var(--well); border-color: var(--line-strong); }
-.change-chips b { color: var(--success); }
-.change-chips b, .change-chips em { font: 540 11px var(--font-mono); }
-.change-chips button {
-  min-height: 26px;
-  padding: 2px 9px;
-  border-radius: var(--round-xs);
-  border: 1px solid var(--line);
-  background: var(--well);
-  color: var(--secondary);
-  font-size: 11.5px;
-}
-.change-chips button:hover { color: var(--ink); border-color: var(--line-strong); }
-
 @container conversation (max-width: 360px) {
   .conversation-scroll, .composer-wrap, .session-tools { padding-inline: 12px; }
   .composer-actions .rt-Button { font-size: 12px; }
   .activity-steps { padding-left: 10px; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .activity-line .spinner { animation: none; }
 }
 
 /* 消息复制按钮、回到最新悬浮按钮与底部运行/原型胶囊栏 */
@@ -1253,7 +1183,7 @@
 
 .goal-messages, .worker-report { color: var(--secondary); font-size: 13px; width: 100%; }
 .goal-messages article, .worker-report .markdown { padding: 10px 16px; }
-.conversation-content > details summary, .file-changes summary { cursor: pointer; }
+.conversation-content > details summary { cursor: pointer; }
 @container conversation (max-width: 340px) {
   .composer-actions .composer-model-thinking { display: none; }
 }

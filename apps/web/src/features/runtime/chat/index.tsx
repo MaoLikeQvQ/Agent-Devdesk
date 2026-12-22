@@ -9,6 +9,8 @@ import { Composer } from './composer'
 import { MessagePreview } from '../prototype'
 import { ContextPanel, ContextTrigger, useContextCommand } from '../../session/context-panel'
 import { SessionMemory, Records } from '../task/memory-records'
+import { TaskChanges, TaskWorkspace } from '../../session/task-changes'
+import { ThinkingLabel } from '../../session/activity-disclosure'
 import { ReplyLog, AttachmentItem } from './transcript'
 import { replyBuffer, type LiveReplyState } from './reply-buffer'
 import { referencesForSend } from './references'
@@ -48,7 +50,7 @@ function LiveReply({ project, sessionId, role, busy, keepReply, saved }: {
   keepReply: boolean
   saved: ReadonlySet<string>
 }) {
-  const [{ activity, id, text }, setReply] = useState<LiveReplyState>({ id: '', text: '' })
+  const [{ activity, id, text, writing }, setReply] = useState<LiveReplyState>({ id: '', text: '' })
   useEffect(() => {
     const handlers = listeners.get(project) ?? new Set<Listener>()
     listeners.set(project, handlers)
@@ -63,8 +65,9 @@ function LiveReply({ project, sessionId, role, busy, keepReply, saved }: {
     (!activity?.segment || activity.segment.id === id)
   if (!busy && !live) return null
   return <article className="message">
-    <header role="status">{role}{busy && ' · ' + chat.busy}</header>
-    {busy && activity?.status === 'running' && <ReplyLog activity={activity} />}
+    <header>{role}</header>
+    {busy && (activity?.status === 'running' ? <ReplyLog key={activity.id} activity={activity} writing={live && writing} />
+      : !live && !activity && <ThinkingLabel>{copy.discussionBusy.chat}</ThinkingLabel>)}
     {live && <MarkdownBody key={id} streaming>{text}</MarkdownBody>}
   </article>
 }
@@ -80,7 +83,9 @@ function Conversation({ project, snapshot, sessionId, refresh, onTask, session, 
   const main = session.target === 'main'
   const role = main ? 'Main' : 'TaskLead'
   const busy = snapshot.busySessionIds.includes(sessionId)
-  const running = !!session.taskId && snapshot.tasks.some(task => task.id === session.taskId && task.status === 'running')
+  const task = snapshot.tasks.find(item => item.id === session.taskId)
+  const workspace = useMemo(() => task ? { task, project } : null, [task, project])
+  const running = task?.status === 'running'
   const draftKey = 'runtime/' + project.id + '/' + sessionId
   const context = useQuery({
     queryKey: ['session-context', project.runtimeId, draftKey, busy, session.updatedAt],
@@ -146,49 +151,55 @@ function Conversation({ project, snapshot, sessionId, refresh, onTask, session, 
         {running ? chat.pause : copy.stopConsult}
       </Button>
     </div>}
-    <MessageViewport {...scroll.list}>
-      {main && <SessionMemory project={project} sessionId={sessionId} />}
-      {history.isPending ? <Loading label={copy.loadingSession} /> : main && !messages.length && !history.error &&
-        <h2 className="discussion-empty">{copy.mainWelcome}</h2>}
-      <ErrorBox error={history.error} retry={() => void reload()} />
-      {messages.map(message => {
-        const proposal = message.role === 'assistant' && message.proposal
-        const progress = message.replyActivity
-        return <article id={'runtime-message-' + message.id} className={'message message-' + message.role} key={message.id}>
-          {message.role !== 'user' && <header>{message.role === 'system' ? chat.system : role}</header>}
-          {progress && <ReplyLog activity={progress} />}
-          {message.content && <><MarkdownBody>{message.content}</MarkdownBody><CopyMessage text={message.content} /></>}
-          {!!message.attachments.length && <div className="attachment-list">
-            {message.attachments.map(file => <AttachmentItem project={project} file={file} key={file.id} />)}
-          </div>}
-          {message.preview && <MessagePreview project={project} message={message} />}
-          {message.question && session.pendingQuestionId !== message.id && message.question.description &&
-            <MarkdownBody>{message.question.description}</MarkdownBody>}
-          {message.question && session.pendingQuestionId === message.id && <fieldset disabled={pending}>
-            <Answer question={message.question} draftKey={draftKey + '/' + message.id}
-              answer={(optionIds, text, reset) => run(async () => {
-                await client.answer({ questionId: message.id, optionIds, text })
-                reset()
-              })} />
-          </fieldset>}
-          {proposal && <fieldset disabled={pending}>
-            <ProposalCard project={project} sessionId={sessionId} proposal={proposal}
-              pending={session.pendingProposal?.id === proposal.id}
-              decide={(decision, approval) => run(() => client.confirm({ proposalId: proposal.id, action: decision, approval }))} />
-          </fieldset>}
-          {main && message.taskId && (message.reviewAttention || taskLinks.get(message.taskId) === message.id) &&
-            <div><Button variant="soft" size="1" onClick={() => onTask(message.taskId!, message.reviewAttention?.revision)}>
-              {message.reviewAttention ? chat.review(message.reviewAttention.revision) : chat.task}
-            </Button></div>}
-        </article>
-      })}
-      <LiveReply project={project} sessionId={sessionId} role={role} busy={busy}
-        keepReply={keepReply} saved={saved} />
-      <ErrorBox error={memory.error} retry={() => void reloadMemory()} />
-      {proposals.map(item => <fieldset key={item.id} disabled={pending}>
-        <MemoryCard proposal={item} decide={accept => run(() => project.memory.decide(sessionId, item.id, accept))} />
-      </fieldset>)}
-    </MessageViewport>
+    <TaskWorkspace.Provider value={workspace}>
+      <MessageViewport {...scroll.list}>
+        {main && <SessionMemory project={project} sessionId={sessionId} />}
+        {history.isPending ? <Loading label={copy.loadingSession} /> : main && !messages.length && !history.error &&
+          <h2 className="discussion-empty">{copy.mainWelcome}</h2>}
+        <ErrorBox error={history.error} retry={() => void reload()} />
+        {messages.map(message => {
+          const proposal = message.role === 'assistant' && message.proposal
+          const progress = message.replyActivity
+          const linked = main && message.taskId && taskLinks.get(message.taskId) === message.id
+            ? snapshot.tasks.find(item => item.id === message.taskId) : undefined
+          return <article id={'runtime-message-' + message.id} className={'message message-' + message.role} key={message.id}>
+            {message.role !== 'user' && <header>{message.role === 'system' ? chat.system : role}</header>}
+            {progress && <ReplyLog activity={progress} />}
+            {message.content && <><MarkdownBody>{message.content}</MarkdownBody><CopyMessage text={message.content} /></>}
+            {!!message.attachments.length && <div className="attachment-list">
+              {message.attachments.map(file => <AttachmentItem project={project} file={file} key={file.id} />)}
+            </div>}
+            {message.preview && <MessagePreview project={project} message={message} />}
+            {message.question && session.pendingQuestionId !== message.id && message.question.description &&
+              <MarkdownBody>{message.question.description}</MarkdownBody>}
+            {message.question && session.pendingQuestionId === message.id && <fieldset disabled={pending}>
+              <Answer question={message.question} draftKey={draftKey + '/' + message.id}
+                answer={(optionIds, text, reset) => run(async () => {
+                  await client.answer({ questionId: message.id, optionIds, text })
+                  reset()
+                })} />
+            </fieldset>}
+            {proposal && <fieldset disabled={pending}>
+              <ProposalCard project={project} sessionId={sessionId} proposal={proposal}
+                pending={session.pendingProposal?.id === proposal.id}
+                decide={(decision, approval) => run(() => client.confirm({ proposalId: proposal.id, action: decision, approval }))} />
+            </fieldset>}
+            {main && message.taskId && (message.reviewAttention || taskLinks.get(message.taskId) === message.id) &&
+              <div><Button variant="soft" size="1" onClick={() => onTask(message.taskId!, message.reviewAttention?.revision)}>
+                {message.reviewAttention ? chat.review(message.reviewAttention.revision) : chat.task}
+              </Button></div>}
+            {linked && <TaskChanges task={linked} project={project} />}
+          </article>
+        })}
+        <LiveReply project={project} sessionId={sessionId} role={role} busy={busy}
+          keepReply={keepReply} saved={saved} />
+        <ErrorBox error={memory.error} retry={() => void reloadMemory()} />
+        {proposals.map(item => <fieldset key={item.id} disabled={pending}>
+          <MemoryCard proposal={item} decide={accept => run(() => project.memory.decide(sessionId, item.id, accept))} />
+        </fieldset>)}
+        {task && <TaskChanges task={task} project={project} />}
+      </MessageViewport>
+    </TaskWorkspace.Provider>
     <div className="composer-wrap">
       {scroll.control}
       <BrowserHandoff id={snapshot.browserHandoffs?.[sessionId]} disabled={pending || busy}

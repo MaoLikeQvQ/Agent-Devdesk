@@ -25,11 +25,15 @@ test('runtime chat combines one frame of text and activity without replaying sna
   buffer.receive({ type: 'reply_activity', data: activity })
   buffer.receive({ type: 'delta', data: { ...data, text: '好' } })
   assert.equal(renders.length, 0)
-  assert.deepEqual(flush(), { id: 'actor', text: '你好', activity })
+  assert.deepEqual(flush(), { id: 'actor', text: '你好', activity, writing: true })
+  buffer.receive({ type: 'reply_activity', data: { ...activity, events: [{ kind: 'tool_end' }] } })
+  assert.equal(flush().writing, false)
 
   buffer.receive({ type: 'delta', data: { ...data, snapshot: true, text: '你好' } })
   buffer.receive({ type: 'delta', data: { ...data, text: '！' } })
-  assert.equal(flush().text, '你好！')
+  const resumed = flush()
+  assert.equal(resumed.text, '你好！')
+  assert.equal(resumed.writing, true)
   const segment = { id: 'next', anchorUserMessageId: 'question', createdAt: 'now' }
   buffer.receive({ type: 'delta', data: { ...data, segment, text: '下一段' } })
   buffer.receive({ type: 'reply_activity', data: { ...activity, segment, status: 'completed' } })

@@ -105,7 +105,7 @@ export const copy = {
   proposalMerge: '合入方式', collapseProposal: '收起提案', proposalMore: (count: number) => '还有 ' + count + ' 个子任务',
   adjustPlaceholder: '告诉 Main 要调整哪些内容，发送后当前提案将失效…',
   createExecute: '创建并执行', rejectProposal: '暂不创建', originMain: '回到来源会话',
-  discussionBusy: { compact: '正在压缩上下文', chat: '思考中', plan: '正在编写并校验提案', confirm: '正在准备任务工作区' },
+  discussionBusy: { compact: '正在压缩上下文', chat: '正在思考', plan: '正在编写并校验提案', confirm: '正在准备任务工作区' },
   activityTime: (s: number) => (s >= 60 ? Math.floor(s / 60) + 'm ' : '') + s % 60 + 's',
   toolCount: (count: number) => count + ' 次调用', recentCalls: (count: number) => '最近 ' + count + ' 次调用',
   toolCall: '调用工具', toolFailed: '调用失败', toolSuccess: '调用成功', thought: '用时',

@@ -6,22 +6,21 @@
   font-size: 13px;
   color: var(--secondary);
 }
-.session-trace-group > summary, .session-compression {
+.session-compression {
   display: flex;
   align-items: center;
   gap: 6px;
   min-height: 28px;
   list-style: none;
 }
-.session-trace-group > summary { cursor: pointer; }
-.session-trace-group > summary::-webkit-details-marker { display: none; }
-.session-trace-group > summary:hover { color: var(--ink); }
-.session-trace-group > summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.session-trace svg, .session-trace-group > summary > span { flex: none; }
-.session-trace-group[open] > summary .trace-chevron { transform: rotate(90deg); }
+.session-trace-group .activity-toggle > span:not(.trace-target) { flex: none; }
+.trace-target {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .session-trace-group code { font: 12px/1.5 var(--font-mono); }
-.session-trace-group > summary code { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.session-trace-group > ol {
+.trace-items {
   margin: 0 0 6px 6px;
   border-inline-start: 1px solid var(--line-strong);
   padding-inline-start: 14px;
@@ -30,7 +29,7 @@
   overflow: auto;
   overscroll-behavior: contain;
 }
-.session-trace-group > ol > li { padding-block: 4px; overflow-wrap: anywhere; }
+.trace-items code { overflow-wrap: anywhere; }
 .session-trace small { display: block; font-size: 12px; color: var(--secondary); font-variant-numeric: tabular-nums; }
 .session-trace [data-status="failed"], .session-trace [data-status="failed"] small { color: var(--risk); }
 .session-trace .spinner { color: var(--running); }

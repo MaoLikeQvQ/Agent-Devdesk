@@ -6,6 +6,7 @@ import { PreviewControls } from '../previews/PreviewControls'
 import { BoardStatusBadge, TaskMetrics } from '../task-board/task-card'
 import { runningAgents, taskGroup } from '../task-board/task-sections'
 import type { TaskTab } from '../workbench/workbench-state'
+import { TaskChanges } from './task-changes'
 import { progressCopy } from './plan-progress-zh-CN'
 import './plan-progress.css'
 
@@ -36,6 +37,7 @@ function ProgressRow({ task, waiting, openTask, openLead }: Pick<Props, 'openTas
     {names && <div className="plan-progress-agents">
       <Bot size={14} aria-hidden="true" /><span title={names}>{names}</span>
     </div>}
+    <TaskChanges task={task} />
     {task.error && <p className="plan-progress-error" title={task.error}>{task.error}</p>}
     {reviewing && task.deliveryPolicy && <div className="plan-progress-merge">
       {copy.approvalMode[task.deliveryPolicy.approval]}

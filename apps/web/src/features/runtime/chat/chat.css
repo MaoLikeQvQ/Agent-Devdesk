@@ -33,7 +33,10 @@
 }
 
 .runtime-chat .runtime-reply-log { width: 100%; }
-.runtime-reply-log ol {
+.runtime-reply-log .reply-meta { color: var(--muted); font-size: 12px; padding-top: 4px; }
+.runtime-reply-log > .activity-body > ol {
+  color: var(--secondary);
+  font-size: 12px;
   list-style: decimal;
   padding-inline-start: 24px;
   max-height: 18rem;

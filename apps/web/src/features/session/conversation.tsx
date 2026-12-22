@@ -10,9 +10,10 @@ import { copy, displayRole } from '../../shared/i18n/zh-CN'
 import { activeStatuses, type Detail } from '../../shared/api/types'
 import { BoardStatusBadge, TrashTaskButton } from '../task-board/task-card'
 import { Empty, ErrorBox, Loading, MarkdownBody } from '../../shared/ui/ui'
-import { Activity, callsByRun, FileChips } from './activity'
+import { Activity, callsByRun } from './activity'
 import { RequestChanges } from '../task-detail/request-changes'
 import { Team } from '../task-detail/coordination'
+import { TaskChanges, TaskWorkspace } from './task-changes'
 import { PreviewControls } from '../previews/PreviewControls'
 import { CopyMessage, MessageViewport, useMessageScroll } from './message-controls'
 import { PromptInput } from './prompt-input'
@@ -37,6 +38,7 @@ function ConversationBody({ detail, openDetails, onOrigin }: { detail: Detail; o
   })
   const scroll = useMessageScroll([messages.length, events.at(-1)?.seq, detail.question?.id].join('/'))
   const active = activeStatuses.includes(task.status)
+  const workspace = useMemo(() => ({ task }), [task])
   const calls = useMemo(() => callsByRun(events), [events])
   const runsById = useMemo(() => new Map(runs.map(run => [run.id, run])), [runs])
   const liveRuns = useMemo(() => {
@@ -59,42 +61,44 @@ function ConversationBody({ detail, openDetails, onOrigin }: { detail: Detail; o
       {consulting && <Button size="1" variant="ghost" disabled={stopConsult.isPending} onClick={() => stopConsult.mutate()}>{copy.stopConsult}</Button>}
     </div>
     <ErrorBox error={action.error ?? stopConsult.error} />
-    <MessageViewport {...scroll.list}>
-      {history.length > 0 && <details className="goal-messages">
-        <summary>{copy.previousMessages}</summary>
-        {history.map(message => <article key={message.id}>
-          <small>{copy.goalVersion(message.goalVersion ?? 1)} · {displayRole(message.role)}</small>
-          <MessageAttachments files={message.attachments} />
-          <MarkdownBody>{message.text}</MarkdownBody>
+    <TaskWorkspace.Provider value={workspace}>
+      <MessageViewport {...scroll.list}>
+        {history.length > 0 && <details className="goal-messages">
+          <summary>{copy.previousMessages}</summary>
+          {history.map(message => <article key={message.id}>
+            <small>{copy.goalVersion(message.goalVersion ?? 1)} · {displayRole(message.role)}</small>
+            <MessageAttachments files={message.attachments} />
+            <MarkdownBody>{message.text}</MarkdownBody>
+          </article>)}
+        </details>}
+        {task.goal && <article className="message message-user" aria-label={copy.goal}>
+          <MarkdownBody>{task.goal}</MarkdownBody><CopyMessage text={task.goal} />
+        </article>}
+        {!current.length && !liveRuns.length && !task.goal && <Empty icon={<MessageSquare size={22} />} title={copy.noMessages} />}
+        {current.map(message => {
+          const run = message.runId ? runsById.get(message.runId) : undefined
+          if (run?.workerId) return <details key={message.id} className="worker-report">
+            <summary>{run.workerId} · {copy.workerOutput}</summary>
+            <MarkdownBody>{message.text}</MarkdownBody>
+          </details>
+          return <article key={message.id} aria-label={displayRole(message.role)} className={'message ' + (message.role === 'user' ? 'message-user' : '')}>
+            {run?.endedAt && <Activity start={run.startedAt} end={run.endedAt} label={(run.actor ?? displayRole(run.role)) + ' · ' + copy.thought}
+              calls={Array.from(calls.get(run.id)?.values() ?? [])} />}
+            <MessageAttachments files={message.attachments} />
+            {message.text && <><MarkdownBody>{message.text}</MarkdownBody><CopyMessage text={message.text} /></>}
+          </article>
+        })}
+        {liveRuns.map(({ run, stream, waiting, retry }) => <article key={run.id} className="message message-stream">
+          <Activity start={run.startedAt} paused={waiting}
+            label={waiting ? copy.waitingForAnswer : retry ?? (stream ? copy.streamInProgress : copy.discussionBusy.chat)}
+            calls={Array.from(calls.get(run.id)?.values() ?? [])} />
+          {stream && <MarkdownBody streaming>{stream}</MarkdownBody>}
         </article>)}
-      </details>}
-      {task.goal && <article className="message message-user" aria-label={copy.goal}>
-        <MarkdownBody>{task.goal}</MarkdownBody><CopyMessage text={task.goal} />
-      </article>}
-      {!current.length && !liveRuns.length && !task.goal && <Empty icon={<MessageSquare size={22} />} title={copy.noMessages} />}
-      {current.map(message => {
-        const run = message.runId ? runsById.get(message.runId) : undefined
-        if (run?.workerId) return <details key={message.id} className="worker-report">
-          <summary>{run.workerId} · {copy.workerOutput}</summary>
-          <MarkdownBody>{message.text}</MarkdownBody>
-        </details>
-        return <article key={message.id} aria-label={displayRole(message.role)} className={'message ' + (message.role === 'user' ? 'message-user' : '')}>
-          {run?.endedAt && <Activity start={run.startedAt} end={run.endedAt} label={(run.actor ?? displayRole(run.role)) + ' · ' + copy.thought}
-            calls={Array.from(calls.get(run.id)?.values() ?? [])} />}
-          <MessageAttachments files={message.attachments} />
-          {message.text && <><MarkdownBody>{message.text}</MarkdownBody><CopyMessage text={message.text} /></>}
-        </article>
-      })}
-      {liveRuns.map(({ run, stream, waiting, retry }) => <article key={run.id} className="message message-stream">
-        <Activity start={run.startedAt} paused={waiting}
-          label={(run.actor ?? displayRole(run.role)) + ' · ' + (waiting ? copy.waitingForAnswer : retry ?? (stream ? copy.streamInProgress : copy.discussionBusy.chat))}
-          calls={Array.from(calls.get(run.id)?.values() ?? [])} />
-        {stream && <MarkdownBody streaming>{stream}</MarkdownBody>}
-      </article>)}
-      <Team task={task} results={detail.workerResults} />
-      <FileChips task={task} active={active} />
-      <div className="task-previews"><PreviewControls projectId={task.projectId} task={task} /></div>
-    </MessageViewport>
+        <Team task={task} results={detail.workerResults} />
+        <TaskChanges task={task} />
+        <div className="task-previews"><PreviewControls projectId={task.projectId} task={task} /></div>
+      </MessageViewport>
+    </TaskWorkspace.Provider>
     <div className="composer-wrap">
       {scroll.control}
       {detail.question && <TaskAnswer key={detail.question.id} task={task} question={detail.question} onSubmit={scroll.jump} />}
