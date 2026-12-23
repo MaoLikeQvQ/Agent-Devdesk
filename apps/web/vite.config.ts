@@ -4,9 +4,12 @@ import { defineConfig, type Plugin } from 'vite'
 
 function manualChunks(id: string) {
   if (id.includes('/src/engine/') || id.includes('/packages/contracts/src/') || id.endsWith('zh-CN.ts')) return 'workspace'
+  // 两个工作台都按需打开知识库管理页。让图谱和详情跟随异步入口，避免与 runtime 互相引用。
+  if (/\/src\/features\/runtime\/knowledge\/(?:index|detail|lifecycle)\.tsx?$/.test(id)) return
   if (id.includes('/src/features/runtime/') && /\.tsx?$/.test(id)) return 'runtime'
   const path = id.split('/node_modules/').pop()
   if (!path || path === id) return
+  if (path.startsWith('@radix-ui/themes/')) return 'themes'
   if (/^(react|react-dom|scheduler|zustand|@tanstack|@tauri-apps|zod)\//.test(path)) return 'platform'
   if (/^(react-markdown|remark-gfm)\//.test(path)) return 'markdown'
   if (path.startsWith('katex/')) return 'math'
