@@ -16,9 +16,15 @@ export function registerServiceSkillsRoutes(app: FastifyInstance, config: Servic
     try { projects.broadcast("skills"); }
     catch (error) { app.log.error({ err: error }, "Skill change notification failed"); }
   };
+  // Warm only the shared, read-only catalog. Loading selections via discovered()
+  // would hold the SQLite write lock and queue shutdown behind the entire scan.
+  const warmup = new AbortController();
   app.addHook("onReady", async () => {
-    void resources.discovered().catch(() => app.log.warn("全局技能发现未完成，请刷新"));
+    void config.globalSkillCache?.read(warmup.signal).catch(() => {
+      if (!warmup.signal.aborted) app.log.warn("全局技能发现未完成，请刷新");
+    });
   });
+  app.addHook("preClose", async () => { warmup.abort(); });
   app.addHook("onClose", async () => resources.close());
   app.get("/skills/discovered", async (_request, reply) => {
     reply.header("Cache-Control", "no-store");

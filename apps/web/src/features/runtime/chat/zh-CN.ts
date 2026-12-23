@@ -1,5 +1,5 @@
 export const chat = {
-  search: '搜索会话名称或任务编号', noSessions: '未找到会话', group: { main: 'Main 主会话', task: 'Task 任务会话' },
+  search: '搜索会话名称或会话 ID', noSessions: '未找到会话', group: { main: 'Main 主会话', task: 'Task 任务会话' },
   copyId: (name: string) => '复制会话 ID · ' + name, resume: '切换会话',
   command: { new: '新建主会话', resume: '切换会话', model: '配置模型', thinking: '调整思考强度',
     context: '查看上下文占用', compact: '压缩当前会话上下文', memory: '查看会话记忆', usage: '查看用量与费用' },

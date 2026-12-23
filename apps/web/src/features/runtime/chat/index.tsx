@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import { Button } from '@radix-ui/themes'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import type { ChatSession, Snapshot } from '@agent-devdesk/contracts/engine/contracts.js'
+import type { ChatSession, Message, ReplyActivity, Snapshot } from '@agent-devdesk/contracts/engine/contracts.js'
 import type { EngineEvent, EngineProject } from '../../../engine'
 import { ErrorBox, Loading, MarkdownBody } from '../../../shared/ui/ui'
 import { copy } from '../../../shared/i18n/zh-CN'
@@ -11,6 +11,8 @@ import { ContextPanel, ContextTrigger, useContextCommand } from '../../session/c
 import { SessionMemory, Records } from '../task/memory-records'
 import { EditWorkspace, TaskChanges, TaskWorkspace } from '../../session/task-changes'
 import { useSessionEdits } from '../../session/session-edits'
+import { SessionActivity } from '../../session/session-trace'
+import { replyPositions } from './reply-timeline'
 import { ThinkingLabel } from '../../session/activity-disclosure'
 import { ReplyLog, AttachmentItem } from './transcript'
 import { replyBuffer, type LiveReplyState } from './reply-buffer'
@@ -43,7 +45,10 @@ export function publishChatEvent(project: EngineProject, event: EngineEvent) {
   listeners.get(project)?.forEach(listener => listener(event))
 }
 
-function LiveReply({ project, sessionId, role, busy, keepReply, saved }: {
+type ReplyUpdates = { activity?: ReplyActivity; messages: Message[] }
+
+function LiveReply({ project, sessionId, role, busy, keepReply, saved, onActivity }: {
+  onActivity: React.Dispatch<React.SetStateAction<ReplyUpdates>>
   project: EngineProject
   sessionId: string
   role: string
@@ -56,18 +61,37 @@ function LiveReply({ project, sessionId, role, busy, keepReply, saved }: {
     const handlers = listeners.get(project) ?? new Set<Listener>()
     listeners.set(project, handlers)
     const buffer = replyBuffer(sessionId, setReply)
-    handlers.add(buffer.receive)
+    // Update history only on tool or message boundaries. Token deltas stay
+    // in this child so the surrounding transcript does not render per token.
+    const receive = (event: EngineEvent) => {
+      if (buffer.receive(event) === false || event.type !== 'reply_activity' || event.data.sessionId !== sessionId) return
+      const activity = event.data
+      onActivity(current => {
+        const previous = current.activity?.id === activity.id ? current.messages : []
+        const messages = activity.message ? project.history.mergeChatHistory(previous, [activity.message]) : previous
+        return { activity, messages }
+      })
+    }
+    handlers.add(receive)
     return () => {
-      handlers.delete(buffer.receive)
+      handlers.delete(receive)
       buffer.cancel()
     }
-  }, [project, sessionId])
+  }, [project, sessionId, onActivity])
   const live = (busy || keepReply) && !!text && !saved.has(id) &&
     (!activity?.segment || activity.segment.id === id)
-  if (!busy && !live) return null
+  const positioned = activity?.firstMessageId && saved.has(activity.firstMessageId)
+  if (busy && positioned && !live && activity.status === 'running') {
+    const latest = activity.events.at(-1)?.kind
+    if (latest === 'model_waiting') return <ThinkingLabel>{chat.progress.model_waiting}</ThinkingLabel>
+    if (latest === 'tool_end' || latest === 'tool_error' || latest === 'model_recovered')
+      return <ThinkingLabel>{copy.discussionBusy.chat}</ThinkingLabel>
+    return null
+  }
+  if ((!busy || positioned || (activity && activity.status !== 'running')) && !live) return null
   return <article className="message">
     <header>{role}</header>
-    {busy && (activity?.status === 'running' ? <ReplyLog key={activity.id} activity={activity} writing={live && writing} />
+    {busy && !positioned && (activity?.status === 'running' ? <ReplyLog key={activity.id} activity={activity} writing={live && writing} />
       : !live && !activity && <ThinkingLabel>{copy.discussionBusy.chat}</ThinkingLabel>)}
     {live && <MarkdownBody key={id} streaming>{text}</MarkdownBody>}
   </article>
@@ -135,11 +159,15 @@ function Conversation({ project, snapshot, sessionId, refresh, onTask, session, 
   const run = (operation: () => Promise<unknown>) => {
     if (!pending) action.mutate(operation)
   }
+  const [updates, setUpdates] = useState<ReplyUpdates>({ messages: [] })
   const { messages, taskLinks, saved } = useMemo(() => {
-    const messages = project.history.orderChatHistory(history.data ?? [])
+    const rows = updates.messages.length
+      ? project.history.mergeChatHistory(updates.messages, history.data ?? []) : history.data ?? []
+    const messages = project.history.orderChatHistory(rows)
     const taskLinks = new Map(messages.filter(item => item.taskId).map(item => [item.taskId, item.id]))
     return { messages, taskLinks, saved: new Set(messages.map(item => item.id)) }
-  }, [project, history.data])
+  }, [project, history.data, updates.messages])
+  const positions = useMemo(() => replyPositions(messages, updates.activity), [messages, updates.activity])
   const edits = useSessionEdits({
     sessionId, project, enabled: main, messages, busy: busy || pending,
     blocked: !!session.pendingQuestionId || !!session.pendingProposal || !!snapshot.browserHandoffs?.[sessionId],
@@ -158,7 +186,8 @@ function Conversation({ project, snapshot, sessionId, refresh, onTask, session, 
       </Button>
     </div>}
     <TaskWorkspace.Provider value={workspace}>
-      <MessageViewport {...scroll.list}>
+      <MessageViewport {...scroll.list} commands={{ id: sessionId, project,
+        stopTurn: main && busy && !pending ? () => run(client.stop) : undefined }}>
         {main && <SessionMemory project={project} sessionId={sessionId} />}
         {history.isPending ? <Loading label={copy.loadingSession} /> : main && !messages.length && !history.error &&
           <h2 className="discussion-empty">{copy.mainWelcome}</h2>}
@@ -166,14 +195,20 @@ function Conversation({ project, snapshot, sessionId, refresh, onTask, session, 
         {messages.map(message => {
           const edit = edits.history.get(message.id)
           const proposal = message.role === 'assistant' && message.proposal
-          const progress = message.replyActivity
+          const progress = positions.before.get(message.id)
+          const after = positions.after.get(message.id)
           const linked = main && message.taskId && taskLinks.get(message.taskId) === message.id
             ? snapshot.tasks.find(item => item.id === message.taskId) : undefined
           return <Fragment key={message.id}>
             <article id={'runtime-message-' + message.id} className={'message message-' + message.role}>
               {message.role !== 'user' && <header>{message.role === 'system' ? chat.system : role}</header>}
-              {progress && <EditWorkspace.Provider value={edit?.workspace}><ReplyLog activity={progress} /></EditWorkspace.Provider>}
+              {progress && <EditWorkspace.Provider value={edits.history.get(progress.owner)?.workspace ?? (progress.status === 'running' ? edits.live : undefined)}>
+                <ReplyLog activity={progress} />
+              </EditWorkspace.Provider>}
               {message.content && <><MarkdownBody>{message.content}</MarkdownBody><CopyMessage text={message.content} /></>}
+              {after && <EditWorkspace.Provider value={edits.history.get(after.owner)?.workspace ?? (after.live ? edits.live : undefined)}>
+                <SessionActivity entries={after.entries} live={after.live} />
+              </EditWorkspace.Provider>}
               {!!message.attachments.length && <div className="attachment-list">
                 {message.attachments.map(file => <AttachmentItem project={project} file={file} key={file.id} />)}
               </div>}
@@ -203,7 +238,7 @@ function Conversation({ project, snapshot, sessionId, refresh, onTask, session, 
         })}
         <EditWorkspace.Provider value={edits.live}>
           <LiveReply project={project} sessionId={sessionId} role={role} busy={busy}
-            keepReply={keepReply} saved={saved} />
+            keepReply={keepReply} saved={saved} onActivity={setUpdates} />
         </EditWorkspace.Provider>
         {edits.summary}
         <ErrorBox error={memory.error} retry={() => void reloadMemory()} />

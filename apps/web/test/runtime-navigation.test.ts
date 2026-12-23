@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { previewFragment } from '../src/features/runtime/prototype/navigation'
+import { sidebarSessions } from '../src/features/workbench/session-navigation'
+import { useUi } from '../src/features/workbench/workbench-state'
 import { readProjectTabs, restoredView, saveLayout, saveProjectTabs } from '../src/features/runtime/views/navigation'
 
 test('preview links carry short navigation IDs only and support clearing the selection', () => {
@@ -13,6 +15,34 @@ test('preview links carry short navigation IDs only and support clearing the sel
   }
 })
 
+test('project and recent search inputs exclude task records even after feedback', () => {
+  const main = { id: 'main', name: '同名', projectId: 'p', target: 'main' as const, taskId: null, createdAt: '', updatedAt: '' }
+  const task = { ...main, id: 'lead', target: 'task' as const, taskId: 't' }
+  const git = { id: 'git', name: '同名', target: 'main' as const, projectId: 'p', engineProjectId: 'engine', lastMessageAt: '' }
+  const sessions = [task, main, { ...main, id: 'draft' }, { ...task, id: 'orphan' }, { ...main, archived: true, id: 'old' }]
+  const { recent, remaining } = sidebarSessions(sessions, [
+    { id: 'lead', lastMessageAt: '3' }, { ...git, id: 'git-task', target: 'task' }, git,
+    { id: 'main', lastMessageAt: '2' }, { id: 'old', lastMessageAt: '1' },
+  ])
+  assert.deepEqual(recent, [git, main])
+  assert.deepEqual([...remaining.keys()], ['draft'])
+  assert.equal(sessions.length, 5)
+})
+
+test('opening task details keeps Main; explicit execution records also work without an origin', t => {
+  const ui = useUi.getState()
+  t.after(() => useUi.setState(ui, true))
+  ui.selectSession('main', 'p')
+  ui.openTask('t', 'execution')
+  assert.equal(useUi.getState().sessionId, 'main')
+  ui.selectProject(null)
+  ui.openTaskRecord('orphan', 'p')
+  assert.equal(useUi.getState().taskRecordId, 'orphan')
+  assert.equal(useUi.getState().sessionId, null)
+  ui.selectSession('main', 'p')
+  assert.equal(useUi.getState().taskRecordId, undefined)
+})
+
 test('restored project tabs preserve order and never reopen archived conversations', t => {
   const values = new Map<string, string>()
   const old = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage')
@@ -23,8 +53,9 @@ test('restored project tabs preserve order and never reopen archived conversatio
   saveProjectTabs(['b', 'a', 'b'])
   assert.deepEqual(readProjectTabs(), ['b', 'a'])
   saveLayout('a', { chat: 'c', panel: 'files', paired: true, showChat: true })
-  assert.deepEqual(restoredView('a', [{ id: 'c', archived: true }]), { page: 'files' })
-  assert.deepEqual(restoredView('a', [{ id: 'c' }]), { page: 'chat', id: 'c' })
+  assert.deepEqual(restoredView('a', [{ id: 'c', target: 'main', archived: true }]), { page: 'files' })
+  assert.deepEqual(restoredView('a', [{ id: 'c', target: 'main' }]), { page: 'chat', id: 'c' })
+  assert.deepEqual(restoredView('a', [{ id: 'c', target: 'task' }, { id: 'main', target: 'main' }]), { page: 'board' })
   assert.deepEqual(restoredView('b', []), { page: 'board' })
   for (const key of values.keys()) values.set(key, '{')
   assert.deepEqual(readProjectTabs(), [])

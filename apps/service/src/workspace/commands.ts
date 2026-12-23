@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createServer } from "node:net";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
@@ -25,8 +25,43 @@ export async function stopAndWait(child: ChildProcess) {
     await Promise.race([closed, new Promise<void>(done => { release = setTimeout(done, 4000); })]);
   } finally { clearTimeout(force); clearTimeout(timeout); clearTimeout(release); }
 }
+// pnpm and test runners can create fresh process groups that inherit our pipes.
+// Inspect only numeric ownership, before TERM reparents the children. Never
+// signal a foreign group or look up an old PID once the leader has exited.
+function stopCheck(child: ChildProcess, signal: AbortSignal) {
+  const root = child.pid;
+  if (!root || child.exitCode !== null || child.signalCode !== null) return;
+  execFile("/bin/ps", ["-axo", "pid=,ppid=,pgid="], {
+    timeout: 300, killSignal: "SIGKILL", signal, maxBuffer: 2 * 1024 * 1024,
+  }, (error, stdout) => {
+    if (signal.aborted || child.exitCode !== null || child.signalCode !== null) return;
+    if (!error) {
+      const children = new Map<number, number[]>();
+      const groups = new Map<number, number>();
+      for (const line of stdout.trim().split("\n")) {
+        const [pid, parent, group] = line.trim().split(/\s+/).map(Number);
+        if (!(pid > 1 && parent > 0 && group > 0)) continue;
+        groups.set(pid, group);
+        const list = children.get(parent) ?? [];
+        list.push(pid);
+        children.set(parent, list);
+      }
+      if (groups.get(root) === root && children.get(process.pid)?.includes(root)) {
+        const tree = new Set([root]);
+        for (const pid of tree) for (const next of children.get(pid) ?? []) tree.add(next);
+        for (const pid of [...tree].reverse()) {
+          if (groups.get(pid) === root) continue;
+          try { process.kill(pid, "SIGKILL"); } catch { /* already exited */ }
+        }
+      }
+    }
+    stopProcess(child);
+  });
+}
+
 type CommandOptions = {
   cwd: string; signal?: AbortSignal; env?: NodeJS.ProcessEnv; timeout?: number; onOutput?: (text: string) => void;
+  onChunk?: (text: string) => void;
   shell?: boolean; outputLimit?: number; replaceEnv?: boolean; cleanupGroup?: boolean;
 };
 export async function run(program: string, args: string[], options: CommandOptions) {
@@ -40,21 +75,36 @@ export async function run(program: string, args: string[], options: CommandOptio
   const outputLimit = options.outputLimit ?? 100_000;
   let output = "";
   let force: ReturnType<typeof setTimeout> | undefined;
+  const cleanup = new AbortController();
+  const stopped = Promise.withResolvers<never>();
+  let ownedAtAbort = false;
   const abort = () => {
-    stopProcess(child);
-    force ??= setTimeout(() => stopProcess(child, "SIGKILL"), 1200);
+    ownedAtAbort = child.exitCode === null && child.signalCode === null;
+    // `close` waits for EOF on *all* inherited writers, even after `exit`.
+    // Bound the wait independently of process discovery and signal delivery.
+    force = setTimeout(() => {
+      if (ownedAtAbort) stopProcess(child, "SIGKILL");
+      child.stdout.destroy();
+      child.stderr.destroy();
+      child.unref();
+      stopped.reject(signal.reason);
+    }, 1200);
+    if (unix && options.cleanupGroup) stopCheck(child, cleanup.signal);
+    else if (ownedAtAbort) stopProcess(child);
   };
-  const timer = setTimeout(() => controller.abort(new AppError(408, "COMMAND_TIMEOUT", "命令运行超时")), options.timeout ?? 120_000);
+  const timeout = options.timeout ?? 120_000;
+  const timer = setTimeout(() => controller.abort(new AppError(408, "COMMAND_TIMEOUT", "命令运行超时（" + timeout / 1000 + " 秒）")), timeout);
   signal.addEventListener("abort", abort, { once: true });
   for (const pipe of [child.stdout, child.stderr]) {
     pipe.setEncoding("utf8");
     pipe.on("data", (text: string) => {
       output = (output + text).slice(-outputLimit);
+      options.onChunk?.(text);
       options.onOutput?.(text.slice(-20_000));
     });
   }
   try {
-    const code = await new Promise<number>((done, reject) => {
+    const closed = new Promise<number>((done, reject) => {
       child.once("error", (error: NodeJS.ErrnoException) => {
         if (program === "pnpm" && error.code === "ENOENT" && existsSync(options.cwd)) {
           reject(new AppError(409, "PNPM_NOT_FOUND", "无法启动 pnpm。请确认已安装 pnpm，且服务能在 PATH 中找到它，然后重启工作台并重新验收。"));
@@ -62,13 +112,15 @@ export async function run(program: string, args: string[], options: CommandOptio
       });
       child.once("close", result => done(result ?? 1));
     });
+    const code = await Promise.race([closed, stopped.promise]);
     signal.throwIfAborted();
     return { code, output };
   } finally {
     clearTimeout(timer);
     clearTimeout(force);
+    cleanup.abort();
     signal.removeEventListener("abort", abort);
-    if (signal.aborted || (unix && options.cleanupGroup)) stopProcess(child, "SIGKILL");
+    if (signal.aborted ? ownedAtAbort : unix && options.cleanupGroup) stopProcess(child, "SIGKILL");
   }
 }
 

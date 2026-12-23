@@ -2,7 +2,7 @@ import { requestLogFetch } from "../privacy/request-log-fetch.js";
 import { protectModelPayload } from "../privacy/credentials.js";
 import { compactSession, recentBudget } from './session-context.js';
 import { hasCompactableHistory, localOverflow, preservePendingInput, requestBudget } from '../engine/context-budget.js';
-import { localModelError, observeModelStream } from '../engine/model-stream.js';
+import { localModelError, observeModelStream, type WatchModelRequest } from '../engine/model-stream.js';
 import { contextPolicy, defaultContext } from '@agent-devdesk/contracts/engine/model-settings.js';
 import { openAIStandardRate } from '@agent-devdesk/contracts/engine/long-context.js';
 import { ActivityRecorder } from '../activity-trace.js';
@@ -36,6 +36,8 @@ import { createModelRuntime } from './model-runtime.js';
 import { isGitPath, scopedFileTools, within, workspaceTools } from './agent-workspace.js';
 
 export type AgentInput = {
+  onModelProgress?: () => void;
+  commands?: import('../local-commands.js').CommandScope;
   compute?: import('../compute/service.js').ComputeService;
   projectId?: string;
   manualCompaction?: (result: Awaited<ReturnType<typeof compactSession>>) => void;
@@ -235,12 +237,13 @@ function describeToolCall(toolName: string, args: unknown, cwd: string, apiKey: 
   };
 }
 
-function observeEvents(emit: Emit, apiKey: string, cwd: string, recorder: ActivityRecorder): (event: AgentSessionEvent) => void {
+function observeEvents(emit: Emit, apiKey: string, cwd: string, recorder: ActivityRecorder, signal: AbortSignal, progress?: () => void): (event: AgentSessionEvent) => void {
   let pendingText = '';
   let draft = false;
   const activeTools = new Map<string, string>();
 
   return event => {
+    if (event.type === 'message_update') progress?.();
     if (event.type === 'message_start' && event.message.role === 'assistant') draft = false;
     if (event.type === 'auto_retry_start') {
       const { attempt, maxAttempts, delayMs } = event;
@@ -275,28 +278,33 @@ function observeEvents(emit: Emit, apiKey: string, cwd: string, recorder: Activi
     }
     if (event.type === 'tool_execution_start') {
       const path = ['read', 'edit', 'write'].includes(event.toolName) ? event.args?.path : undefined;
-      const described = describeToolCall(event.toolName, event.args, cwd, apiKey);
+      const trace = recorder.start(event);
+      const described = trace.hasLocalCommand
+        ? { summary: trace.command ?? trace.name, text: trace.command ?? trace.name }
+        : describeToolCall(event.toolName, event.args, cwd, apiKey);
       activeTools.set(event.toolCallId, described.summary);
       emit('agent.tool_started', described.text, {
         tool: event.toolName, id: event.toolCallId, summary: described.summary,
         file: typeof path === 'string' ? safeText(basename(path), apiKey).slice(0, 160) : undefined,
-      }, recorder.start(event));
+      }, trace);
     }
-    if (event.type === 'tool_execution_update' && event.toolName === 'bash') {
+    if (event.type === 'tool_execution_update' && !recorder.update(event) && event.toolName === 'bash') {
       const output = toolOutput(event.partialResult);
       if (output) emit('agent.tool_updated', safeText(output, apiKey).slice(-4_000), {
         tool: event.toolName, id: event.toolCallId, summary: activeTools.get(event.toolCallId),
       });
     }
     if (event.type === 'tool_execution_end') {
-      const trace = recorder.end(event);
+      const trace = recorder.end(event, signal.aborted);
       const summary = trace?.browserAction === 'handoff' && !event.isError ? '浏览器 · 交给用户验证'
         : activeTools.get(event.toolCallId) ?? event.toolName;
       activeTools.delete(event.toolCallId);
       // Browser errors can echo form values, selectors and full URLs.
-      const output = event.toolName === 'bash' || (event.isError && event.toolName !== 'browser') ? toolOutput(event.result) : '';
-      emit('agent.tool_completed', safeText(output, apiKey).slice(-8_000) || (event.isError ? `${summary} 执行失败` : `${summary} 执行完成`), {
-        tool: event.toolName, id: event.toolCallId, summary, success: !event.isError,
+      const output = !trace?.hasLocalCommand && (event.toolName === 'bash' || (event.isError && event.toolName !== 'browser'))
+        ? toolOutput(event.result) : '';
+      const failed = event.isError || trace?.status === 'failed';
+      emit('agent.tool_completed', safeText(output, apiKey).slice(-8_000) || (failed ? `${summary} 执行失败` : `${summary} 执行完成`), {
+        tool: event.toolName, id: event.toolCallId, summary, success: !failed,
       }, trace);
     }
   };
@@ -602,25 +610,40 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
         const stream = session.agent.streamFunction;
         const retry = settingsManager.getRetryEnabled();
         session.agent.streamFunction = (current, context, options) => {
-          const { compute, projectId, model } = active.input;
+          const { compute, projectId, model, role } = active.input;
           const routing = projectId && compute?.canUse(projectId);
+          const sessionId = sessionManager.getSessionId();
           const local = compute?.requestLogs?.enabled
-            ? requestLogFetch(compute.requestLogs, model.modelId, model.apiKey, options?.fetch) : options?.fetch;
-          const routed = projectId && compute?.fetchFor(projectId, model, local, sessionManager.getSessionId());
+            ? requestLogFetch(compute.requestLogs, model.modelId, model.apiKey, options?.fetch, { projectId, sessionId }) : options?.fetch;
+          const fetchFor = (watch?: WatchModelRequest) => {
+            // Wrap the actual send, not the route's admission or fallback decision.
+            const send = local ?? fetch;
+            const direct: typeof fetch | undefined = watch ? (input, init) => watch(() => send(input, init)) : local;
+            return (projectId && compute?.fetchFor(projectId, model, direct, sessionId, sessionId, watch)) || direct;
+          };
           if (settingsManager.getRetryEnabled() !== (routing ? false : retry))
             settingsManager.applyOverrides({ retry: { enabled: routing ? false : retry } });
-          const run = () => stream(current, context, {
+          const run = (requestSignal = options?.signal, providerEvent?: (data: unknown) => void,
+            watch?: WatchModelRequest) => stream(current, context, {
             ...options,
-            ...(routed || local ? { fetch: routed || local } : {}),
+            signal: requestSignal,
+            onProviderStreamEvent: providerEvent ? (data, currentModel) => {
+              providerEvent(data);
+              return options?.onProviderStreamEvent?.(data, currentModel);
+            } : options?.onProviderStreamEvent,
+            fetch: fetchFor(watch),
             ...(routing ? { maxRetries: 0 } : {}),
             onPayload: async (payload, currentModel) => {
               const transformed = await options?.onPayload?.(payload, currentModel);
               return protectModelPayload(transformed ?? payload, model.apiKey);
             },
           });
-          if (routing || current.api !== 'openai-responses' || !options?.signal || options.signal !== session.agent.signal) return run();
+          const background = role === 'worker' || role === 'taskLead';
+          const recoverResponses = !routing && current.api === 'openai-responses';
+          if (!options?.signal || options.signal !== session.agent.signal || (!background && !recoverResponses)) return run();
           return observeModelStream({
-            model: current, parentSignal: options.signal, intervene: false, recoverResponses: true, run,
+            model: current, parentSignal: options.signal, intervene: background ? 'stall-only' : false, recoverResponses,
+            run: (signal, _progress, providerEvent, watch) => run(signal, providerEvent, watch),
           });
         };
       }
@@ -649,8 +672,8 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
       if (actor.file) input.onSessionFile?.(actor.file);
       let aborting: Promise<void> | undefined;
       const abort = () => { aborting ??= session.abort(); };
-      const recorder = new ActivityRecorder(cwd, input.model.apiKey, resourceLoader.getSkills().skills);
-      const unsubscribe = session.subscribe(observeEvents(emit, secret, cwd, recorder));
+      const recorder = new ActivityRecorder(cwd, input.model.apiKey, resourceLoader.getSkills().skills, input.commands);
+      const unsubscribe = session.subscribe(observeEvents(emit, secret, cwd, recorder, signal, input.onModelProgress));
       signal.addEventListener('abort', abort, { once: true });
       try {
         signal.throwIfAborted();
@@ -693,6 +716,7 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
           await aborting;
         } finally {
           unsubscribe();
+          recorder.close();
           for (const entry of sessionManager.getEntries()) {
             if (entry.type === 'compaction' || entry.type === 'branch_summary') recordUsage(entry);
           }

@@ -536,6 +536,7 @@ export class Workflow {
         mkdirSync(cwd, { mode: 0o700 });
       }
       const output = await this.engines.agent({
+        commands: { log: this.store.localCommands, owner: task.id, configuredCommand: () => this.store.task(task.id).testCommand },
         compute: this.compute, projectId: task.projectId,
         role: id, instructions: [role.instructions, finish || conflictPaths ? "" : resources.instructions].filter(Boolean).join("\n\n"), prompt: prompt + (history ? (questionOnly ? "\n\n当前追问\n" : "\n\n用户补充需求\n") + history : "") + context.text,
         images: context.images,

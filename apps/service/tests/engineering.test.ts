@@ -1,7 +1,7 @@
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { it, expect, vi } from "vitest";
 import { setTimeout as realDelay } from "node:timers/promises";
-import { writeFile, readFile, mkdir, readdir, rm, chmod } from "node:fs/promises";
+import { writeFile, readFile, mkdir, readdir, rm, chmod, utimes } from "node:fs/promises";
 import { devNull } from "node:os";
 import { basename, dirname, join, normalize, sep } from "node:path";
 import {
@@ -454,6 +454,55 @@ it("refuses a foreign Task checkout before a check or first delivery can stage i
     }
     expect(store.checks(task.id)).toHaveLength(1);
   } finally { await runtime.close(); await runner.close(); store.close(); }
+});
+
+// Reproduce a same-tick edit without depending on the test machine's clock.
+// Only this disposable repository ignores ctime. The real Git index still
+// detects the changed bytes because its timestamp matches the file's.
+async function rewriteInIndexTick(cwd: string, name: string, content: string) {
+  const file = join(cwd, name);
+  const index = await fixtureGit(cwd, "rev-parse", "--path-format=absolute", "--git-path", "index");
+  const tick = 1_700_000_000;
+  expect((await readFile(file)).length).toBe(Buffer.byteLength(content));
+  await fixtureGit(cwd, "config", "--local", "core.trustctime", "false");
+  await utimes(file, tick, tick);
+  await fixtureGit(cwd, "add", "--", name);
+  await utimes(index, tick, tick);
+  await writeFile(file, content);
+  await utimes(file, tick, tick);
+  expect(await fixtureGit(cwd, "ls-files", "--modified", "--", name)).toBe(name);
+}
+
+it("checkpoints an equal-size rewrite from the same clock tick as the Task index", async () => {
+  const { task, store, runner, engineering, signal, sha } = await checkedIntegration();
+  const cwd = task.worktree!;
+  try {
+    await rewriteInIndexTick(cwd, "page.txt", "task checkpoint\n");
+    const saved = await engineering.checkpoint(task, "Save latest content", signal);
+    expect(saved).not.toBe(sha);
+    expect(await fixtureGit(cwd, "show", "HEAD:page.txt")).toBe("task checkpoint");
+    expect(await fixtureGit(cwd, "rev-parse", "HEAD")).toBe(saved);
+    expect(store.task(task.id).commitSha).toBe(saved);
+    expect(await fixtureGit(cwd, "status", "--porcelain")).toBe("");
+    expect(await engineering.checkpoint(task, "No more edits", signal)).toBe(saved);
+  } finally { await runner.close(); store.close(); }
+});
+
+it("protects an equal-size local rewrite from the same clock tick as the target index", async () => {
+  const { project, data, store, runner, signal, sha } = await checkedIntegration({ updatesReadme: true });
+  try {
+    const base = await fixtureGit(project, "rev-parse", "HEAD");
+    const checkout = join(data, "detached");
+    await fixtureGit(project, "worktree", "add", "--detach", "--no-checkout", checkout, base);
+    const privateDir = await fixtureGit(checkout, "rev-parse", "--absolute-git-dir");
+    await rewriteInIndexTick(project, "README.md", "# Validation changed\n");
+    await expect(applyToBranch(project, privateDir, "main", base, sha, signal))
+      .rejects.toThrow(/交付涉及本地改动.*README\.md/);
+    expect(await fixtureGit(project, "rev-parse", "HEAD")).toBe(base);
+    expect(await fixtureGit(project, "show", ":README.md")).toBe("# Validation project");
+    expect(await readFile(join(project, "README.md"), "utf8")).toBe("# Validation changed\n");
+    expect(await exists(await indexLockAt(project))).toBe(false);
+  } finally { await runner.close(); store.close(); }
 });
 
 it("locks the Task checkout during checkpoint staging and binds check evidence to its branch", async () => {

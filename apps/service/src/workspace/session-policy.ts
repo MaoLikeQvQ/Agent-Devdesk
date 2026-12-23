@@ -49,7 +49,9 @@ export function sessionCommand(command: string, mode: EditMode) {
   throw new AppError(403, "SESSION_COMMAND_DENIED", "当前权限只能运行指定的 Git 检查或项目测试、类型检查、lint 和构建脚本");
 }
 
-export async function checkProject(root: string, command: string, mode: EditMode, signal: AbortSignal) {
+export const sessionCommandTimeout = 30 * 60_000;
+
+export async function checkProject(root: string, command: string, mode: EditMode, signal: AbortSignal, onChunk?: (chunk: string) => void) {
   const { git, args, label } = sessionCommand(command, mode);
   const env = {
     PATH: (process.env.PATH ?? "").split(delimiter).filter(path => isAbsolute(path)).join(delimiter),
@@ -57,12 +59,12 @@ export async function checkProject(root: string, command: string, mode: EditMode
     GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null",
     GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0",
   };
-  const options = { cwd: root, signal, timeout: 120_000, outputLimit: 8000, env, replaceEnv: true, cleanupGroup: true };
+  const options = { cwd: root, signal, timeout: sessionCommandTimeout, outputLimit: 8000, env, replaceEnv: true, cleanupGroup: true };
   let program = command.split(" ")[0];
   if (mode === "full") {
     // A shell is available only after the user selected full access for this
     // conversation. Never persist arbitrary command arguments in the activity log.
-    const result = await run(command, [], { ...options, shell: true, env: {
+    const result = await run(command, [], { ...options, onChunk, shell: true, env: {
       PATH: env.PATH, HOME: env.HOME, SystemRoot: env.SystemRoot, CI: "1", NO_COLOR: "1",
     } });
     return receipt(label, result, git);
@@ -78,7 +80,7 @@ export async function checkProject(root: string, command: string, mode: EditMode
     if (!existsSync(manifest) || realpathSync(manifest) !== manifest)
       throw new AppError(409, "SESSION_SCRIPT_ROOT", "当前项目根目录缺少有效 package.json");
   }
-  const result = await run(program, args, options);
+  const result = await run(program, args, { ...options, onChunk });
   return receipt(label, result, git);
 }
 

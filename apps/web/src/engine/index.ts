@@ -1,3 +1,4 @@
+import type { LocalAnswer } from '@agent-devdesk/contracts/engine/knowledge.js'
 import type { ModelSettings } from '@agent-devdesk/contracts/engine/model-settings.js'
 import type { ProjectDirectories, ProjectSummary } from '@agent-devdesk/contracts/engine/projects.js'
 import { query, scope, segment, type CheckedRequest } from './transport'
@@ -17,6 +18,12 @@ export function createEngineApi(request: CheckedRequest) {
   const { read, write, raw } = service
   return {
     models: models(service),
+    askLocal: async (q: string, signal: AbortSignal): Promise<LocalAnswer> => {
+      const response = await request('/api/knowledge/ask-local', {
+        method: 'POST', body: JSON.stringify({ q: q.trim() }), signal, cache: 'no-store', redirect: 'error',
+      })
+      return response.json()
+    },
     workspaceKnowledge: (projectId: string | null) =>
       knowledge(scope(request, '/api/workspace-knowledge/' + segment(projectId ?? 'ungrouped'))),
     importWorkspaceModel: (input: { connectionId?: string; expectedRevision: number }) =>

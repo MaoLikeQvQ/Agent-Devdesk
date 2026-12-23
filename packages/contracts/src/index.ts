@@ -86,7 +86,7 @@ export type ChatSession = {
   id: string; name: string; createdAt: string; updatedAt: string;
 } & ({ target: "main"; projectId: string | null; taskId: null; preferences?: SessionPreferences }
   | { target: "task"; projectId: string; taskId: string });
-export type MainActivity = { interrupted?: boolean; retry?: string; trace?: SessionTrace[]; preview?: { action: "start" | "stop" | "restart" | "prototype"; text: string }; stream?: string; startedAt: string; tools: string[]; total?: number };
+export type MainActivity = { progressText?: string; interrupted?: boolean; retry?: string; trace?: SessionTrace[]; preview?: { action: "start" | "stop" | "restart" | "prototype"; text: string }; stream?: string; startedAt: string; tools: string[]; total?: number };
 export type MainMessage = {
   id: string; sessionId: string; role: "user" | "assistant" | "system"; text: string; createdAt: string; taskId?: string;
   activity?: MainActivity; attachments?: Attachment[];
@@ -96,7 +96,9 @@ export type PlanItem = ScopeItem & { key: string; dependsOn: string[]; independe
 export type TaskScope = ScopeItem & { id: string; tasks?: PlanItem[] };
 export type TaskDraft = Proposal & { verification?: Verification; prototypeContext?: string; id: string; summary: string };
 export type SessionProposal = TaskDraft & { tasks?: (TaskDraft & { key: string })[] };
-export type MainLive = { sessionId: string; startedAt: string; delta?: string; offset?: number; truncateTo?: number; done?: boolean };
+export type MainLive = {
+  sessionId: string; startedAt: string; delta?: string; offset?: number; truncateTo?: number; trace?: SessionTrace; done?: boolean;
+};
 export type ChatCandidate = { name: string; path: string; workspace: string } | { id: string; name: string; description: string };
 export type QueuedMessage = { id: string; text: string; attachments?: Attachment[]; references?: import("./engine/contracts.js").ChatReference[] };
 export type SessionModelContext = {

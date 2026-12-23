@@ -2,6 +2,12 @@ export type ScrollPosition = Pick<HTMLElement, 'scrollTop' | 'clientHeight'>
 type Viewport = ScrollPosition & Pick<HTMLElement, 'scrollHeight'>
 export type ScrollChange = 'scroll' | 'update' | 'jump'
 
+// 展开长记录时保留标题的位置。按钮贴近底部时，只上移到能看到前几条记录。
+export function traceScrollLimit(viewport: ScrollPosition, spaceBelow: number) {
+  const reveal = Math.min(150, viewport.clientHeight * 0.4)
+  return viewport.scrollTop + Math.max(0, reveal - spaceBelow)
+}
+
 // 回看时，前面的消息换行会改变当前文字对应的 scrollTop。记录可见行中的
 // 一个字符，即使一整条长回复超过一屏，也能在分栏变宽或变窄后找到同一行。
 function readingPosition(viewport: HTMLElement) {

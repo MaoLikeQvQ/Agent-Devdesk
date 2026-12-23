@@ -1,3 +1,4 @@
+import { registerLocalCommands } from "./local-commands.js";
 import { registerSessionEdits } from "./session-edits.js";
 import { discussionCandidates } from "../workflow/discussion-references.js";
 import { MainMessageInput, MessageInput, messageBodyLimit, prepareAttachments } from "../domain/attachments.js";
@@ -192,6 +193,14 @@ export function createApi(workflow: Workflow, token?: string, logger: false | Wr
     } finally {
       reply.raw.off("close", cancel);
     }
+  });
+  registerLocalCommands(app, "/api/sessions", (_, id) => {
+    store.session(Id.parse(id));
+    return store.localCommands;
+  });
+  registerLocalCommands(app, "/api/tasks", (_, id) => {
+    store.task(Id.parse(id));
+    return store.localCommands;
   });
   app.get("/api/sessions/:id", request => discussions.detail(TaskPath.parse(request.params).id));
   const preferences = RoleConfig.pick({ connectionId: true, thinkingLevel: true }).strict();

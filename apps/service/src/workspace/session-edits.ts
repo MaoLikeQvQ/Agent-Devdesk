@@ -7,7 +7,7 @@ import { AppError, now } from "../domain/domain.js";
 import { tool } from "../engine/agents.js";
 import { sensitive } from "../engine/knowledge-events.js";
 import { SessionFiles } from "./session-files.js";
-import { checkProject, editApproval, sessionCommand, sessionScope } from "./session-policy.js";
+import { checkProject, editApproval, sessionCommand, sessionCommandTimeout, sessionScope } from "./session-policy.js";
 
 type Access = { root: string; archived?: boolean; busy: boolean; planning?: boolean };
 type Pending = NonNullable<SessionEdits["pending"]>;
@@ -24,7 +24,8 @@ const text = z.string().max(512 * 1024);
 export class SessionEditing {
   private files: SessionFiles;
   private active = new Map<string, Turn>();
-  constructor(private db: Database.Database, protectedRoots: string[], private access: (id: string) => Access) {
+  constructor(private db: Database.Database, protectedRoots: string[], private access: (id: string) => Access,
+    private commands: import("../local-commands.js").LocalCommands) {
     this.files = new SessionFiles(db, protectedRoots);
     db.exec(`CREATE TABLE IF NOT EXISTS session_edit_modes(
       root TEXT NOT NULL, session TEXT NOT NULL, mode TEXT NOT NULL, PRIMARY KEY(root,session));
@@ -53,7 +54,8 @@ export class SessionEditing {
     if (latest && ["stopped", "interrupted", "failed"].includes(latest.status)) {
       const files = this.files.list(root, id, latest.id).filter(file => !file.undone).map(file => file.path);
       lines.push("上轮未完成，以下记录仅供核对，用户明确要求后才继续。", JSON.stringify({
-        files: files.slice(0, 30), total: files.length, checks: JSON.parse(latest.checks).slice(-5),
+        files: files.slice(0, 30), total: files.length, checks: (JSON.parse(latest.checks) as EditRun["checks"]).slice(-5)
+          .map(({ command, success, exitCode }) => ({ command, success, exitCode })),
       }).slice(0, 3000));
     }
     return lines.join("\n");
@@ -129,7 +131,7 @@ export class SessionEditing {
   }
 
   tools(id: string, grants: readonly string[], parent?: AbortSignal) {
-    const execute = (args: Operation, signal?: AbortSignal) => this.execute(id, args,
+    const execute = (args: Operation, signal: AbortSignal | undefined, callId: string) => this.execute(id, args, callId,
       parent && signal ? AbortSignal.any([parent, signal]) : parent ?? signal);
     const tools = [];
     if (grants.includes("edit")) tools.push(tool("session_edit",
@@ -159,7 +161,7 @@ export class SessionEditing {
     }
   }
 
-  private async execute(id: string, args: Operation, sdkSignal?: AbortSignal) {
+  private async execute(id: string, args: Operation, callId: string, sdkSignal?: AbortSignal) {
     const turn = this.active.get(id);
     if (!turn || turn.working || turn.blocked) throw stale();
     const { root, controller, mode } = turn;
@@ -183,11 +185,16 @@ export class SessionEditing {
         const { git } = sessionCommand(command, mode);
         if (mode === "ask" || (mode === "smart" && !git)) await this.approve(turn, { kind: "command", command }, signal);
         validate();
-        const result = await checkProject(root, command, mode, signal);
+        const check = this.commands.check(id, callId, sessionCommandTimeout);
+        const result = await checkProject(root, command, mode, signal, check?.append).catch(error => {
+          if (signal.aborted) check?.interrupted("本轮已停止，命令中断");
+          else if (error instanceof AppError && error.code === "COMMAND_TIMEOUT") check?.interrupted(error.message);
+          throw error;
+        });
         validate();
         const { success, exitCode } = result;
         this.db.prepare("UPDATE session_edit_runs SET checks=json_insert(checks, '$[#]', json(?)) WHERE id=?")
-          .run(JSON.stringify({ command: result.command, success, exitCode }), runId);
+          .run(JSON.stringify({ command: result.command, success, exitCode, traceId: check?.traceId }), runId);
         turn.failed = !success;
         return result;
       }

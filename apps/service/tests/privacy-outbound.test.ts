@@ -76,3 +76,16 @@ it("hides the middle of a key split across tool result blocks and preserves the 
   expect(JSON.stringify(safe)).not.toMatch(/PRIVATE KEY|fixture-body/);
   expect(JSON.parse(safe.input[0].arguments)).toEqual({ redacted: "[已隐藏]" });
 });
+
+it.each(["echo API_TOKEN=local-secret", "runner --password local-secret", "curl -H 'Authorization: Bearer local-secret'"])(
+  "preserves the tool-call protocol when filtering shell arguments: %s", command => {
+    const args = JSON.stringify({ command });
+    const call = { id: "call", function: { name: "session_check", arguments: args } };
+    const input = { messages: [{ role: "assistant", tool_calls: [call] }] };
+    const safe = protectModelPayload(input).messages[0].tool_calls[0];
+    expect(safe.id).toBe("call");
+    expect(JSON.parse(safe.function.arguments)).toBeDefined();
+    expect(safe.function.arguments).not.toContain("local-secret");
+    expect(call.function.arguments).toBe(args);
+  },
+);

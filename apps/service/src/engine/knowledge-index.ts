@@ -94,6 +94,16 @@ export function queryTerms(q: string) {
   return { original, groups, subject, topics, preferred, fts };
 }
 
+export function knowledgeMatch({ fts, topics }: ReturnType<typeof queryTerms>) {
+  const matches = fts.map((t) => '"' + t + '"' + (/^[a-z0-9_]+$/.test(t) ? "*" : ""));
+  // The index holds a set of bigrams, not word positions. Require all
+  // parts of an alternative, then check the complete phrase in score().
+  for (const topic of topics) {
+    matches.push("(" + terms(topic).map(t => '"' + t + '"').join(" AND ") + ")");
+  }
+  return matches.join(" OR ");
+}
+
 export function score(hit: KnowledgeHit, q: string, tokens: ReturnType<typeof queryTerms>) {
   if (!q) return 0;
   const title = hit.title.toLowerCase();
@@ -366,7 +376,7 @@ export class KnowledgeIndex {
 
   candidates(query: KnowledgeQuery, reader?: AgentReader, plan = queryTerms(this.canonical(query.q)), shareChecks = false) {
     const { q, kind, tag, topic, taskId, history, offset = 0 } = query;
-    const { fts: tokens, topics, preferred } = plan;
+    const { fts: tokens, preferred } = plan;
     const where: string[] = [];
     const args: (string | number)[] = [];
     const filter = (sql: string, value: string) => {
@@ -400,13 +410,7 @@ export class KnowledgeIndex {
     let order = "k.updated DESC,k.id";
     if (tokens.length && (q.length > 1 || this.canonical(q) !== q)) {
       from += " JOIN knowledge_fts ON knowledge_fts.rowid=k.rowid";
-      const matches = tokens.map((t) => '"' + t + '"' + (/^[a-z0-9_]+$/.test(t) ? "*" : ""));
-      // The index holds a set of bigrams, not word positions. Require all
-      // parts of an alternative, then check the complete phrase in score().
-      for (const topic of topics) {
-        matches.push("(" + terms(topic).map(t => '"' + t + '"').join(" AND ") + ")");
-      }
-      filter("knowledge_fts MATCH ?", matches.join(" OR "));
+      filter("knowledge_fts MATCH ?", knowledgeMatch(plan));
       order = "bm25(knowledge_fts,5,1),k.updated DESC,k.id";
     } else if (q) {
       filter(

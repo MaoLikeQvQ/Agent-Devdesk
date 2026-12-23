@@ -4,33 +4,13 @@ import { effectiveHarness, roleMemoryEntry, visibleMemories } from "../resources
 import { AppError } from "../domain/domain.js";
 import { projectConfig, type ServerConfig } from "../engine/config.js";
 import { KnowledgeService } from "../engine/knowledge.js";
-import type { WorkspaceMessage } from "../engine/knowledge-events.js";
+import { workspaceMessage } from "../engine/knowledge-events.js";
 import { MemoryService } from "../engine/memory.js";
 import { ModelSettingsStore } from "../engine/model-settings.js";
 import { createModelTransport } from "../engine/model-transport.js";
 import type { ProjectRuntimeManager } from "../engine/project-runtime.js";
 import { Store as EngineStore } from "../engine/store.js";
 import type { Store } from "../storage/store.js";
-
-// Keep the original chat authoritative. The learning queue stores only a pair
-// of IDs and rechecks their common session and project before every use.
-function workspaceMessage(store: Store, projectId: string | null): WorkspaceMessage {
-  const read = store.db.prepare(`
-    SELECT u.owner sessionId, json_extract(u.body,'$.text') content,
-      json_extract(u.body,'$.createdAt') createdAt
-    FROM records u JOIN records r ON r.kind='chat' AND r.owner=u.owner AND r.rowid>u.rowid
-    JOIN records s ON s.kind='session' AND s.id=u.owner
-    WHERE u.kind='chat' AND u.id=? AND r.id=? AND json_extract(s.body,'$.projectId') IS ?
-      AND json_extract(s.body,'$.target')='main' AND json_extract(u.body,'$.role')='user'
-      AND json_extract(r.body,'$.role')='assistant' AND json_extract(r.body,'$.activity.interrupted') IS NOT 1
-      AND json_extract(u.body,'$.taskId') IS NULL AND json_extract(r.body,'$.taskId') IS NULL
-  `);
-  return id => {
-    const [,user,reply] = id.split(":");
-    if (!user || !reply || !store.db.open) return;
-    return read.get(user, reply, projectId) as ReturnType<WorkspaceMessage>;
-  };
-}
 
 function prepareDirectory(path: string) {
   for (const dir of [dirname(path), path]) {

@@ -3,6 +3,7 @@ import { parse as parseYaml } from "yaml";
 import { spawnCommand } from "./command-process.js";
 import { bundledOpenSpecEntry } from "./openspec-runtime.js";
 import { executeGit, gitDiagnostic } from "./git-executor.js";
+import { copyGitIndex } from "./git-index.js";
 import { spawn } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import { access, appendFile, constants, copyFile, glob, link, lstat, mkdir, mkdtemp, open,
@@ -1201,7 +1202,7 @@ export class Engineering {
         const gitDir = await this.git(task.id, worktree, ["rev-parse", "--absolute-git-dir"], signal);
         for (const marker of inProgressMarkers)
           if (await exists(join(gitDir, marker))) throw new AppError(409, "GIT_IN_PROGRESS", `任务工作区仍在处理 Git 操作：${marker}`);
-        await copyFile(index, next);
+        await copyGitIndex(index, next);
         // Mutate only the private index until the named Task ref is confirmed.
         await this.git(task.id, worktree, ["add", "--all"], signal, env);
         const staged = await this.git(task.id, worktree, ["diff", "--cached", "--name-only", source], signal, env);

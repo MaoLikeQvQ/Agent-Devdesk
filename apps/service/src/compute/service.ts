@@ -1,3 +1,4 @@
+import type { WatchModelRequest } from '../engine/model-stream.js'
 import type { RequestLogs } from '../privacy/request-logs.js'
 import { logModelRequest } from '../privacy/request-log-fetch.js'
 import { protectModelPayload } from "../privacy/credentials.js";
@@ -501,6 +502,8 @@ export class ComputeService {
     model: ModelRef,
     local: typeof fetch = fetch,
     sessionId = '',
+    logSessionId = sessionId,
+    watchRemote?: WatchModelRequest,
   ): typeof fetch | undefined {
     const enabled = this.canUse(projectId)
     if (!enabled && !this.settings.share) return
@@ -508,7 +511,7 @@ export class ComputeService {
       const request = new Request(input, init)
       if (!enabled || !this.canUse(projectId) || request.method !== 'POST')
         return this.localRequest(local, request, this.match(model))
-      return this.route(projectId, model, local, request, sessionId)
+      return this.route(projectId, model, local, request, sessionId, logSessionId, watchRemote)
     }
   }
   private match(model: ModelRef) {
@@ -573,6 +576,8 @@ export class ComputeService {
     local: typeof fetch,
     request: Request,
     sessionId: string,
+    logSessionId: string,
+    watchRemote?: WatchModelRequest,
   ): Promise<Response> {
     const policy = this.settings
     const revision = this.revision
@@ -633,14 +638,16 @@ export class ComputeService {
           const outbound = { ...protectModelPayload(payload, model.apiKey), model: node.modelId }
           // Observe requests made by this workspace only. Peers borrowing this
           // machine's capacity must never have their payloads logged here.
-          const send = () => this.transport.request(node.peerId, '/infer', {
+          const dispatch = () => this.transport.request(node.peerId, '/infer', {
             method: 'POST',
             signal: active.signal,
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ resourceId: node.id, protocol: node.protocol, payload: outbound }),
           })
+          const send = watchRemote ? () => watchRemote(dispatch) : dispatch
           response = this.requestLogs?.enabled
-            ? await logModelRequest(this.requestLogs, node.modelId, model.apiKey, JSON.stringify(outbound), active.signal, send)
+            ? await logModelRequest(this.requestLogs, node.modelId, model.apiKey, JSON.stringify(outbound), active.signal, send,
+              logSessionId ? { projectId, sessionId: logSessionId } : undefined)
             : await send()
           if (
             response.ok &&

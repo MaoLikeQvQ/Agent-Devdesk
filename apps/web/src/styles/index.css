@@ -10,6 +10,7 @@
 @import "../features/settings/settings.css";
 @import "../features/skills/skills.css";
 @import "../features/knowledge/knowledge.css";
+@import "../features/knowledge/local-knowledge.css";
 @import "../features/request-logs/request-logs.css";
 @import "../features/workbench/session-inspector.css";
 @import "../features/project-setup/project-form.css";

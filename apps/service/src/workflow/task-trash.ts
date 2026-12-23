@@ -26,6 +26,7 @@ function purge(store: Store, task: Task) {
   db.prepare("DELETE FROM records WHERE kind='trashedTask' AND owner=? AND id=?").run(task.projectId, task.id);
   db.prepare("DELETE FROM records WHERE kind IN ('run','question','proposal','check') AND owner=?").run(task.id);
   db.prepare("DELETE FROM records WHERE kind='workerResult' AND owner GLOB ?").run(task.id + "/*");
+  store.localCommands.purge(task.id);
   db.prepare("DELETE FROM task_events WHERE task_id=?").run(task.id);
 }
 

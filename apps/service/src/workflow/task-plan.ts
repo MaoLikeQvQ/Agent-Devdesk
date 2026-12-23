@@ -18,8 +18,9 @@ const scope = scopeItem.extend({
     key,
     dependsOn: z.array(key).max(7),
     independentOutcome: z.string().trim().min(1).max(1000)
-      .describe("单独交付这一项后用户能获得什么。属于同一个交互或同一成果的不同步骤时，请合并为一个任务并省略 tasks。"),
-  })).min(2).max(8).optional().describe("仅用于多个可分别交付和验收的成果。一个目标默认省略 tasks。"),
+      .describe("单独交付这一项后用户能获得什么。同一成果的开发、测试和说明请合并，省略 tasks 或填 []。"),
+  })).max(8).refine(items => items.length !== 1).optional()
+    .describe("单一成果省略 tasks，必须提供此键时填 []。仅多个独立交付和验收的成果填 2 至 8 项数组。"),
 });
 export const scopeParameters = z.toJSONSchema(scope);
 
@@ -29,9 +30,9 @@ function outcomeKey(value: string) {
 
 export function parseScope(input: unknown): Omit<TaskScope, "id"> {
   const result = scope.safeParse(input);
-  if (!result.success) throw new Error("请提供开发标题、目标和可验证的验收条件。单一目标省略 tasks。多个独立成果需提供 key、independentOutcome 和 dependsOn，共 2 至 8 项");
-  const tasks = result.data.tasks;
-  if (!tasks) return result.data;
+  if (!result.success) throw new Error("请提供开发标题、目标和可验证的验收条件。单一目标省略 tasks 或填 []。多个独立成果需提供 key、independentOutcome 和 dependsOn，共 2 至 8 项");
+  const { tasks, ...parent } = result.data;
+  if (!tasks?.length) return parent;
   const remaining = new Set(tasks.map(item => item.key));
   if (remaining.size !== tasks.length || remaining.has("integration")) throw new Error("子任务 key 必须唯一，integration 由系统保留");
   const resolved = new Set<string>();
@@ -45,19 +46,20 @@ export function parseScope(input: unknown): Omit<TaskScope, "id"> {
   for (const task of tasks) {
     const outcome = outcomeKey(task.independentOutcome);
     if (!outcome || outcomes.has(outcome)) {
-      throw new Error("各子任务必须有不同的独立交付成果。请合并同一成果的步骤并保留所有验收条件，只有一个目标时省略 tasks。");
+      throw new Error("各子任务必须有不同的独立交付成果。请合并同一成果的步骤并保留所有验收条件，只有一个目标时省略 tasks 或填 []。");
     }
     outcomes.add(outcome);
   }
-  if (tasks.some(item => item.verification !== "non_application")) result.data.verification = "web";
-  return result.data;
+  if (tasks.some(item => item.verification !== "non_application")) parent.verification = "web";
+  return { ...parent, tasks };
 }
 
 export function planContext(scope: TaskScope, item?: PlanItem) {
   if (!scope.tasks) return "";
   const graph = scope.tasks.map(({ key, title, independentOutcome, dependsOn }) => ({ key, title, independentOutcome, dependsOn }));
   return "\n方案：" + scope.title + "，任务关系：" + JSON.stringify(graph) +
-    (item ? "\n仅规划 " + item.key + " 的独立实现与验收，前置候选由系统纳入工作树。"
+    (item ? "\n方案总目标：" + scope.goal + "\n方案验收条件：" + JSON.stringify(scope.criteria) +
+      "\n仅规划 " + item.key + " 的独立实现与验收，前置候选由系统纳入工作树。"
       : "\n这是集成任务。所有前置候选由系统纳入工作树，仅规划接口联调、集成修复和整体验收，不重复子任务。") +
     "各任务使用独立的规格能力名称，避免同时修改同一份规格。";
 }

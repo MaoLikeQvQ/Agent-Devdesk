@@ -289,12 +289,13 @@ export interface ReplySegment {
   createdAt: string;
 }
 export interface ReplyActivity {
+  firstMessageId?: string;
   segment?: ReplySegment;
   id: string;
   sessionId: string;
   thinkingLevel: ThinkingLevel | null;
   status: "running" | "completed" | "paused" | "failed";
-  events: { kind: ReplyActivityKind; tool?: ReplyTool; reason?: ReplyFailureReason; trace?: SessionTrace }[];
+  events: { kind: ReplyActivityKind; tool?: ReplyTool; reason?: ReplyFailureReason; trace?: SessionTrace; afterMessageId?: string }[];
   message?: Message;
 }
 export interface Message {

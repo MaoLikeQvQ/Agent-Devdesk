@@ -12,6 +12,7 @@ import { runtime as labels } from '../runtime/zh-CN'
 import { ArchiveButton } from './session-archive'
 import { RequestLogLink } from '../request-logs/request-logs'
 import { useUi } from './workbench-state'
+import { sidebarSessions } from './session-navigation'
 
 type SidebarSession = ChatSession | RecentEngineSession
 
@@ -70,21 +71,18 @@ export function ProjectSidebar({ projects, sessions, recentSessions, openEngineS
     change: (id: string, archived: boolean) => archive.mutate({ id, archived }),
   }
   const projectNames = new Map(projects.map(item => [item.id, item.name]))
-  const byId = new Map(sessions.filter(item => !item.archived).map(item => [item.id, item]))
+  const { recent: ordered, remaining } = sidebarSessions(sessions, recentSessions)
   const sessionsByProject = new Map(projects.map(item => [item.id, [] as SidebarSession[]]))
   const recent: SidebarSession[] = []
-  for (const entry of recentSessions) {
-    const item = 'engineProjectId' in entry ? entry : byId.get(entry.id)
-    if (!item) continue
+  for (const item of ordered) {
     if (item.projectId) sessionsByProject.get(item.projectId)?.push(item)
-    if (!('engineProjectId' in entry)) byId.delete(entry.id)
     const name = item.projectId ? projectNames.get(item.projectId) : copy.ungrouped
     if (!needle || [item.name, name, copy.recentSessions].some(value => value?.toLocaleLowerCase().includes(needle))) {
       recent.push(item)
     }
   }
-  // Unsent drafts and tasks without a user message stay in their project only.
-  for (const item of byId.values()) {
+  // Unsent drafts stay in their project only.
+  for (const item of remaining.values()) {
     if (item.projectId) sessionsByProject.get(item.projectId)?.push(item)
   }
   const groups = projects.flatMap((project) => {
@@ -108,9 +106,8 @@ export function ProjectSidebar({ projects, sessions, recentSessions, openEngineS
             setSearchOpen(false)
             onChoose?.()
           }}>
-          {item.target === 'task' && <Boxes size={13} role="img" aria-label={copy.taskSessionLabel} />}
           <span>{item.name}{projectName && <small>{projectName}</small>}</span>
-          {!engine && busySessionIds.includes(item.id) && <LoaderCircle className="spinner" size={13} role="img" aria-label={copy.runningAgent} />}
+          {!engine && busySessionIds.includes(item.id) && <LoaderCircle className="spinner" size={14} role="img" aria-label={copy.runningAgent} />}
         </Button>
         {!engine && <>
           <Tooltip content={copy.renameSession}>
@@ -198,7 +195,7 @@ export function ProjectSidebar({ projects, sessions, recentSessions, openEngineS
       </Button>
       <Button variant="ghost" className="sidebar-row" aria-current={view === 'skills' ? 'page' : undefined}
         onClick={() => { openSkills(); onChoose?.() }}><Boxes size={16} /><span>{copy.skills}</span></Button>
-      <Button variant="ghost" className="sidebar-row" aria-current={view === 'knowledge' ? 'page' : undefined}
+      <Button variant="ghost" className="sidebar-row" aria-label={copy.knowledgeBase} aria-current={view === 'knowledge' ? 'page' : undefined}
         onClick={() => { openKnowledge(); onChoose?.() }}><BookOpen size={16} /><span>{copy.knowledgeBase}</span></Button>
       <RequestLogLink active={view === 'requestLogs'} open={() => { openLogs(); onChoose?.() }} />
     </nav>

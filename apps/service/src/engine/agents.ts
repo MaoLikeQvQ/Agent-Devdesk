@@ -127,6 +127,7 @@ export function tool<T extends z.ZodType>(
   action: (
     args: z.output<T>,
     signal: AbortSignal | undefined,
+    callId: string,
   ) => Promise<unknown> | unknown,
 ): ToolDefinition {
   return {
@@ -138,7 +139,7 @@ export function tool<T extends z.ZodType>(
     executionMode: "sequential",
     execute: async (_callId, params, signal) => {
       signal?.throwIfAborted();
-      const value = await action(schema.parse(params), signal);
+      const value = await action(schema.parse(params), signal, _callId);
       return {
         content: [
           {
@@ -623,11 +624,14 @@ export class AgentFactory {
       const routing = compute && connection && compute.service.canUse(compute.projectId);
       if (compute && settingsManager.getRetryEnabled() !== (routing ? false : retry))
         settingsManager.applyOverrides({ retry: { enabled: routing ? false : retry } });
+      // Investigations share their parent's UI session but have a separate SDK history.
+      // Keep compute affinity on the UI session and compare only the same SDK history.
+      const logSessionId = sessionManager.getSessionId();
       const local = requestLogFetch(compute?.service.requestLogs, model.id, connection?.apiKey ?? options?.apiKey,
-        modelFetch ?? options?.fetch);
+        modelFetch ?? options?.fetch, { projectId: compute?.projectId, sessionId: logSessionId });
       const routed = compute && connection && compute.service.fetchFor(compute.projectId, {
         ...connection, protocol: managedModelApi(connection),
-      }, local, input.sessionId);
+      }, local, input.sessionId, logSessionId);
       const requestMemory = turn && options?.signal && memoryContext?.take(options.signal);
       const delivery = requestMemory && observeMemory(requestMemory, evidence => this.store.memoryHistory.record(record, evidence));
       const run = (requestSignal: AbortSignal, progress?: (state: ModelTransportProgress) => void,
@@ -875,10 +879,14 @@ export class AgentFactory {
       reply = { ...reply, segment };
       this.store.replyActivity(reply);
     };
-    const recorder = new ActivityRecorder(input.cwd, prepared.connection?.apiKey, selectedSkills.skills);
+    const recorder = new ActivityRecorder(input.cwd, prepared.connection?.apiKey, selectedSkills.skills,
+      isolated || input.role === "worker" ? undefined : { log: this.store.localCommands, owner: input.sessionId });
     const addReplyEvent = (kind: ReplyActivityKind, tool?: ReplyTool, trace?: SessionTrace) => {
       if (!reply) return;
-      reply = { ...reply, events: [...reply.events, { kind, ...(tool ? { tool } : {}), ...(trace && { trace }) }] };
+      // An SDK tool follows the assistant message that requested it. Keep
+      // this anchor when later text or the completion event is appended.
+      const action = trace && { trace, ...(replyMessageId && { afterMessageId: replyMessageId }) };
+      reply = { ...reply, events: [...reply.events, { kind, ...(tool && { tool }), ...action }] };
       this.store.replyActivity(reply);
     };
     const reportCompaction = (kind: CompactionActivity, trace: SessionTrace) => {
@@ -890,7 +898,7 @@ export class AgentFactory {
     const toolCategory = (name: string): ReplyTool => {
       if (["read", "read_scope"].includes(name)) return "read";
       if (["write", "edit", "session_edit", "session_create"].includes(name)) return "write";
-      if (["bash", "session_check"].includes(name)) return "command";
+      if (["bash", "session_check", "run_check"].includes(name)) return "command";
       if (["grep", "find", "ls"].includes(name)) return "search";
       return "other";
     };
@@ -917,6 +925,7 @@ export class AgentFactory {
       settledBody = undefined;
     };
     const flushOutputs = () => {
+      recorder.close();
       messageOutput?.flush();
       messageOutput = undefined;
       for (const output of outputs.values()) output.flush();
@@ -1085,7 +1094,7 @@ export class AgentFactory {
         const trace = recorder.start(event, prototypeRead || hiddenTools.has(event.toolName));
         addReplyEvent("tool_start", toolCategory(event.toolName), trace);
         messageOutput?.flush();
-        const privateTool = isolated || isCollaborationTool(event.toolName) || hiddenTools.has(event.toolName)
+        const privateTool = isolated || trace.hasLocalCommand || isCollaborationTool(event.toolName) || hiddenTools.has(event.toolName)
           || ["session_check", "session_edit", "session_create", "start_project"].includes(event.toolName);
         const action = trace.skill ? `读取技能 ${trace.skill}` : privateTool
           ? event.toolName : toolAction(event.toolName, event.args);
@@ -1112,24 +1121,27 @@ export class AgentFactory {
           },
         });
       }
-      if (event.type === "tool_execution_update")
+      if (event.type === "tool_execution_update") {
+        recorder.update(event);
         outputs.get(event.toolCallId)?.snapshot(toolText(event.partialResult));
+      }
       if (event.type === "tool_execution_end") {
         leadToolsInFlight.delete(event.toolCallId);
         workerActivity?.toolEnd(event.toolCallId);
         const written = writeCalls.get(event.toolCallId);
         writeCalls.delete(event.toolCallId);
         if (written && !event.isError) input.onWorkerWrite?.(written);
-        const trace = recorder.end(event);
-        addReplyEvent(event.isError ? "tool_error" : "tool_end", toolCategory(event.toolName), trace);
+        const trace = recorder.end(event, transportAbort.signal.aborted);
+        const failed = event.isError || trace?.status === "failed";
+        addReplyEvent(failed ? "tool_error" : "tool_end", toolCategory(event.toolName), trace);
         const output = outputs.get(event.toolCallId);
         output?.complete(toolText(event.result));
         outputs.delete(event.toolCallId);
         this.store.event({
           ...context,
-          kind: event.isError ? "error" : "tool",
+          kind: failed ? "error" : "tool",
           summary: trace?.browserAction === "handoff" && !event.isError ? "浏览器 · 等待用户验证"
-            : `${event.toolName === "browser" ? "浏览器" : event.toolName} · ${event.isError ? "失败" : "完成"}`,
+            : `${event.toolName === "browser" ? "浏览器" : event.toolName} · ${failed ? "失败" : "完成"}`,
           data: {
             activityId: event.toolCallId,
             toolName: event.toolName,
@@ -1221,6 +1233,7 @@ export class AgentFactory {
             },
           );
           replyMessageId = saved.id;
+          if (reply && !reply.firstMessageId) reply = { ...reply, firstMessageId: saved.id };
           if (input.role === "main") {
             if (anchorUserMessageId && runInputIds.includes(anchorUserMessageId)) runAssistantIds.push(saved.id);
             const current = session.model;

@@ -192,6 +192,7 @@
   padding: 2px 2px 12px 0;
 }
 .sidebar-project-line {
+  position: relative;
   display: flex;
   align-items: center;
   border-radius: var(--round-sm);
@@ -221,7 +222,17 @@
 }
 .sidebar-project-line .rt-IconButton:hover { color: var(--ink); background: var(--line); }
 @media (hover: hover) and (pointer: fine) {
-  .sidebar-project-line:not(:hover, :focus-within, :has([data-state="open"])) .rt-IconButton { opacity: 0; pointer-events: none; }
+  .sidebar-project-line:not(:hover, :focus-within, :has([data-state="open"])) {
+    .rt-IconButton { opacity: 0; pointer-events: none; }
+    .sidebar-session ~ .rt-IconButton { position: absolute; inset-inline-end: 0; }
+  }
+  /* The running indicator shares the trailing action slot, including on two-line rows. */
+  .sidebar-project-line:is(:hover, :focus-within, :has([data-state="open"])) > .sidebar-session > .spinner {
+    position: absolute;
+    inset-inline-end: 8px;
+    opacity: 0;
+    pointer-events: none;
+  }
 }
 .sidebar-recent {
   margin-top: 10px;

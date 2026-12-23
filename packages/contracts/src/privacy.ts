@@ -26,13 +26,15 @@ export interface RequestLogEntry {
   status: "pending" | "completed" | "failed" | "cancelled";
   httpStatus?: number;
   request: string;
+  /** Present only for a verified continuation of an earlier, still retained request. */
+  comparison?: { previousId: string; previousAt: string; skipped: number; request: string };
   requestFiltered: boolean;
   requestTruncated: boolean;
   response?: string;
   responseTruncated: boolean;
 }
 
-export type RequestLogSummary = Omit<RequestLogEntry, "request" | "response"> & { preview: string };
+export type RequestLogSummary = Omit<RequestLogEntry, "request" | "response" | "comparison"> & { preview: string };
 
 export interface RequestLogSnapshot {
   enabled: boolean;

@@ -1,3 +1,4 @@
+import type { LocalCommandDetail } from '@agent-devdesk/contracts/engine/trace.js'
 import type { FileChange, FileDiff } from '@agent-devdesk/contracts'
 import type { SessionContext, CompactionReceipt } from '@agent-devdesk/contracts/engine/session-context.js'
 import { teamUpdates } from './team'
@@ -38,6 +39,10 @@ function sessionClient({ read, write, raw }: Scope, id: string) {
     rename: (name: string) => write<ChatSession>(path + '/name', { name }, 'PUT'),
     setArchived: (archived: boolean) => write<ChatSession>(path + '/archive', { archived }, 'PUT'),
     messages: (signal?: AbortSignal) => read<Message[]>(path + '/messages', signal),
+    localCommand: async (traceId: string, signal: AbortSignal, view?: 'progress' | 'live'): Promise<LocalCommandDetail> => {
+      const response = await raw(path + '/commands/' + segment(traceId) + (view ? '?view=' + view : ''), { signal, cache: 'no-store', redirect: 'error' })
+      return response.json()
+    },
     edits: sessionEdits({ read, write }, id),
     resumeBrowser: (handoffId: string) => write<Accepted>(path + '/browser-resume', { handoffId }),
     send: (input: typeof messageInput._input) => write<Accepted & { message?: Message }>(path + '/messages', input),

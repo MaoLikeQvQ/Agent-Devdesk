@@ -11,6 +11,29 @@ const uri = "https://model.example/v1/completions?private-query";
 const input = { method: "POST", body: '{"messages":["[已隐藏]"]}', headers: { Authorization: "private-header" } };
 const headers = { "content-type": "text/event-stream" };
 
+it("retains long split SSE records and the complete sanitized body across related fetches", async () => {
+  const logs = new RequestLogs(true);
+  const text = "长".repeat(270000) + "末尾";
+  const raw = 'data: ' + JSON.stringify({ type: 'response.output_text.delta', delta: text }) + '\n\ndata: [DONE]\n\n';
+  const bytes = new TextEncoder().encode(raw);
+  const send = requestLogFetch(logs, "test", undefined, async () => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(bytes.slice(0, 800003));
+      controller.enqueue(bytes.slice(800003));
+      controller.close();
+    },
+  }), { headers }), { sessionId: "one" });
+  const before = [{ role: "user", content: text }];
+  await (await send(uri, { ...input, body: JSON.stringify({ messages: before }) })).text();
+  const body = JSON.stringify({ messages: [...before, { role: "tool", content: "后续" }] });
+  expect((await (await send(uri, { ...input, body })).text()).length).toBe(raw.length);
+  const entry = latest(logs);
+  expect(entry.responseTruncated).toBe(false);
+  expect(entry.response).toBe(text);
+  expect(entry.request).toBe(body);
+  expect(JSON.parse(entry.comparison!.request)).toEqual({ messages: [{ role: "tool", content: "后续" }] });
+});
+
 it("observes the bytes sent on a retry, reassembles visible SSE deltas and preserves every byte for the SDK", async () => {
   const logs = new RequestLogs(true);
   const raw = anthropicTextResponse(["你好", "private-", "value"]);

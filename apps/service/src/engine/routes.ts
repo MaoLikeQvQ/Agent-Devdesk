@@ -1,3 +1,4 @@
+import { registerLocalCommands } from "../http/local-commands.js";
 import { browserResumeMessage } from "../browser/sessions.js";
 import { registerSessionEdits } from "../http/session-edits.js";
 import { registerPrototypeRoutes } from "./prototype-routes.js";
@@ -252,6 +253,13 @@ export function registerRuntimeRoutes(app: FastifyInstance, projects: ProjectAcc
     const { cursor } = z.object({ cursor: z.string().min(1).max(1024).optional() }).strict().parse(request.query);
     reply.header("Cache-Control", "no-store");
     return store.messageCenter(cursor);
+  });
+  registerLocalCommands(app, "/sessions", (request, id) => {
+    const store = projectRuntime(request).store;
+    const session = store.session(id);
+    if (session.taskId && store.task(session.taskId).deletedAt)
+      throw new AppError(404, "TASK_DELETED", "任务已移入回收站");
+    return store.localCommands;
   });
   app.get("/sessions/:id/messages", async (request) =>
     projectRuntime(request).store.messages(idParams.parse(request.params).id),

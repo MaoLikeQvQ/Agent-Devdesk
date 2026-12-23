@@ -17,8 +17,12 @@ export const ReplyLog = memo(function ReplyLog({ activity, writing }: { activity
   const running = status === 'running'
   const thinking = latest === 'started' || latest === 'tool_end' || latest === 'model_recovered'
   const text = thinking ? copy.discussionBusy.chat : chat.progress[latest]
-  const label = running ? <ThinkingLabel>{text}</ThinkingLabel> : <span>{text}</span>
-  return <ActivityDisclosure className="runtime-reply-log" label={label} autoOpen={running && entries.length > 0 && latest !== 'text'}>
+  // Once the first paragraph is saved, live tools are displayed below it.
+  // Filtering those tools out of this log must not re-activate an old text event.
+  const positioned = running && !!activity.firstMessageId
+  const label = positioned ? <span>{copy.activityHistory}</span>
+    : running ? <ThinkingLabel>{text}</ThinkingLabel> : <span>{text}</span>
+  return <ActivityDisclosure className="runtime-reply-log" label={label} autoOpen={!positioned && running && entries.length > 0 && latest !== 'text'}>
     <SessionActivity entries={entries} live={running} />
     <div className="reply-meta">{copy.thinking} · {thinkingLevel ? copy.thinkingLevels[thinkingLevel] : chat.unknown}</div>
     <ol>

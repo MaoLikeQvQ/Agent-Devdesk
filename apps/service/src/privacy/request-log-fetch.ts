@@ -1,12 +1,10 @@
-import type { RequestLogs } from "./request-logs.js";
-
-const limit = 256 * 1024;
+import type { RequestLogs, RequestLogScope } from "./request-logs.js";
 
 // Reassemble visible deltas before log redaction. Credentials may straddle
 // both network chunks and provider events. Never expose raw SSE metadata.
-class ResponsePreview {
+class ResponseCapture {
   private readonly decoder = new TextDecoder();
-  private partial = "";
+  private partial: string[] = [];
   text = "";
   truncated = false;
   complete = false;
@@ -16,9 +14,7 @@ class ResponsePreview {
 
   private append(value: unknown) {
     if (typeof value !== "string") return;
-    const remaining = limit - this.text.length;
-    this.text += value.slice(0, remaining);
-    if (value.length > remaining) this.truncated = true;
+    this.text += value;
   }
 
   private event(line: string) {
@@ -58,18 +54,21 @@ class ResponsePreview {
   read(chunk?: Uint8Array) {
     const text = this.decoder.decode(chunk, { stream: !!chunk });
     if (!this.streaming) return this.append(text);
-    const lines = (this.partial + text).split(/\r?\n/);
-    this.partial = chunk ? lines.pop()! : "";
-    if (this.partial.length > limit) {
-      this.partial = "";
-      this.truncated = true;
+    // A single JSON event may span many chunks. Join it only at a line boundary.
+    const lines = text.split("\n");
+    const tail = chunk ? lines.pop() : undefined;
+    if (lines.length && this.partial.length) {
+      lines[0] = this.partial.join("") + lines[0];
+      this.partial = [];
     }
+    if (tail) this.partial.push(tail);
     for (const line of lines) this.event(line);
     if (!chunk && !this.complete) this.failed = true;
   }
 }
 
-export function requestLogFetch(logs: RequestLogs | undefined, model: string, apiKey?: string, send: typeof fetch = fetch): typeof fetch {
+export function requestLogFetch(logs: RequestLogs | undefined, model: string, apiKey?: string, send: typeof fetch = fetch,
+  scope?: RequestLogScope): typeof fetch {
   if (!logs) return send;
   return async (input, init) => {
     if (!logs.enabled) return send(input, init);
@@ -82,7 +81,7 @@ export function requestLogFetch(logs: RequestLogs | undefined, model: string, ap
       else return send(input, init);
     } catch { return send(input, init); }
     const signal = init?.signal ?? request?.signal;
-    return logModelRequest(logs, model, apiKey, body, signal, () => send(input, init));
+    return logModelRequest(logs, model, apiKey, body, signal, () => send(input, init), scope);
   };
 }
 
@@ -90,9 +89,9 @@ export function requestLogFetch(logs: RequestLogs | undefined, model: string, ap
 // pulling on cancellation and could buffer an unbounded stream for the SDK.
 export async function logModelRequest(
   logs: RequestLogs | undefined, model: string, apiKey: string | undefined, body: string,
-  signal: AbortSignal | undefined, send: () => Promise<Response>,
+  signal: AbortSignal | undefined, send: () => Promise<Response>, scope?: RequestLogScope,
 ): Promise<Response> {
-  const finish = logs?.start({ model, apiKey, body });
+  const finish = logs?.start({ model, apiKey, body, scope });
   if (!finish) return send();
   let response: Response;
   try {
@@ -103,17 +102,17 @@ export async function logModelRequest(
   }
   const { status, statusText, headers } = response;
   const streaming = !!headers.get("content-type")?.includes("text/event-stream");
-  const preview = new ResponsePreview(streaming);
+  const capture = new ResponseCapture(streaming);
   let settled = false;
   const settle = (failed = false, cancelled = false) => {
     if (settled) return;
     settled = true;
     signal?.removeEventListener("abort", abort);
-    const interrupted = cancelled && response.ok && !preview.complete && !preview.failed;
-    preview.read();
-    finish({ status, response: preview.text, truncated: preview.truncated,
-      failed: failed || preview.failed || !response.ok,
-      cancelled: interrupted && !preview.complete });
+    const interrupted = cancelled && response.ok && !capture.complete && !capture.failed;
+    capture.read();
+    finish({ status, response: capture.text, truncated: capture.truncated,
+      failed: failed || capture.failed || !response.ok,
+      cancelled: interrupted && !capture.complete });
   };
   function abort() { settle(true, true); }
   if (!response.body) {
@@ -131,7 +130,7 @@ export async function logModelRequest(
           settle();
           controller.close();
         } else {
-          if (!settled) preview.read(next.value);
+          if (!settled) capture.read(next.value);
           controller.enqueue(next.value);
         }
       } catch (error) {

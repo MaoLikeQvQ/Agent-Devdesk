@@ -1,3 +1,5 @@
+import { discussionTimeout } from "./discussion-timeout.js";
+import { updateMainTrace } from "@agent-devdesk/contracts/engine/trace.js";
 import type { ChatReference } from "@agent-devdesk/contracts/engine/contracts.js";
 import { BrowserSessions, browserResumeMessage } from "../browser/sessions.js";
 import { discussionFiles } from "./discussion-references.js";
@@ -48,31 +50,46 @@ function replyTitle(reply: string) {
   }
 }
 
-function trackTools(activity: MainActivity, output?: (delta: string, truncateTo?: number) => void): Parameters<typeof runAgent>[2] {
+type LiveUpdate = Pick<MainLive, "delta" | "truncateTo" | "trace">;
+
+function trackTools(activity: MainActivity, progress: (checking?: boolean) => void, output?: (update: LiveUpdate) => void): Parameters<typeof runAgent>[2] {
   let completed = 0;
   return (kind, text, data, trace) => {
+    const check = (data as { tool?: string } | undefined)?.tool === "session_check";
+    if (check && kind === "agent.tool_started") progress(true);
+    else if (check && kind === "agent.tool_completed") progress(false);
+    else progress();
     if (kind === "agent.message_completed") completed = activity.stream?.length ?? 0;
     if (kind === "agent.retry_scheduled") {
       activity.retry = text;
-      if ((data as { discardDraft?: boolean })?.discardDraft) output?.("", completed);
+      if ((data as { discardDraft?: boolean })?.discardDraft) output?.({ delta: "", truncateTo: completed });
     } else if (kind === "agent.output_delta" || kind === "agent.message_completed" || kind === "agent.tool_started") {
       delete activity.retry;
     }
     // Only accept the projected SDK event, never the task log or raw arguments.
     if (trace) {
-      const recent = activity.trace ??= [];
-      const previous = recent.findIndex(item => item.id === trace.id);
-      if (previous >= 0) recent[previous] = trace;
-      else recent.push(trace);
-      if (recent.length > 100) recent.shift();
+      const previous = activity.trace?.find(item => item.id === trace.id);
+      const textOffset = previous ? previous.textOffset : activity.stream?.length;
+      const positioned = textOffset ? { ...trace, textOffset } : trace;
+      activity.trace = updateMainTrace(activity.trace, positioned);
+      output?.({ trace: positioned });
     }
-    if (kind === "agent.output_delta") output?.(text);
+    if (kind === "agent.output_delta") output?.({ delta: text });
     if (kind !== "agent.tool_started" || !data || typeof data !== "object" || !("tool" in data)) return;
     if (typeof data.tool !== "string" || !/^[a-zA-Z0-9_.-]{1,128}$/.test(data.tool)) return;
     activity.total = (activity.total ?? 0) + 1;
     activity.tools.push(data.tool);
     if (activity.tools.length > 12) activity.tools.shift();
   };
+}
+
+// The agent returns only its last assistant message. Keep preceding public
+// progress in display metadata, separate from the next prompt and learning.
+function finishStream(activity: MainActivity) {
+  const offset = activity.trace?.at(-1)?.textOffset;
+  if (offset && activity.stream) activity.progressText = activity.stream.slice(0, offset);
+  delete activity.stream;
+  delete activity.retry;
 }
 
 export async function projectBase(store: Store, projectId: string, signal: AbortSignal) {
@@ -125,7 +142,7 @@ export class Discussions {
       const session = store.session(id);
       if (session.target !== "main" || !session.projectId) throw new AppError(403, "PROJECT_MAIN_REQUIRED", "仅项目主会话可直接修改文件");
       return { root: store.project(session.projectId).path, archived: session.archived, busy: this.jobs.has(id) };
-    });
+    }, store.localCommands);
   }
 
   busySessionIds() { return [...this.jobs.keys()]; }
@@ -156,12 +173,13 @@ export class Discussions {
     if (this.closing || this.jobs.has(id)) throw new AppError(409, "DISCUSSION_BUSY", "当前会话正在处理请求");
     return this.store.mainDetail(id);
   }
-  private launch(id: string, kind: Job["kind"], operation: (signal: AbortSignal, activity: MainActivity) => Promise<void>) {
+  private launch(id: string, kind: Job["kind"], operation: (signal: AbortSignal, activity: MainActivity, progress: (checking?: boolean) => void) => Promise<void>) {
     const controller = new AbortController();
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(600_000)]);
+    const timeout = discussionTimeout();
+    const signal = AbortSignal.any([controller.signal, timeout.signal]);
     const activity: MainActivity = { startedAt: now(), tools: [] };
     let finished = false;
-    const done = Promise.resolve().then(() => operation(signal, activity)).then(() => {
+    const done = Promise.resolve().then(() => operation(signal, activity, timeout.progress)).then(() => {
       finished = true;
     }).catch(error => {
       delete activity.retry;
@@ -172,9 +190,10 @@ export class Discussions {
         this.store.chat(id, "assistant", this.redact(partial), undefined, activity);
       }
       const { scope, proposal } = this.store.mainDetail(id);
-      const message = controller.signal.aborted ? "已停止" : signal.aborted ? "会话请求超时" : this.redact(errorMessage(error)).slice(-4000);
+      const message = controller.signal.aborted ? "已停止" : timeout.signal.aborted ? "会话连续 10 分钟没有进展，已停止" : this.redact(errorMessage(error)).slice(-4000);
       this.store.setDiscussion(id, { scope, proposal, error: message });
     }).finally(() => {
+      timeout.close();
       if (kind === "chat") this.edits.finish(id, controller.signal.aborted ? "stopped" : finished ? "completed" : "failed");
       this.jobs.delete(id);
       this.emit({ sessionId: id, startedAt: activity.startedAt, done: true });
@@ -300,16 +319,19 @@ export class Discussions {
       this.store.setDiscussion(id, {});
       return saved;
     })();
-    return this.launch(id, "chat", async (signal, activity) => {
+    return this.launch(id, "chat", async (signal, activity, progress) => {
       const context = this.store.attachmentContext(actor.resumeSessionFile ? [message] : [...messages.slice(-30), message]);
-      const stream = trackTools(activity, (delta, truncateTo) => {
-        const text = this.redact(delta);
+      const stream = trackTools(activity, progress, ({ delta, truncateTo, trace }) => {
         const offset = activity.stream?.length ?? 0;
-        if (offset + text.length > 120_000) return;
-        activity.stream = (activity.stream ?? "").slice(0, truncateTo) + text;
-        this.emit({ sessionId: id, startedAt: activity.startedAt, delta: text, offset, truncateTo });
+        if (delta !== undefined) {
+          delta = this.redact(delta);
+          if (offset + delta.length > 120_000) return;
+          activity.stream = (activity.stream ?? "").slice(0, truncateTo) + delta;
+        }
+        this.emit({ sessionId: id, startedAt: activity.startedAt, delta, offset, truncateTo, trace });
       });
       const input = { ...mainActor, ...actor, images: context.images, userPrompt: text,
+        commands: { log: this.store.localCommands, owner: id }, onModelProgress: progress,
         extraTools: [...mainActor.extraTools, this.browsers.tool(id, signal)] };
       if (!project) {
         const cwd = join(actor.sessionDir, "workspace");
@@ -317,8 +339,7 @@ export class Discussions {
         const prefix = history ? "历史对话\n" + history + "\n当前用户消息\n" : "";
         const output = await this.agent({ ...input, cwd, prompt: prefix + text + context.text, userPromptOffset: prefix.length }, signal, stream);
         signal.throwIfAborted();
-        delete activity.stream;
-        delete activity.retry;
+        finishStream(activity);
         const reply = this.redact(output);
         const hasReply = messages.some(item => item.role === "assistant" && !item.activity?.interrupted);
         const title = hasReply || session.nameIsManual ? undefined : replyTitle(reply);
@@ -330,7 +351,7 @@ export class Discussions {
         admit?.(message.id, response.id);
         return;
       }
-      const progress = this.store.tasks(project.id).filter(task => task.originMainSessionId === id).slice(-9).map(task => ({
+      const taskProgress = this.store.tasks(project.id).filter(task => task.originMainSessionId === id).slice(-9).map(task => ({
         title: task.title, status: task.status, plan: task.plan, version: task.goalVersion ?? 1, progress: task.progress,
         error: task.error?.slice(-500), candidate: task.candidateSha, merged: task.mergeSha,
         workers: this.store.workerResults(task).map(({ title, status, evidence }) => ({ title, status, evidence: evidence?.slice(-300) })),
@@ -339,7 +360,7 @@ export class Discussions {
       let preview: MainActivity["preview"];
       const editable = !session.archived && text !== browserResumeMessage;
       if (editable) this.edits.begin(id, message.id);
-      const promptPrefix = ["本会话任务进度（只读，以最新状态为准）", JSON.stringify(progress), prototypeContext(this.store, id), "历史对话", history, previous ? "上轮待审范围 " + JSON.stringify(previous) : "", editable ? this.edits.prompt(id) : "", "当前用户消息", ""].join("\n");
+      const promptPrefix = ["本会话任务进度（只读，以最新状态为准）", JSON.stringify(taskProgress), prototypeContext(this.store, id), "历史对话", history, previous ? "上轮待审范围 " + JSON.stringify(previous) : "", editable ? this.edits.prompt(id) : "", "当前用户消息", ""].join("\n");
       const output = await this.agent({ ...input, cwd: project.path,
         extraTools: [...input.extraTools, ...mainPreviewTools(this.store, this.data, project.id, signal, () => this.edits.fullSignal(id)),
           ...(editable ? this.edits.tools(id, input.tools, signal) : [])],
@@ -357,8 +378,7 @@ export class Discussions {
         },
       }, signal, stream);
       signal.throwIfAborted();
-      delete activity.stream;
-      delete activity.retry;
+      finishStream(activity);
       if (preview) activity.preview = preview;
       const response = this.store.db.transaction(() => {
         const saved = this.store.chat(id, "assistant", this.redact(output), undefined, activity);
@@ -375,7 +395,7 @@ export class Discussions {
     const mainActor = this.mainActor(id, goalOf(scope));
     const prototype = prototypeContext(this.store, id);
     this.store.setDiscussion(id, { scope, proposal });
-    return this.launch(id, "plan", async (signal, activity) => {
+    return this.launch(id, "plan", async (signal, activity, progress) => {
       const project = this.store.project(projectId);
       // Only the first draft can be unversioned. Replanning must produce a reviewable Git baseline.
       let base: Awaited<ReturnType<typeof projectBase>> | undefined;
@@ -406,12 +426,12 @@ export class Discussions {
           await openSpec(cwd, ["new", "change", change, "--json"], signal);
           const overview = await openSpec(cwd, ["status", "--change", change, "--json"], signal);
           const folder = join(cwd, "openspec", "changes", change);
-          const summary = await this.agent({ ...mainActor, cwd, proposalDir: folder, images: context.images,
+          const summary = await this.agent({ ...mainActor, cwd, proposalDir: folder, images: context.images, onModelProgress: progress,
             sessionDir: item ? join(mainActor.sessionDir, version) : mainActor.sessionDir,
             sourceProject: base ? undefined : project.path,
             prompt: planPrompt(part.title, goalOf(part), folder, overview) + planContext(scope, item) + prototype + context.text +
               (base ? "" : "\n这是仅供审阅的草稿。原项目只读，请用绝对路径查看原文：" + project.path),
-          }, signal, trackTools(activity));
+          }, signal, trackTools(activity, progress));
           await openSpec(cwd, ["validate", change, "--type", "change", "--strict", "--no-interactive"], signal);
           await readProgress({ worktree: cwd, changeId: change }, signal);
           return { ...proposalFiles(folder, 1), verification: part.verification ?? "web", id: version, prototypeContext: prototype || undefined,

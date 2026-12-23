@@ -1,3 +1,4 @@
+import { LocalCommands } from "../local-commands.js";
 import { AppError } from "../domain/domain.js";
 export { AppError };
 import { sessionNameSchema } from "@agent-devdesk/contracts/engine/contracts.js";
@@ -303,6 +304,7 @@ function monitorFacts(value: ExecutionMonitorSnapshot) {
 }
 
 export class Store {
+  readonly localCommands: LocalCommands;
   readonly memoryHistory: MemoryHistory;
   readonly modelActivity: ModelActivityStore;
   readonly raw: Database.Database;
@@ -432,6 +434,7 @@ export class Store {
         }).immediate();
       }
       this.deliveries = new DeliveryStore(this.raw);
+      this.localCommands = new LocalCommands(this.raw);
       this.db = drizzle(this.raw);
       this.modelActivity = new ModelActivityStore(this.raw);
     } catch (error) {
@@ -1464,6 +1467,8 @@ export class Store {
       this.raw.prepare("DELETE FROM skill_usage WHERE taskId = ?").run(id);
       this.raw.prepare("DELETE FROM skill_usage_collection WHERE taskId = ?").run(id);
       this.memoryHistory.purge(id);
+      for (const session of this.db.select({ id: sessions.id }).from(sessions).where(eq(sessions.taskId, id)).all())
+        this.localCommands.purge(session.id);
       this.elapsedAnchors.delete(id);
       this.db.delete(tasks).where(eq(tasks.id, id)).run();
       event = this.insertEvent({

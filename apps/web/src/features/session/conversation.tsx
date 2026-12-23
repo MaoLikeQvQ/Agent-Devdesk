@@ -10,7 +10,7 @@ import { copy, displayRole } from '../../shared/i18n/zh-CN'
 import { activeStatuses, type Detail } from '../../shared/api/types'
 import { BoardStatusBadge, TrashTaskButton } from '../task-board/task-card'
 import { Empty, ErrorBox, Loading, MarkdownBody } from '../../shared/ui/ui'
-import { Activity, callsByRun } from './activity'
+import { ActivityReply, callsByRun } from './activity'
 import { RequestChanges } from '../task-detail/request-changes'
 import { Team } from '../task-detail/coordination'
 import { TaskChanges, TaskWorkspace } from './task-changes'
@@ -18,7 +18,7 @@ import { PreviewControls } from '../previews/PreviewControls'
 import { CopyMessage, MessageViewport, useMessageScroll } from './message-controls'
 import { PromptInput } from './prompt-input'
 import { SessionStatusBar } from './session-status-bar'
-import { liveOutput } from './live-output'
+import { liveOutput, taskProgress } from './live-output'
 
 export function Conversation({ id, openDetails, onOrigin }: { id: string; openDetails: () => void; onOrigin?: () => void }) {
   const detail = useTask(id)
@@ -39,7 +39,10 @@ function ConversationBody({ detail, openDetails, onOrigin }: { detail: Detail; o
   const scroll = useMessageScroll([messages.length, events.at(-1)?.seq, detail.question?.id].join('/'))
   const active = activeStatuses.includes(task.status)
   const workspace = useMemo(() => ({ task }), [task])
-  const calls = useMemo(() => callsByRun(events), [events])
+  const { calls, prefixes } = useMemo(() => {
+    const { positions, prefixes } = taskProgress(events)
+    return { calls: callsByRun(events, positions), prefixes }
+  }, [events])
   const runsById = useMemo(() => new Map(runs.map(run => [run.id, run])), [runs])
   const liveRuns = useMemo(() => {
     return runs.filter(run => !run.workerId && !run.endedAt && run.status === 'running').map(run => {
@@ -62,7 +65,7 @@ function ConversationBody({ detail, openDetails, onOrigin }: { detail: Detail; o
     </div>
     <ErrorBox error={action.error ?? stopConsult.error} />
     <TaskWorkspace.Provider value={workspace}>
-      <MessageViewport {...scroll.list}>
+      <MessageViewport {...scroll.list} commands={{ id: task.id, task: true }}>
         {history.length > 0 && <details className="goal-messages">
           <summary>{copy.previousMessages}</summary>
           {history.map(message => <article key={message.id}>
@@ -82,17 +85,16 @@ function ConversationBody({ detail, openDetails, onOrigin }: { detail: Detail; o
             <MarkdownBody>{message.text}</MarkdownBody>
           </details>
           return <article key={message.id} aria-label={displayRole(message.role)} className={'message ' + (message.role === 'user' ? 'message-user' : '')}>
-            {run?.endedAt && <Activity start={run.startedAt} end={run.endedAt} label={(run.actor ?? displayRole(run.role)) + ' · ' + copy.thought}
+            {run?.endedAt && <ActivityReply text={(prefixes.get(run.id) ?? '') + message.text} start={run.startedAt} end={run.endedAt} label={(run.actor ?? displayRole(run.role)) + ' · ' + copy.thought}
               calls={Array.from(calls.get(run.id)?.values() ?? [])} />}
             <MessageAttachments files={message.attachments} />
-            {message.text && <><MarkdownBody>{message.text}</MarkdownBody><CopyMessage text={message.text} /></>}
+            {message.text && <>{!run?.endedAt && <MarkdownBody>{message.text}</MarkdownBody>}<CopyMessage text={message.text} /></>}
           </article>
         })}
         {liveRuns.map(({ run, stream, waiting, retry }) => <article key={run.id} className="message message-stream">
-          <Activity start={run.startedAt} paused={waiting}
+          <ActivityReply text={stream} start={run.startedAt} paused={waiting}
             label={waiting ? copy.waitingForAnswer : retry ?? (stream ? copy.streamInProgress : copy.discussionBusy.chat)}
             calls={Array.from(calls.get(run.id)?.values() ?? [])} />
-          {stream && <MarkdownBody streaming>{stream}</MarkdownBody>}
         </article>)}
         <Team task={task} results={detail.workerResults} />
         <TaskChanges task={task} />

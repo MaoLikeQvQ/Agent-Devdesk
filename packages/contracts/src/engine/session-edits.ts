@@ -10,7 +10,7 @@ export interface EditRun {
   status: EditStatus;
   reason?: string;
   files: (FileChange & { undone?: boolean })[];
-  checks: { command: string; success: boolean; exitCode: number }[];
+  checks: { traceId?: string; command: string; success: boolean; exitCode: number }[];
 }
 export interface SessionEdits {
   mode: EditMode;

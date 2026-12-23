@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { promises as fs } from "node:fs";
+import fsSync, { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseFrontmatter } from "@earendil-works/pi-coding-agent";
@@ -86,7 +86,7 @@ async function restrictedPath(base: string, parts: string[], allowed: (target: s
 const withinVisibleRoots = (roots: string[], target: string) => roots.some((root) => isWithin(root, target) && !path.relative(root, target).split(path.sep).some((part) => part && excluded(part)));
 
 const HEADER_LIMIT = 64 * 1024;
-async function metadata(directory: string): Promise<{ name: string; description: string; disableModelInvocation: boolean } | null> {
+async function metadata(directory: string, signal?: AbortSignal): Promise<{ name: string; description: string; disableModelInvocation: boolean } | null> {
   const file = path.join(directory, "SKILL.md");
   try {
     const real = await restrictedPath(directory, ["SKILL.md"], (target) => isWithin(directory, target));
@@ -96,8 +96,14 @@ async function metadata(directory: string): Promise<{ name: string; description:
       const buffer = Buffer.alloc(HEADER_LIMIT);
       let size = 0, complete = false;
       while (size < HEADER_LIMIT) {
-        const { bytesRead } = await handle.read(buffer, size, 1, size);
-        if (!bytesRead) break;
+        // Never read ahead into the body. Yield on the first byte of each
+        // 512-byte slice instead of dispatching one thread-pool job per byte.
+        if (size % 512 === 0) {
+          signal?.throwIfAborted();
+          const { bytesRead } = await handle.read(buffer, size, 1, size);
+          signal?.throwIfAborted();
+          if (!bytesRead) break;
+        } else if (!fsSync.readSync(handle.fd, buffer, size, 1, size)) break;
         size++;
         // SDK accepts BOM, CR/LF variants and any suffix after the closing ---.
         if (size >= 4 && buffer[size - 1] === 45 && buffer[size - 2] === 45 && buffer[size - 3] === 45 && (buffer[size - 4] === 10 || buffer[size - 4] === 13)) { complete = true; break; }
@@ -150,12 +156,14 @@ export class ExternalSkillsDiscovery {
     }
     return verified;
   }
-  async refresh(): Promise<ExternalScan> {
+  async refresh(signal?: AbortSignal): Promise<ExternalScan> {
+    signal?.throwIfAborted();
     let errors = 0, successes = 0;
     const valid = await this.validRoots(() => { errors++; });
     const found = new Map<string, { skill: ExternalSkill; paths: string[] }>();
     for (const entry of valid) {
       const visit = async (lexical: string, ancestors = new Set<string>()): Promise<void> => {
+        signal?.throwIfAborted();
         let real: string;
         try {
           const relative = path.relative(entry.root.directory, lexical);
@@ -167,7 +175,7 @@ export class ExternalSkillsDiscovery {
           const entries = await fs.readdir(real, { withFileTypes: true });
           successes++;
           if (entries.some((item) => item.name === "SKILL.md")) {
-            const meta = await metadata(real);
+            const meta = await metadata(real, signal);
             if (!meta) return;
             const id = externalSkillId(this.scope, real, this.projectRoot);
             const existing = found.get(id);
@@ -176,10 +184,15 @@ export class ExternalSkillsDiscovery {
             return;
           }
           for (const child of entries) if (!excluded(child.name) && (child.isDirectory() || child.isSymbolicLink())) await visit(path.join(lexical, child.name), nextAncestors);
-        } catch (e) { if (!missing(e)) errors++; }
+        } catch (e) {
+          signal?.throwIfAborted();
+          if (!missing(e)) errors++;
+        }
       };
       await visit(entry.root.directory);
     }
+    // A cancelled scan is not a partial catalog and must not replace the last one.
+    signal?.throwIfAborted();
     this.cache = found;
     return { skills: [...found.values()].map((v) => v.skill), scanStatus: errors ? (successes ? "partial" : "failed") : "ready" };
   }

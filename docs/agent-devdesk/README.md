@@ -84,6 +84,7 @@ flowchart TD
 | [开发技能与产品技能](skills.md) · [前端第三方组件](../../apps/web/THIRD_PARTY_NOTICES.md) | 维护开发工具、用户资源和前端依赖 |
 | [受控基准与真实模型](../../apps/service/benchmarks/harness/README.md) · [同题任务对照](real-task-comparison.md) · [历史验收记录](live-acceptance.md) | 区分受控回放、真实模型表现、浏览器和桌面证据 |
 | [产品与实施方案](implementation-plan.md) · [持续演进规划](project-evolution.md) | 设计取舍、阶段目标和待验证方向 |
+| [Pi 能力接入清单](pi-integration-checklist.md) | 工具与联网、会话、扩展和模型的接入现状、首批建议及验收条件 |
 
 **原工作台与兼容入口**包括[角色与交接接口](role-workflow-api.md)、[原工作台分工和验收](orchestration.md#执行路径)、[资源配置与角色记忆](resources.md)、[原型和成果预览](previews.md)。原工作台服务测试位于 [test/](../../apps/service/test/)，Git 工程引擎测试主要位于 [tests/](../../apps/service/tests/)，Web 回归位于 [apps/web/test/](../../apps/web/test/)。
 

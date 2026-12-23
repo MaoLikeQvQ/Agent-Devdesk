@@ -64,6 +64,32 @@ export type KnowledgeHit = {
   updatedAt: string;
 };
 export type AnswerPart = { text: string; citations: string[] };
+// User-only, workspace-level lookup. References are local to a single response.
+export const localQuestionSchema = z.strictObject({ q: z.string().trim().min(1).max(500) });
+export type LocalCitation = {
+  key: string;
+  owner: string;
+  entryId: string;
+  title: string;
+  version: number;
+  source: string;
+  quote: string;
+};
+export type LocalStatement = AnswerPart & { condition?: string };
+export type LocalGroup = {
+  scope: "project" | "global" | "ungrouped";
+  owner: string;
+  facts: LocalStatement[];
+  conflicts: LocalStatement[];
+  suggestions: LocalStatement[];
+};
+export type LocalAnswer = {
+  coverage: "complete" | "partial";
+  groups: LocalGroup[];
+  citations: LocalCitation[];
+};
+export type LocalFailure = { code: "LOCAL_BUSY" | "LOCAL_TIMEOUT" | "LOCAL_CHANGED" | "LOCAL_UNAVAILABLE" | "LOCAL_INVALID" };
+
 export type KnowledgeAnswer = {
   mode: "direct" | "model" | "conflict" | "empty" | "extracts";
   parts: AnswerPart[];

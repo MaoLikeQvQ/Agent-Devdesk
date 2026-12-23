@@ -1,3 +1,4 @@
+import { LocalCommands } from "../local-commands.js";
 import { attachmentContext, type PreparedAttachment } from "../domain/attachments.js";
 import type { TrashedTask, WorkerAssignment, Attachment, QueuedMessage, BoardTask, ChatSession, MainDetail, MainMessage, RoleOverride, SessionPreferences } from "@agent-devdesk/contracts";
 import { resolveRoles, roleDifferences } from "../domain/roles.js";
@@ -19,6 +20,7 @@ type Entry = { body: string };
 type EventEntry = Entry & { seq: number };
 
 export class Store {
+  readonly localCommands: LocalCommands;
   workspaceMemory?: (projectId: string | null) => import("../engine/memory.js").MemoryService | undefined;
   readonly db;
   readonly usage: UsageStore;
@@ -39,6 +41,7 @@ export class Store {
     ].join("\n"));
     this.externalSkills = new ExternalSkills(this.db);
     this.usage = new UsageStore(this.db);
+    this.localCommands = new LocalCommands(this.db);
     this.prices = new ModelPrices(
       this.get<PriceCatalog>("settings", "models.dev-v1"),
       catalog => this.put("settings", "models.dev-v1", "", catalog),

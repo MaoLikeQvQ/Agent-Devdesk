@@ -300,7 +300,7 @@ export class Runtime {
       if (session.target !== "main" || session.taskId) throw new AppError(403, "PROJECT_MAIN_REQUIRED", "仅项目主会话可直接修改文件");
       return { root: config.project, archived: session.archived, busy: this.conversations.has(id),
         planning: !!(session.pendingProposal || session.pendingQuestionId) };
-    });
+    }, store.localCommands);
     this.memory = new MemoryService(join(config.dataDir, "memory.sqlite"), config.globalMemoryFile ?? join(config.dataDir, "memory.sqlite"), config.workspaceMemories);
     this.factory.memory = this.memory;
     this.prototypeFiles = new PrototypeFiles(config.dataDir);

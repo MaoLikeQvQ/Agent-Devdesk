@@ -7,13 +7,13 @@ export class ExternalSkillCache {
 
   constructor(readonly discovery: ExternalSkillsDiscovery) {}
 
-  read(): Promise<ExternalScan> {
-    return this.pending ?? (this.scan ? Promise.resolve(this.scan) : this.refresh());
+  read(signal?: AbortSignal): Promise<ExternalScan> {
+    return this.pending ?? (this.scan ? Promise.resolve(this.scan) : this.refresh(signal));
   }
 
-  refresh(): Promise<ExternalScan> {
+  refresh(signal?: AbortSignal): Promise<ExternalScan> {
     if (this.pending) return this.pending;
-    const pending = this.discovery.refresh().then(scan => {
+    const pending = this.discovery.refresh(signal).then(scan => {
       this.scan = scan;
       return scan;
     }).finally(() => {

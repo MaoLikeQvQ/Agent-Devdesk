@@ -64,6 +64,7 @@ describe("projected public activity", () => {
   it("admits only supported arguments and safe command previews", () => {
     const { start, end } = fixture();
     expect(start("bash", { command: "pnpm test" }).command).toBe("pnpm test");
+    expect(start("session_check", { command: "pnpm test --user name:private" }).command).toBeUndefined();
     for (const command of ["SECRET_ARGUMENT", "git status && env", "curl -H 'Authorization: Bearer abc'", "pnpm test --key private-model-key", "cat ~/.ssh/id_rsa", "git config --global user.password test"]) {
       expect(start("bash", { command }).command).toBeUndefined();
     }

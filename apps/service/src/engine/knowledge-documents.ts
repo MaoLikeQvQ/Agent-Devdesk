@@ -42,6 +42,35 @@ function sections(text: string) {
   return out;
 }
 
+function checkPath(project: string, path: string) {
+  if (!path || isAbsolute(path) || path.includes("\0") || sensitive(path)) throw unsafe();
+  const base = realpathSync(project);
+  const target = resolve(base, path);
+  const rel = relative(base, target);
+  let cur = base;
+  if (rel)
+    for (const part of rel.split(sep)) {
+      if (part.startsWith(".") || skip.has(part)) throw unsafe();
+      cur = join(cur, part);
+      if (lstatSync(cur).isSymbolicLink()) throw unsafe();
+    }
+  if (realpathSync(target) !== target) throw unsafe();
+  return { target, rel: rel || ".", stat: lstatSync(target) };
+}
+
+function stamp(stat: { ino: number; size: number; mtimeMs: number; ctimeMs: number }) {
+  return digest([stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(":"));
+}
+
+export function currentDocument(project: string, path: string, version: string) {
+  try {
+    const { stat } = checkPath(project, path);
+    return stat.isFile() && stat.nlink === 1 && stat.size <= maxFile && stamp(stat) === version;
+  } catch {
+    return false;
+  }
+}
+
 export class KnowledgeDocuments {
   // Recheck recently displayed sources on a status refresh without traversing
   // a directory or reading document bodies in the foreground.
@@ -50,7 +79,7 @@ export class KnowledgeDocuments {
   refresh() {
     let changed = false;
     for (const [path, version] of this.recent) {
-      if (!this.current(path, version)) {
+      if (!currentDocument(this.project, path, version)) {
         this.recent.delete(path);
         changed = true;
       }
@@ -70,41 +99,15 @@ export class KnowledgeDocuments {
       .all()
       .map(({ payload }): KnowledgeDocument => JSON.parse(payload));
   }
-  private check(path: string) {
-    if (!path || isAbsolute(path) || path.includes("\0") || sensitive(path)) throw unsafe();
-    const base = realpathSync(this.project);
-    const target = resolve(base, path);
-    const rel = relative(base, target);
-    let cur = base;
-    if (rel)
-      for (const part of rel.split(sep)) {
-        if (part.startsWith(".") || skip.has(part)) throw unsafe();
-        cur = join(cur, part);
-        if (lstatSync(cur).isSymbolicLink()) throw unsafe();
-      }
-    if (realpathSync(target) !== target) throw unsafe();
-    return { target, rel: rel || ".", stat: lstatSync(target) };
-  }
 
   valid(row: KnowledgeRow) {
-    const valid = this.current(row.topic, row.source.version);
+    const valid = currentDocument(this.project, row.topic, row.source.version);
     if (valid) {
       this.recent.delete(row.topic);
       this.recent.set(row.topic, row.source.version);
       if (this.recent.size > 256) this.recent.delete(this.recent.keys().next().value!);
     }
     return valid;
-  }
-  private current(path: string, version: string) {
-    try {
-      const { stat } = this.check(path);
-      return stat.isFile() && stat.nlink === 1 && stat.size <= maxFile && this.stamp(stat) === version;
-    } catch {
-      return false;
-    }
-  }
-  private stamp(stat: { ino: number; size: number; mtimeMs: number; ctimeMs: number }) {
-    return digest([stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(":"));
   }
 
   sync(input: KnowledgeDocumentInput) {
@@ -120,7 +123,7 @@ export class KnowledgeDocuments {
     }
     let root;
     try {
-      root = this.check(input.path);
+      root = checkPath(this.project, input.path);
     } catch {
       if (!saved) throw unsafe();
     }
@@ -136,7 +139,7 @@ export class KnowledgeDocuments {
         return;
       }
       try {
-        const { target, rel, stat } = this.check(name);
+        const { target, rel, stat } = checkPath(this.project, name);
         if (stat.isDirectory()) {
           for (const entry of readdirSync(target, { withFileTypes: true })) {
             if (entry.isSymbolicLink() || entry.name.startsWith(".") || skip.has(entry.name)) {
@@ -157,7 +160,7 @@ export class KnowledgeDocuments {
           skipped++;
           return;
         }
-        const version = this.stamp(stat);
+        const version = stamp(stat);
         for (const part of sections(text)) {
           if (files.length >= 12000) {
             skipped++;

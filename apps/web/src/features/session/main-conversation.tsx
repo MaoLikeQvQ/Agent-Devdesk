@@ -63,8 +63,7 @@ function LiveReply({ id, activity, busy }: {
     select: detail => detail.activity?.stream,
   })
   return <article className="message message-stream">
-    <MainActivity activity={activity} label={activity.retry ?? (stream ? copy.streamInProgress : copy.discussionBusy[busy])} />
-    {stream && <MarkdownBody streaming>{stream}</MarkdownBody>}
+    <MainActivity activity={activity} text={stream ?? ''} label={activity.retry ?? (stream ? copy.streamInProgress : copy.discussionBusy[busy])} />
   </article>
 }
 
@@ -145,7 +144,8 @@ export function MainConversation({ id, tasks, openTask, openLead, awaiting, conn
     ? <ProposalPanel key={review.proposal.id} review={review} error={mutation.error ?? query.error ?? error} close={closeReview} />
     : undefined}>
     <section className="conversation main-conversation" aria-label={copy.chatWindow}>
-      <MessageViewport {...scroll.list}>
+      <MessageViewport {...scroll.list} commands={{ id,
+        stopTurn: busy === 'chat' && !mutation.isPending ? () => mutation.mutate({ action: 'cancel', body: {} }) : undefined }}>
         {!messages.length && <h2 className="discussion-empty">{projectId ? copy.mainWelcome : copy.ungroupedWelcome}</h2>}
         <MainHistory session={query.data.session} messages={messages} tasks={tasks} edits={edits.history}
           awaiting={awaiting} openTask={openTask} openLead={openLead} />
@@ -229,7 +229,7 @@ const MainHistory = memo(function MainHistory({ session, messages, edits, tasks,
       {!notices && <article className={'message message-' + message.role}>
         <MessageAttachments files={message.attachments} />
         {message.activity && <EditWorkspace.Provider value={edit?.workspace}>
-          <MainActivity activity={message.activity} label={copy.thought} end={message.createdAt} />
+          <MainActivity activity={message.activity} text={message.taskId ? '' : message.text} label={copy.thought} end={message.createdAt} />
         </EditWorkspace.Provider>}
         {message.activity?.preview && <Button type="button" variant="soft" onClick={() => {
           window.dispatchEvent(new CustomEvent('preview-request', { detail: { sessionId: id, ...message.activity?.preview } }))
@@ -238,13 +238,13 @@ const MainHistory = memo(function MainHistory({ session, messages, edits, tasks,
           <div className="task-previews">
             {linkedTask ? <Button type="button" size="1" variant="ghost" className="task-link" onClick={() => openTask(linkedTask.id)}>
               {notice || copy.taskSections}<ArrowUpRight size={14} /></Button> : <span>{notice}</span>}
-            {task && <Button type="button" size="1" variant="ghost" onClick={() => openLead(task.id)}>
+            {task && (!grouped.has(task.id) || awaiting.includes(task.id)) && <Button type="button" size="1" variant="ghost" onClick={() => openLead(task.id)}>
               {awaiting.includes(task.id) ? copy.answerTask : copy.openTaskSession}</Button>}
             {task && <PreviewControls projectId={task.projectId} task={task} />}
           </div>
           {task && !grouped.has(task.id) && <TaskChanges task={task} />}
           {details.length > 0 && <MarkdownBody>{details.join('\n')}</MarkdownBody>}
-        </> : message.text && <><MarkdownBody>{message.text}</MarkdownBody><CopyMessage text={message.text} /></>}
+        </> : message.text && <>{!message.activity && <MarkdownBody>{message.text}</MarkdownBody>}<CopyMessage text={message.text} /></>}
       </article>}
       {edit?.changes}
     </Fragment>

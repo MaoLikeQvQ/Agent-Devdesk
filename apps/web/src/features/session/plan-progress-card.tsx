@@ -54,7 +54,7 @@ function ProgressRow({ task, waiting, openTask, openLead }: Pick<Props, 'openTas
       <div className="plan-progress-actions">
         <PreviewControls task={task} projectId={task.projectId} />
         <Button type="button" size="1" color="gray" variant={waiting ? 'soft' : 'ghost'}
-          onClick={() => openLead(task.id)}>{waiting ? copy.answerTask : copy.taskSessionLabel}</Button>
+          onClick={() => openLead(task.id)}>{waiting ? copy.answerTask : copy.openTaskSession}</Button>
         <Button type="button" size="1" color="gray" variant={reviewing ? 'soft' : 'ghost'}
           onClick={() => openTask(task.id, 'acceptance')}>{copy.checkedAt}</Button>
       </div>

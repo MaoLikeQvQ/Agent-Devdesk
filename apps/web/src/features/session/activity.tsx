@@ -1,7 +1,9 @@
 // Adapted from Beautiful UI Thinking State and Tool Chips. See THIRD_PARTY_NOTICES.md.
 import { ActivityDisclosure, ThinkingLabel } from './activity-disclosure'
 import { Check, CircleAlert, FileCode2, FolderOpen, Pencil, Search, Terminal, Wrench } from 'lucide-react'
-import { memo } from 'react'
+import { memo, type ReactNode } from 'react'
+import { MarkdownBody } from '../../shared/ui/ui'
+import { replyTimeline } from './reply-timeline'
 import type { Event, MainDetail } from '../../shared/api/types'
 import { copy, toolLabel } from '../../shared/i18n/zh-CN'
 import type { SessionTrace } from '@agent-devdesk/contracts/engine/trace.js'
@@ -9,12 +11,14 @@ import { SessionActivity } from './session-trace'
 
 type Call = { trace?: SessionTrace; id: string; tool: string; file?: string; output?: string; success?: boolean }
 
-export function callsByRun(events: Event[]) {
+export function callsByRun(events: Event[], positions: Map<string, number>) {
   const runs = new Map<string, Map<string, Call>>()
   for (const { kind, data, text } of events) {
     if (!kind.startsWith('agent.tool_') && !kind.startsWith('agent.compaction_')) continue
     if (!data || typeof data !== 'object' || !('runId' in data) || typeof data.runId !== 'string') continue
-    const trace = 'trace' in data ? data.trace as SessionTrace : undefined
+    const original = 'trace' in data ? data.trace as SessionTrace : undefined
+    const textOffset = original && positions.get(original.id)
+    const trace = original && textOffset ? { ...original, textOffset } : original
     const calls = runs.get(data.runId) ?? new Map<string, Call>()
     if (kind.startsWith('agent.compaction_') && trace?.kind === 'compaction') {
       calls.set(trace.id, { id: trace.id, tool: 'compaction', trace })
@@ -55,13 +59,13 @@ function ToolRow({ call }: { call: Call }) {
 }
 
 type ActivityProps = {
-  start: string; end?: string; label: string; calls: Call[]; total?: number; paused?: boolean
+  start: string; end?: string; label: string; calls: Call[]; total?: number; paused?: boolean; inline?: boolean
 }
 
 // 任务正文增量会生成新的 calls 数组，工具状态和输出未变时复用已有日志。
 function sameActivity(previous: ActivityProps, next: ActivityProps) {
   return previous.start === next.start && previous.end === next.end && previous.label === next.label &&
-    previous.total === next.total && previous.paused === next.paused && previous.calls.length === next.calls.length &&
+    previous.inline === next.inline && previous.total === next.total && previous.paused === next.paused && previous.calls.length === next.calls.length &&
     previous.calls.every((call, index) => {
       const other = next.calls[index]
       return call.id === other.id && call.trace === other.trace && call.tool === other.tool &&
@@ -69,10 +73,10 @@ function sameActivity(previous: ActivityProps, next: ActivityProps) {
     })
 }
 
-export const Activity = memo(function Activity({ start, end, label, calls, total = calls.length, paused }: ActivityProps) {
+const Activity = memo(function Activity({ start, end, label, calls, total = calls.length, paused, inline }: ActivityProps) {
   const live = !end && !paused
   const header = <>
-    {live ? <ThinkingLabel>{label}</ThinkingLabel> : <span>{label}</span>}
+    {live && label !== copy.activityHistory ? <ThinkingLabel>{label}</ThinkingLabel> : <span>{label}</span>}
     {end && <Duration start={start} end={end} />}
   </>
   const entries = calls.flatMap(call => call.trace ? [call.trace] : [])
@@ -82,9 +86,10 @@ export const Activity = memo(function Activity({ start, end, label, calls, total
     // 只展示任务日志中已公开命令对应的输出，不从参数或其他工具回执补齐。
     if (call.trace?.kind === 'tool' && call.trace.command && call.output) outputs.set(call.trace.id, call.output)
   }
+  if (inline) return <SessionActivity entries={entries} live={!end} outputs={outputs} />
   const recent = calls.filter(call => !call.trace).slice(-12)
   return <ActivityDisclosure key={start} className="activity-trace" label={header}
-    autoOpen={live && label !== copy.streamInProgress}>
+    autoOpen={live && label !== copy.streamInProgress && label !== copy.activityHistory}>
     {total > entries.length + recent.length && <small>
       {copy.toolCount(total)} · {copy.recentCalls(entries.length + recent.length)}
     </small>}
@@ -95,11 +100,39 @@ export const Activity = memo(function Activity({ start, end, label, calls, total
   </ActivityDisclosure>
 }, sameActivity)
 
-export const MainActivity = memo(function MainActivity({ activity, end, label }: {
-  activity: NonNullable<MainDetail['activity']>; end?: string; label: string
+export function ActivityReply({ text, ...props }: ActivityProps & { text: string }) {
+  const { calls, end, total = calls.length } = props
+  const groups = replyTimeline(calls, text)
+  const initial = groups[0]?.offset === 0 ? groups[0].calls : []
+  const parts: ReactNode[] = []
+  if (initial.length || !groups.length || end) {
+    // Compactions have their own trace but do not increment the tool count.
+    const hidden = Math.max(0, total - calls.length)
+    parts.push(<Activity key="initial" {...props} calls={initial} total={initial.length + hidden}
+      label={!end && initial.length && text ? copy.activityHistory : props.label} />)
+  }
+  let cursor = 0
+  for (const group of groups) {
+    if (!group.offset) continue
+    parts.push(<MarkdownBody key={'text-' + cursor}>{text.slice(cursor, group.offset)}</MarkdownBody>)
+    parts.push(<Activity key={'tools-' + group.offset} {...props} calls={group.calls} inline />)
+    cursor = group.offset
+  }
+  if (text.length > cursor)
+    parts.push(<MarkdownBody key={'text-' + cursor} streaming={!end}>{text.slice(cursor)}</MarkdownBody>)
+  else if (!end && !props.paused && cursor && !calls.some(call => call.trace?.status === 'running')) {
+    const label = props.label === copy.streamInProgress ? copy.discussionBusy.chat : props.label
+    parts.push(<ThinkingLabel key="waiting">{label}</ThinkingLabel>)
+  }
+  return parts
+}
+
+export const MainActivity = memo(function MainActivity({ activity, end, label, text }: {
+  activity: NonNullable<MainDetail['activity']>; end?: string; label: string; text: string
 }) {
   const calls = activity.trace?.length
     ? activity.trace.map(trace => ({ id: trace.id, tool: trace.kind === 'tool' ? trace.name : trace.kind, trace }))
     : activity.tools.map((tool, i) => ({ tool, id: String(i) }))
-  return <Activity start={activity.startedAt} end={end} calls={calls} total={activity.total} label={label} />
+  return <ActivityReply start={activity.startedAt} end={end} calls={calls} total={activity.total} label={label}
+    text={(activity.progressText ?? '') + text} />
 })

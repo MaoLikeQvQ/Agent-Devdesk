@@ -138,7 +138,8 @@ function ArchivedSessionsSettings({ sessions, projects }: { sessions: ChatSessio
     mutationFn: async ({ session, openAfter }: { session: ChatSession; openAfter: boolean }) => {
       const restored = await api.setSessionArchived(session.id, false)
       await client.invalidateQueries({ queryKey: ['snapshot'] })
-      if (openAfter) selectSession(restored.id, restored.projectId)
+      if (openAfter && restored.target === 'task') useUi.getState().openTaskRecord(restored.id, restored.projectId)
+      else if (openAfter) selectSession(restored.id, restored.projectId)
     },
   })
 

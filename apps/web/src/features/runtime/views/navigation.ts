@@ -1,4 +1,5 @@
 import type { ChatSession } from '@agent-devdesk/contracts/engine/contracts.js'
+import { activeMain } from '../../workbench/session-navigation'
 
 export type WorkPage = 'board' | 'graph' | 'files'
 export type WorkspaceView = { page: 'chat'; id: string; messageId?: string }
@@ -8,6 +9,18 @@ export type WorkspaceView = { page: 'chat'; id: string; messageId?: string }
 type Layout = { chat: string; panel: WorkPage; paired: boolean; showChat: boolean }
 
 const tabsKey = 'agent-devdesk:project-tabs'
+
+// Remember only the page on reload, never a question, result or management scope.
+const knowledgePage = 'agent-devdesk:knowledge'
+export function restoringKnowledge() {
+  return typeof history !== 'undefined' && history.state === knowledgePage
+}
+
+export function rememberKnowledge(active: boolean) {
+  if (active === restoringKnowledge()) return
+  try { history.replaceState(active ? knowledgePage : null, '') }
+  catch { /* A restricted webview must still be able to ask a question. */ }
+}
 
 export function readProjectTabs(): string[] {
   try {
@@ -38,6 +51,8 @@ export function saveLayout(id: string, layout: Layout) {
 
 export function restoredView(id: string, sessions: ChatSession[]): WorkspaceView {
   const layout = readLayout(id)
-  if (layout.showChat && sessions.some(s => s.id === layout.chat && !s.archived)) return { page:'chat', id:layout.chat }
+  const saved = sessions.find(s => s.id === layout.chat)
+  if (saved?.target === 'task') return { page: 'board' }
+  if (layout.showChat && saved && activeMain(saved)) return { page:'chat', id:layout.chat }
   return { page: layout.panel }
 }

@@ -17,6 +17,7 @@ import { exists } from "../src/engine/engineering.js";
 import { tempDir, taskFixture, testConfig } from "./helpers.js";
 import { waitFor } from "./fakes.js";
 import type { Task } from "@agent-devdesk/contracts/engine/contracts.js";
+import type { LocalCommandDetail } from "@agent-devdesk/contracts/engine/trace.js";
 
 // The local provider controls model output, while the SDK executes its real
 // registered tools and Runtime uses its normal HTTP, event and cancel paths.
@@ -108,7 +109,19 @@ async function fixture(onRequest?: (body: string, response: import("node:http").
     method: "POST", url: path, payload: payload as never,
     headers: { host: "127.0.0.1:4310", origin: "http://127.0.0.1:4310" },
   });
-  return { config, store, runtime, factory, request, prompts, providerUrl: `http://127.0.0.1:${address.port}`,
+  const commandDetail = async (sessionId: string) => {
+    const events = store.messages(sessionId).at(-1)?.replyActivity?.events;
+    const trace = events?.find(event => event.kind === "tool_end" && event.tool === "command")?.trace;
+    expect(trace).toMatchObject({ name: "bash", hasLocalCommand: true, status: "completed" });
+    const result = await app.inject({
+      url: `/api/projects/P-000000000001/sessions/${sessionId}/commands/${trace!.id}`,
+      headers: { host: "127.0.0.1:4310", origin: "http://127.0.0.1:4310" },
+    });
+    expect(result.statusCode).toBe(200);
+    expect(result.headers["cache-control"]).toContain("no-store");
+    return result.json<LocalCommandDetail>();
+  };
+  return { config, store, runtime, factory, request, commandDetail, prompts, providerUrl: `http://127.0.0.1:${address.port}`,
     entryUrl: `http://127.0.0.1:${address.port}/delivered`,
     entryChecks: () => entryChecks,
     close: async () => {
@@ -264,7 +277,11 @@ it("retains real Main file/command tools when the controlled provider explicitly
     expect((await f.request(`/api/projects/P-000000000001/sessions/${session.id}/messages`, { content: "fixture:ordinary" })).statusCode).toBe(202);
     await waitFor(() => f.store.messages(session.id).some((message) => message.content === "Executed actual tools."), 15_000);
     expect(await readFile(join(f.config.project, "ordinary.txt"), "utf8")).toBe("actual SDK file operation");
-    expect(f.store.eventList().some((event) => event.data.toolName === "bash" && event.data.output?.includes("actual SDK file operation"))).toBe(true);
+    await waitFor(() => !f.runtime.snapshot().busySessionIds.includes(session.id));
+    expect(await f.commandDetail(session.id)).toMatchObject({
+      command: expect.stringContaining("ordinary.txt"), output: expect.stringContaining("actual SDK file operation"),
+    });
+    expect(f.store.eventList().some(event => event.data.toolName === "bash" && event.data.output)).toBe(false);
     expect(f.store.listTasks()).toEqual([]);
     expect(f.store.session(session.id).pendingProposal).toBeNull();
   } finally { await f.close(); }
@@ -351,7 +368,11 @@ it("queries the current legacy delivery and checks its entry from another Main w
     await waitFor(() => f.store.messages(b.id).some((message) => message.content === `Current status: completed; url: ${f.entryUrl}`), 15_000);
     expect(f.entryChecks()).toBe(1);
     expect(f.store.deliveryList(task.id)).toEqual({ currentRevision: null, versions: [] });
-    expect(f.store.eventList().some((event) => event.sessionId === b.id && event.data.output?.includes("ENTRY_STATUS=200"))).toBe(true);
+    await waitFor(() => !f.runtime.snapshot().busySessionIds.includes(b.id));
+    expect(await f.commandDetail(b.id)).toMatchObject({
+      command: expect.stringContaining(f.entryUrl), output: expect.stringContaining("ENTRY_STATUS=200"),
+    });
+    expect(f.store.eventList().some(event => event.sessionId === b.id && event.data.output?.includes("ENTRY_STATUS=200"))).toBe(false);
     expect(f.store.messages(b.id).some((message) => message.content.includes("Private conversation A note"))).toBe(false);
     expect(f.store.messages(b.id).some((message) => message.delivery !== null)).toBe(false);
     expect(f.store.listTasks()).toHaveLength(1);

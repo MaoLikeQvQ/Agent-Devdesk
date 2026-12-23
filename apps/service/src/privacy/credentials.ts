@@ -64,7 +64,13 @@ export function protectModelPayload<T>(payload: T, key?: string): T {
       if (hit.start >= cursor) parts.push(text.slice(cursor, hit.start), "[已隐藏]");
       cursor = Math.max(cursor, hit.end);
     }
-    return parts.join("") + text.slice(cursor);
+    const sanitized = parts.join("") + text.slice(cursor);
+    if (field === "arguments") {
+      // Shell flags and unquoted assignments can consume the closing JSON
+      // delimiters. Never send a malformed tool call on the following turn.
+      try { JSON.parse(sanitized); } catch { return fallback; }
+    }
+    return sanitized;
   }
   if (!payload || typeof payload !== "object") return payload;
   const copy = { ...payload } as Record<string, unknown>;

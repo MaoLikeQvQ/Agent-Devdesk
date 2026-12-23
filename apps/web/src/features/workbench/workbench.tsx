@@ -6,7 +6,7 @@ import { Activity, BookOpen, Boxes, Columns3, FolderClosed, FolderTree, GitBranc
 import { motion, useReducedMotion } from 'motion/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { RuntimeWorkspace, type Destination } from '../runtime'
-import { readLayout, readProjectTabs, restoredView, saveProjectTabs } from '../runtime/views/navigation'
+import { readLayout, readProjectTabs, rememberKnowledge, restoredView, restoringKnowledge, saveProjectTabs } from '../runtime/views/navigation'
 import { ProjectManager, ProjectTabs, projectUrl } from '../runtime/views/projects'
 import { SkillLibrary } from '../runtime/settings/skills'
 import { runtime as labels, work } from '../runtime/zh-CN'
@@ -36,6 +36,7 @@ import { ProjectSidebar } from './project-sidebar'
 import { SidebarResize } from './sidebar-resize'
 import { useTheme } from './theme'
 import { useUi, type SettingsTab } from './workbench-state'
+import { activeMain } from './session-navigation'
 import { WorkspaceHome } from './workspace-home'
 
 type OpenProjectOptions = { startNew?: boolean; taskId?: string; recent?: RecentEngineSession }
@@ -104,7 +105,7 @@ export function Workbench() {
       if (taskId) return { project, workspaceId: id, view: { page: 'task' as const, id: taskId } }
       const snapshot = await project.snapshot()
       if (recent) {
-        if (project.id !== recent.engineProjectId || !snapshot.sessions.some(item => item.id === recent.id && !item.archived)) {
+        if (project.id !== recent.engineProjectId || !snapshot.sessions.some(item => item.id === recent.id && activeMain(item))) {
           throw new Error(copy.recentUnavailable)
         }
         return { project, workspaceId: id, view: { page: 'chat' as const, id: recent.id } }
@@ -157,8 +158,11 @@ export function Workbench() {
       current.selectProject(null)
       return
     }
-    if (current.sessionId && !model.sessions.some(item => item.id === current.sessionId)) {
+    if (current.sessionId && !model.sessions.some(item => item.id === current.sessionId && activeMain(item))) {
       current.set({ sessionId: null })
+    }
+    if (current.taskRecordId && !model.sessions.some(item => item.id === current.taskRecordId && item.target === 'task')) {
+      current.set({ taskRecordId: undefined })
     }
     if (current.trashTaskId && !model.tasks.some(item => item.id === current.trashTaskId)) {
       current.set({ trashTaskId: undefined })
@@ -185,7 +189,8 @@ export function Workbench() {
     void reader.snapshot(request.signal).then(data => {
       if (request.signal.aborted) return
       setRestoreId(null)
-      activate({ project: reader, workspaceId: id, view: restoredView(reader.id, data.sessions) })
+      const view = restoringKnowledge() ? { page: 'knowledge' as const } : restoredView(reader.id, data.sessions)
+      activate({ project: reader, workspaceId: id, view })
     }).catch(() => {
       if (request.signal.aborted) return
       setRestoreId(null)
@@ -208,7 +213,8 @@ export function Workbench() {
   const trashGroup = ui.trashTaskId && taskTrashGroups(allTasks).find(group => group.some(task => task.id === ui.trashTaskId))
   const tasks = allTasks.filter((task) => !ui.projectId || ui.projectId === task.projectId)
   const sessions = model?.sessions ?? []
-  const session = sessions.find(item => item.id === ui.sessionId)
+  const session = sessions.find(item => item.target === 'task'
+    ? item.id === ui.taskRecordId : item.id === ui.sessionId && !item.archived)
   const mainSessions = sessions.filter(item => item.target === 'main').sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
   const emptyIds = new Set(model?.emptySessionIds)
   // Keep restored project sessions visible. Unsent ungrouped drafts reopen from New Session.
@@ -224,6 +230,10 @@ export function Workbench() {
   const settings = ui.view === 'settings'
   const skillsView = ui.view === 'skills'
   const knowledgeView = ui.view === 'knowledge'
+  const onKnowledgePage = destination ? destination.view.page === 'knowledge' : knowledgeView
+  useEffect(() => {
+    if (!restoreId) rememberKnowledge(onKnowledgePage)
+  }, [restoreId, onKnowledgePage])
   const logsView = ui.view === 'requestLogs'
   const fullPageView = skillsView || knowledgeView || logsView
   const status = snapshot.isError ? 'offline' : snapshot.isPending ? 'connecting' : 'online'
@@ -360,10 +370,9 @@ export function Workbench() {
   const sidebarProps = {
     recentSessions: model?.recentSessions ?? [],
     openEngineSession: (item: RecentEngineSession) => openProject(item.projectId, { recent: item }),
-    projects, sessions: sessions.filter(item => item.projectId === null
+    projects, sessions: mainSessions.filter(item => item.projectId === null
       ? !emptyIds.has(item.id)
-      : item.target === 'task' || item.id === ui.sessionId || !unused(item))
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), busySessionIds: model?.busySessionIds ?? [],
+      : item.id === ui.sessionId || !unused(item)), busySessionIds: model?.busySessionIds ?? [],
     addProject, addProjectSession, openProject, activePaths, footer: sidebarFooter,
     openSkills: () => {
       setSidebarOpen(false)
@@ -470,7 +479,7 @@ export function Workbench() {
                   onReviewOpen={() => { setSidePanel(null); ui.set({ panelOpen: false, detail: null }) }}
                   openLead={id => {
                     const target = sessions.find(item => item.taskId === id)
-                    if (target) ui.selectSession(target.id, target.projectId)
+                    if (target?.target === 'task') ui.openTaskRecord(target.id, target.projectId)
                     else ui.openTask(id, 'execution')
                   }}
                   awaiting={model.awaitingAnswerTaskIds ?? []} connections={model.connections} openModels={() => openSettings('model')} />
@@ -487,7 +496,7 @@ export function Workbench() {
             transition={{ duration: reduceMotion ? 0 : 0.16 }}>
             {selected && <TaskDetails key={selected.id + '/' + (ui.detail?.tab ?? 'plan')} id={selected.id} project={detailProject} initialTab={ui.detail?.tab}
               onBack={closeTaskPanel}
-              onOpenSession={taskSession && taskSession.id !== session?.id ? () => ui.selectSession(taskSession.id, selected.projectId) : undefined} />}
+              onOpenSession={taskSession && taskSession.id !== session?.id ? () => ui.openTaskRecord(taskSession.id, selected.projectId) : undefined} />}
           </motion.div>
         </aside>
       </div>

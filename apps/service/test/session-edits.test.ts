@@ -130,6 +130,29 @@ test("smart mode combines changed lines and distinct files, rejection and stop l
   assert.equal(f.state().files.length, 3);
 });
 
+test("Main cancels a quiet command and accepts another check in the same session", async t => {
+  let attempt = 0;
+  const f = fixture(t, async run => {
+    const command = ++attempt === 1 ? `node -e "setTimeout(()=>{},8000)"` : "node --version";
+    await run("session_check", { command });
+  });
+  await f.post({ action: "mode", mode: "full" });
+  await f.send();
+  await until(() => f.state().runs[0]?.status === "running");
+  await sleep(150);
+  const start = Date.now();
+  await f.post({}, "/cancel");
+  await f.idle();
+  assert.ok(Date.now() - start < 3000);
+  assert.equal(f.state().runs[0].status, "stopped");
+  assert.deepEqual(f.state().runs[0].checks, []);
+  assert.match(f.store.mainDetail(f.id).error!, /已停止/);
+  await f.send();
+  await f.idle();
+  assert.equal(f.state().runs[1].status, "completed");
+  assert.equal(f.state().runs[1].checks[0].exitCode, 0);
+});
+
 test("volume alone never splits delivery and untrusted commands require explicit full access", () => {
   const small = Array.from({ length: 7 }, (_, i) => ({ path: i + ".css", added: 1, deleted: 1 }));
   assert.equal(sessionScope(small, small[1]).broad, false);
@@ -149,7 +172,7 @@ test("restart preserves the user's mode and prior changes but never resumes an o
   const db = join(data, "state.db");
   let store = new Store(db);
   t.after(() => { if (store.db.open) store.db.close(); rmSync(root, { recursive: true, force: true }); });
-  const open = () => new SessionEditing(store.db, [data], () => ({ root, busy: false }));
+  const open = () => new SessionEditing(store.db, [data], () => ({ root, busy: false }), store.localCommands);
   let edits = open();
   assert.deepEqual(edits.tools("one", ["read"]), []);
   await edits.act("one", { action: "mode", mode: "full" });

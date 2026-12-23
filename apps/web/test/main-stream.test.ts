@@ -35,3 +35,19 @@ test('queued deltas cannot overwrite another session, a different run or a finis
   assert.equal(applyMainDeltas(finished, [delta]), finished)
   assert.equal(applyMainDeltas(undefined, [delta]), undefined)
 })
+
+test('tool edges arrive in the same batch as text without regressing a newer poll', () => {
+  const trace = { id: 'a', kind: 'tool' as const, name: 'run_check', textOffset: 3, status: 'running' as const }
+  const start = { ...run, offset: 3, trace }
+  const finish = { ...run, offset: 3, trace: { ...trace, status: 'failed' as const, exitCode: 127 } }
+  const running = applyMainDeltas(detail, [start])
+  assert.deepEqual(running?.activity?.trace, [trace])
+  const completed = applyMainDeltas(running, [finish])
+  assert.deepEqual(completed?.activity?.trace, [finish.trace])
+  assert.equal(applyMainDeltas(completed, [start, finish]), completed)
+  const next = applyMainDeltas(detail, [start, finish, { ...run, offset: 3, delta: '下一段' }])
+  assert.equal(next?.activity?.stream, '已完成下一段')
+  assert.deepEqual(next?.activity?.trace, [finish.trace])
+  assert.equal(next?.messages, detail.messages)
+  assert.equal(detail.activity?.trace, undefined)
+})

@@ -14,6 +14,8 @@ type TraceBase = {
   id: string;
   status: "running" | "completed" | "failed" | "cancelled";
   elapsedMs?: number;
+  /** UTF-16 position in the visible workspace reply at the start of this action. */
+  textOffset?: number;
 };
 
 export type ToolTrace = TraceBase & {
@@ -26,6 +28,7 @@ export type ToolTrace = TraceBase & {
   pattern?: string;
   glob?: string;
   command?: string;
+  hasLocalCommand?: true;
   skill?: string;
   offset?: number;
   limit?: number;
@@ -42,3 +45,26 @@ export type CompactionTrace = TraceBase & {
 };
 
 export type SessionTrace = ToolTrace | CompactionTrace;
+
+// A poll may have already supplied the final result before buffered events
+// arrive. Update only a running entry and retain its original position.
+export function updateMainTrace(entries: SessionTrace[] = [], next: SessionTrace) {
+  const index = entries.findIndex(item => item.id === next.id);
+  if (index < 0) return [...entries.slice(-99), next];
+  if (entries[index].status !== "running" || next.status === "running") return entries;
+  const result = entries.slice();
+  result[index] = next;
+  return result;
+}
+
+// Only available through the local, owner-scoped command detail endpoint.
+// Never embed this object in session history, model input or exported events.
+export type LocalCommandDetail = {
+  /** Live only. A session check waiting for approval has not started its clock. */
+  progress?: { startedAt?: number; lastOutputAt?: number; timeoutMs?: number };
+  command?: string;
+  output: string;
+  error?: string;
+  exitCode?: number;
+  truncated?: boolean;
+};

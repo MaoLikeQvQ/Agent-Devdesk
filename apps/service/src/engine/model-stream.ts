@@ -177,22 +177,27 @@ function repeatedFinal(value: string, block?: BlockProgress) {
 }
 
 type Attempt = ReturnType<ModelActivityCollector["startAttempt"]>;
+export type WatchModelRequest = (send: () => Promise<Response>) => Promise<Response>;
 
 export function observeModelStream(options: {
   model: Model<Api>;
   parentSignal: AbortSignal;
   attempt?: Attempt;
-  intervene: boolean;
+  // Stall-only guards tool arguments but doesn't enable repetition detection or SDK stall retries.
+  intervene: boolean | "stall-only";
   recoverResponses: boolean;
   submission?: WorkItemSubmission;
   run: (
     signal: AbortSignal,
     progress: (state: ModelTransportProgress) => void,
     providerEvent?: (data: unknown) => void,
+    watchRequest?: WatchModelRequest,
   ) => AssistantMessageEventStream | Promise<AssistantMessageEventStream>;
   settled?: (outcome: ModelAttemptOutcome) => void;
 }) {
-  const { model, parentSignal, attempt, intervene, submission } = options;
+  const { model, parentSignal, attempt, submission } = options;
+  const intervene = options.intervene !== false;
+  const checkRepetition = options.intervene === true;
   const checkTools = intervene || !!submission;
   const stream = createAssistantMessageEventStream();
   const stop = new AbortController();
@@ -227,6 +232,19 @@ export function observeModelStream(options: {
     if (!intervene || signal.aborted) return;
     deadline = performance.now() + silenceMs;
     if (!timer) timer = setTimeout(check, silenceMs);
+  };
+  // Arm at dispatch, not during route selection or SDK backoff. Successful headers
+  // alone aren't model progress: keep the original deadline until a real delta.
+  const watchRequest: WatchModelRequest = async send => {
+    signal.throwIfAborted();
+    refresh();
+    let response: Response | undefined;
+    try {
+      response = await send();
+      return response;
+    } finally {
+      if (!response?.ok) clear();
+    }
   };
   const transport = (state: ModelTransportProgress) => {
     if (signal.aborted) return;
@@ -268,8 +286,8 @@ export function observeModelStream(options: {
       case "toolcall_end":
         block.complete = true;
         block.repetition = undefined;
-        if (intervene && event.type === "text_end" && repeatedFinal(event.content, block)) interrupt("repeated");
-        if (intervene && event.type === "toolcall_end" && responses?.repeated(event.toolCall, block)) interrupt("repeated");
+        if (checkRepetition && event.type === "text_end" && repeatedFinal(event.content, block)) interrupt("repeated");
+        if (checkRepetition && event.type === "toolcall_end" && responses?.repeated(event.toolCall, block)) interrupt("repeated");
         if (block.hasContent || ("content" in event && event.content.trim())) kind = "block_end";
         break;
     }
@@ -280,7 +298,7 @@ export function observeModelStream(options: {
     }
     // Whitespace is part of the byte sequence, even when it is padding for
     // the progress clock. Never combine chunks from different blocks.
-    if (intervene && (event.type === "text_delta" || event.type === "toolcall_delta") && event.delta) {
+    if (checkRepetition && (event.type === "text_delta" || event.type === "toolcall_delta") && event.delta) {
       block.repetition ??= new ModelRepetition();
       if (block.repetition.append(event.delta)) interrupt("repeated");
     }
@@ -291,7 +309,8 @@ export function observeModelStream(options: {
 
   const consume = async () => {
     try {
-      const upstream = await options.run(signal, transport, responses?.observe.bind(responses));
+      const upstream = await options.run(signal, transport, responses?.observe.bind(responses),
+        options.intervene === "stall-only" ? watchRequest : undefined);
       for await (const event of upstream) {
         if (event.type === "done" || event.type === "error") continue;
         latest = event.partial;
@@ -315,7 +334,7 @@ export function observeModelStream(options: {
     let result = source;
     let invalidReport = false;
     let ending = outcome(source);
-    if (intervene && !signal.aborted && source.content.some((part, index) => {
+    if (checkRepetition && !signal.aborted && source.content.some((part, index) => {
       const block = blocks.get(index);
       if (part.type === "text") return repeatedFinal(part.text, block);
       return part.type === "toolCall" && responses?.repeated(part, block);
@@ -325,7 +344,10 @@ export function observeModelStream(options: {
       result = errorResponse(model, "Model call cancelled", "aborted", source, blocks);
     } else if (interruption) {
       ending = interruption;
-      result = errorResponse(model, interruption === "stalled" ? stallMessage : repeatMessage, "error", source, blocks);
+      // The SDK retries "timed out"; a workspace stall must settle without replaying a pending call.
+      const message = interruption === "repeated" ? repeatMessage : options.intervene === "stall-only"
+        ? `模型流连续 ${silenceMs / 1000} 秒无进展，已停止本次请求` : stallMessage;
+      result = errorResponse(model, message, "error", source, blocks);
     } else if (options.recoverResponses && isResponsesDisconnect(source)) {
       // Pi recognises a missing terminal event, but some gateways report it
       // as "stream closed before response.completed". Use the same SDK budget,

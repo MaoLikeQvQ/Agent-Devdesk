@@ -1,3 +1,4 @@
+import type { LocalCommandDetail } from '@agent-devdesk/contracts/engine/trace.js'
 import type { AttachmentUpload, RequestLogEntry, RequestLogSnapshot, ChatCandidate, FileDiff, MainLive, Task, TaskTrashRequest, TrashedTask } from '@agent-devdesk/contracts'
 import { createEngineApi } from '../../engine'
 import { desktop, type Connection } from '../platform/desktop'
@@ -64,6 +65,9 @@ export const api = {
   engine: createEngineApi((path, init) => request(path, init).then(checked)),
   modelPrice: (modelId: string, hostname: string, signal: AbortSignal) =>
     json<ModelPriceLookup>('/api/settings/model-price', { method: 'POST', body: JSON.stringify({ modelId, hostname }), signal }),
+  localCommand: (owner: 'tasks' | 'sessions', id: string, traceId: string, signal: AbortSignal) =>
+    json<LocalCommandDetail>('/api/' + owner + '/' + encodeURIComponent(id) + '/commands/' + encodeURIComponent(traceId),
+      { signal, cache: 'no-store', redirect: 'error' }),
   requestLogs: (summary: boolean, signal: AbortSignal) =>
     json<RequestLogSnapshot>('/api/request-logs' + (summary ? '?summary=true' : ''), { signal, cache: 'no-store', redirect: 'error' }),
   requestLogDetail: (id: string, signal: AbortSignal) =>

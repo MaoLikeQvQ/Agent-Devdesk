@@ -60,6 +60,11 @@ describe("public reply activity", () => {
       { kind: "tool", name: "bash", status: "completed", elapsedMs: expect.any(Number) },
     ]);
     expect(calls?.[0]?.id).toBe(calls?.[1]?.id);
+    expect(last.firstMessageId).toBe(last.message?.id);
+    expect(store.localCommands.read(session.id, calls![0].id)).toMatchObject({
+      command: "SECRET_ARGUMENT", output: "SECRET_OUTPUT",
+    });
+    expect(JSON.stringify(store.eventList())).not.toMatch(/SECRET_ARGUMENT|SECRET_OUTPUT/);
     expect(JSON.stringify(snapshots)).not.toMatch(/PRIVATE_THOUGHT|SECRET_ARGUMENT|SECRET_OUTPUT/);
     expect(store.currentReplyActivities()).toEqual([]);
     vi.mocked(actor.sdk.prompt).mockImplementationOnce(async (_text, options) => {
@@ -103,6 +108,10 @@ describe("public reply activity", () => {
         emit({ type: "message_end", message: part });
         expect(store.currentChatText(session.id)).toBeUndefined();
         ids.push(segment.id);
+        if (ids.length === 1) {
+          emit({ type: "tool_execution_start", toolName: "session_check", toolCallId: "check", args: { command: "pnpm test" } });
+          emit({ type: "tool_execution_end", toolName: "session_check", toolCallId: "check", result: { content: [] }, isError: false });
+        }
       }
       delta("unfinished Ta");
       expect(store.currentChatText(session.id)?.text).toBe("unfinished Ta");
@@ -113,6 +122,8 @@ describe("public reply activity", () => {
       stop(); await expect(turn).rejects.toThrow();
       expect(snapshots.at(-1)).toMatchObject({ status: "paused", message: { id: partialId, content: "unfinished Task / Chat", anchorUserMessageId: user.id } });
       expect(new Set(ids).size).toBe(3);
+      expect(snapshots.at(-1)?.firstMessageId).toBe(ids[0]);
+      expect(snapshots.at(-1)?.events.filter(event => event.trace).map(event => event.afterMessageId)).toEqual([ids[0], ids[0]]);
       expect(store.messages(session.id).filter(row => row.anchorUserMessageId === user.id).map(row => row.id)).toEqual(ids);
     }
     actor.dispose(); factory.modelSettingsStore.close(); store.close();

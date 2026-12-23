@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { messageScrollTop } from '../src/features/session/message-scroll'
+import { messageScrollTop, traceScrollLimit } from '../src/features/session/message-scroll'
+
+test('opening a long trace keeps visible titles in place and reveals a few rows near the bottom', () => {
+  const view = { scrollTop: 43, clientHeight: 832 }
+  assert.equal(traceScrollLimit(view, 604), 43)
+  assert.equal(traceScrollLimit(view, 40), 153)
+  assert.equal(traceScrollLimit({ scrollTop: 0, clientHeight: 250 }, 40), 60)
+})
 
 test('small upward scrolls pause following even if the next reply arrives before the scroll event', () => {
   const last = { scrollTop: 400, clientHeight: 600 }

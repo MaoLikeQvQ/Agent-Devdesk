@@ -56,3 +56,30 @@ test('each edit follows its final reply, interruptions survive missing replies, 
   assert.equal(next.groups.size, 2)
   assert.equal(editTimeline([...messages, { id: 'u4', role: 'user' }], runs).latest, undefined)
 })
+
+test('checks already shown beside the reply are not repeated in the edit footer', () => {
+  const trace = { id: 'cmd', kind: 'tool' as const, name: 'run_check', status: 'completed' as const }
+  const user = { id: 'user', role: 'user' }
+  const run: EditRun = { id: 'run', messageId: user.id, status: 'completed', files: [], startedAt: '1',
+    checks: [{ command: '自定义命令', traceId: trace.id, success: true, exitCode: 0 }] }
+  for (const metadata of [{ activity: { trace: [trace] } }, { replyActivity: { events: [{ trace }] } }]) {
+    const messages = [user, { id: 'reply', role: 'assistant', ...metadata }]
+    assert.equal(editTimeline(messages, [run]).groups.size, 0)
+    const changed = { ...run, files: [{ path: 'a.ts' }] }
+    assert.deepEqual(editTimeline(messages, [changed]).groups.get('reply')?.[0].checks, [])
+  }
+  assert.deepEqual(editTimeline([user], [run]).groups.get(user.id)?.[0].checks, run.checks)
+})
+
+test('an interrupted check without an exit receipt offers to continue checking and keeps file failures distinct', () => {
+  const user = { id: 'question', role: 'user' }
+  const run: EditRun = { id: 'run', messageId: user.id, status: 'stopped', files: [], startedAt: '1', checks: [] }
+  const trace = { id: 'cmd', kind: 'tool' as const, name: 'run_check', status: 'cancelled' as const }
+  const reply = { id: 'reply', role: 'assistant', activity: { trace: [trace] } }
+  const stopped = editTimeline([user, reply], [run])
+  assert.equal(stopped.checkOnly, true)
+  assert.equal(stopped.groups.size, 0)
+  const edit = { ...reply, activity: { trace: [trace, { ...trace, id: 'edit', name: 'edit' }] } }
+  assert.equal(editTimeline([user, edit], [run]).checkOnly, false)
+  assert.equal(editTimeline([user, edit], [run]).groups.size, 1)
+})

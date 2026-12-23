@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import type { Role, TaskEvent } from "@agent-devdesk/contracts/engine/contracts.js";
 import type { KnowledgeSource } from "@agent-devdesk/contracts/engine/knowledge.js";
+import type Database from "better-sqlite3";
+import type { Store as WorkspaceStore } from "../storage/store.js";
 import type { Extraction } from "./knowledge-types.js";
 import type { Store } from "./store.js";
 
@@ -89,9 +91,37 @@ export function readEvents(store: Store, cursor: number, enabledAfter: number) {
 
 export type WorkspaceMessage = (id: string) => { content: string; sessionId: string; createdAt: string } | undefined;
 
-function messageInput(store: Store, id: string, workspace?: WorkspaceMessage): LearningInput | undefined {
-  const message = id.startsWith("workspace:") ? workspace?.(id) : store.raw
-    .prepare<[string], { content: string; sessionId: string }>(
+// Keep the original chat authoritative. The learning queue stores only a pair
+// of IDs and rechecks their common session and project before every use.
+export function workspaceMessage(store: WorkspaceStore, projectId: string | null, verifyBinding = false): WorkspaceMessage {
+  const read = store.db.prepare(`
+    SELECT u.owner sessionId, json_extract(u.body,'$.text') content,
+      json_extract(u.body,'$.createdAt') createdAt
+    FROM records u JOIN records r ON r.kind='chat' AND r.owner=u.owner AND r.rowid>u.rowid
+    JOIN records s ON s.kind='session' AND s.id=u.owner
+    WHERE u.kind='chat' AND u.id=? AND r.id=? AND json_extract(s.body,'$.projectId') IS ?
+      AND json_extract(s.body,'$.target')='main' AND json_extract(u.body,'$.role')='user'
+      AND json_extract(r.body,'$.role')='assistant' AND json_extract(r.body,'$.activity.interrupted') IS NOT 1
+      AND json_extract(u.body,'$.taskId') IS NULL AND json_extract(r.body,'$.taskId') IS NULL
+      AND (?=0 OR (
+        s.owner=coalesce(json_extract(s.body,'$.projectId'),'') AND json_type(s.body,'$.projectId') IS NOT NULL
+        AND json_extract(s.body,'$.taskId') IS NULL AND json_extract(s.body,'$.id')=s.id
+        AND json_extract(u.body,'$.id')=u.id AND json_extract(r.body,'$.id')=r.id
+        AND json_extract(u.body,'$.sessionId')=s.id AND json_extract(r.body,'$.sessionId')=s.id
+        AND NOT EXISTS (SELECT 1 FROM records next WHERE next.kind='chat' AND next.owner=s.id
+          AND next.rowid>u.rowid AND next.rowid<r.rowid AND json_extract(next.body,'$.role')='user')
+      ))
+  `);
+  return id => {
+    const [, user, reply] = id.split(":");
+    if (!user || !reply || !store.db.open) return;
+    return read.get(user, reply, projectId, Number(verifyBinding)) as ReturnType<WorkspaceMessage>;
+  };
+}
+
+export function messageInput(raw: Database.Database | undefined, id: string, workspace?: WorkspaceMessage): LearningInput | undefined {
+  const message = id.startsWith("workspace:") ? workspace?.(id) : raw
+    ?.prepare<[string], { content: string; sessionId: string }>(
       `
     SELECT m.content,m.sessionId FROM messages m JOIN sessions s ON s.id=m.sessionId
     WHERE m.id=? AND s.target='main' AND m.taskId IS NULL AND m.role='user' AND m.type='normal'
@@ -146,8 +176,8 @@ interface CheckResult {
 
 // Keep reports task-scoped. Only expose the fact of a recorded merge at
 // project scope, never the candidate's private description or raw output.
-function taskInput(store: Store, seq: number): LearningInput | undefined {
-  const event = store.raw
+export function taskInput(raw: Database.Database, seq: number): LearningInput | undefined {
+  const event = raw
     .prepare<[number], Evidence>(
       `
     SELECT e.taskId, e.actorId, json_extract(e.data,'$.check.id') AS "check",
@@ -165,7 +195,7 @@ function taskInput(store: Store, seq: number): LearningInput | undefined {
   let title: string, topic: string, text: string, tag: string;
   let outcome: Extraction["outcome"] = "unknown";
   if (event.check) {
-    const c = store.raw
+    const c = raw
       .prepare<[string, string], CheckResult>(
         `
       SELECT name,codeSha,goalRevision,phase,candidateId,deliveryRevision,exitCode
@@ -215,15 +245,15 @@ function taskInput(store: Store, seq: number): LearningInput | undefined {
 }
 
 export function readLearningInput(store: Store, ref: InputRef, workspace?: WorkspaceMessage) {
-  return ref.type === "message" ? messageInput(store, ref.id, workspace) : taskInput(store, ref.seq);
+  return ref.type === "message" ? messageInput(store.raw, ref.id, workspace) : taskInput(store.raw, ref.seq);
 }
 
 export function currentSource(store: Store, source: KnowledgeSource, workspace?: WorkspaceMessage) {
   if (source.kind === "message") {
-    const live = messageInput(store, source.id, workspace)?.source;
+    const live = messageInput(store.raw, source.id, workspace)?.source;
     return live?.sessionId === source.sessionId && live?.version === source.version;
   }
   if (source.kind !== "task") return true;
-  const live = taskInput(store, Number(source.id.replace(/^event:/, "")))?.source;
+  const live = taskInput(store.raw, Number(source.id.replace(/^event:/, "")))?.source;
   return live?.taskId === source.taskId && live?.version === source.version;
 }

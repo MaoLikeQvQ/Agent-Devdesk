@@ -2,10 +2,11 @@ import type { RequestLogSummary } from '@agent-devdesk/contracts'
 import { Button, IconButton, Switch, Tabs } from '@radix-ui/themes'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Activity, RefreshCw, X } from 'lucide-react'
-import { lazy, Suspense, useState } from 'react'
+import { useState } from 'react'
 import { api } from '../../shared/api/client'
 import { copy, locale } from '../../shared/i18n/zh-CN'
 import { Empty, ErrorBox, Loading } from '../../shared/ui/ui'
+import { LogBody } from './log-body'
 
 const text = copy.requestLog
 const settingsKey = ['request-logs', 'settings']
@@ -53,22 +54,9 @@ export function RequestLogSetting() {
   </>
 }
 
-const Editor = lazy(() => import('../editor/editor'))
-
-function LogBody({ body, label }: { body: string; label: string }) {
-  let formatted: string | undefined
-  try {
-    const parsed = JSON.parse(body)
-    if (parsed && typeof parsed === 'object') formatted = JSON.stringify(parsed, null, 2)
-  } catch {
-    // Truncated JSON and plain model replies remain readable as text.
-  }
-  if (!formatted) return <pre tabIndex={0} aria-label={label}>{body}</pre>
-  return <Suspense fallback={<Loading />}><Editor path="body.json" content={formatted} disabled /></Suspense>
-}
-
-function LogDetail({ summary, close, tab, onTab }: {
+function LogDetail({ summary, close, tab, onTab, spacing, setSpacing }: {
   summary: RequestLogSummary; close: () => void; tab: string; onTab: (tab: string) => void
+  spacing: string; setSpacing: (spacing: string) => void
 }) {
   const detail = useQuery({
     queryKey: [...entriesKey, summary.id, summary.status],
@@ -94,12 +82,12 @@ function LogDetail({ summary, close, tab, onTab }: {
         <Tabs.Content value="request">
           {entry.requestFiltered && <p>{text.filtered}</p>}
           {entry.requestTruncated && <p>{text.truncated}</p>}
-          <LogBody body={entry.request} label={text.request} />
+          <LogBody body={entry.request} label={text.request} comparison={entry.comparison} spacing={spacing} setSpacing={setSpacing} />
         </Tabs.Content>
         <Tabs.Content value="response">
           {entry.response && <small>{text.responseHint}</small>}
           {entry.responseTruncated && <p>{text.truncated}</p>}
-          {entry.response ? <LogBody body={entry.response} label={text.response} />
+          {entry.response ? <LogBody body={entry.response} label={text.response} spacing={spacing} setSpacing={setSpacing} />
             : <small>{entry.status === 'pending' ? text.waiting : text.noResponse}</small>}
         </Tabs.Content>
       </>}
@@ -111,6 +99,7 @@ export function RequestLogs() {
   const [limit, setLimit] = useState(50)
   const [selectedId, select] = useState<string>()
   const [tab, setTab] = useState('request')
+  const [spacing, setSpacing] = useState('normal')
   const logs = useQuery({
     queryKey: entriesKey,
     queryFn: ({ signal }) => api.requestLogs(false, signal),
@@ -146,7 +135,8 @@ export function RequestLogs() {
             {text.more}
           </Button>}
         </div>
-        {selected && <LogDetail key={selected.id} summary={selected} close={() => select(undefined)} tab={tab} onTab={setTab} />}
+        {selected && <LogDetail key={selected.id} summary={selected} close={() => select(undefined)} tab={tab} onTab={setTab}
+          spacing={spacing} setSpacing={setSpacing} />}
       </div>
       : <Empty title={logs.data.enabled ? text.empty : text.disabled} />)}
   </section>

@@ -1,41 +1,22 @@
 import type {
-  KnowledgeAnswer, KnowledgeHit, KnowledgeQuery,
+  KnowledgeHit, KnowledgeQuery,
 } from '@agent-devdesk/contracts/engine/knowledge.js'
 import { Button, Checkbox, IconButton, TextField } from '@radix-ui/themes'
 import { useQuery } from '@tanstack/react-query'
 import { ChevronRight, List, Plus, RefreshCw, SlidersHorizontal, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { copy, date } from '../../../shared/i18n/zh-CN'
-import { Choice, ErrorBox, Field, Loading } from '../../../shared/ui/ui'
+import { Choice, ErrorBox, Field, Loading, Modal } from '../../../shared/ui/ui'
 import { runtime } from '../zh-CN'
 import { libraryKey, useLibraryStatus, type ProjectView } from './common'
 import { Detail, Description } from './detail'
+import { KnowledgeSettings } from './settings'
 import { GraphCanvas, GraphLegend, GraphQuery } from '../../knowledge/graph-canvas'
 import { graphLinks, graphNode } from '../../knowledge/graph'
 import { t } from './zh-CN'
 import './knowledge.css'
 
 type Selection = Pick<KnowledgeHit, 'id' | 'version'>
-function Answer({ result, open }: { result: KnowledgeAnswer; open: (hit: Selection) => void }) {
-  return <section className="kb-answer" aria-live="polite">
-    {result.parts.map(({ text, citations }, i) => <div className="kb-content" key={i}>
-      {text}
-      {citations.map(id => {
-        const index = result.hits.findIndex(item => item.id === id)
-        const item = result.hits[index]
-        return item && <Button key={id} size="1" variant="soft" title={item.title}
-          aria-label={t.source + ' ' + (index + 1) + ' · ' + item.title} onClick={() => open(item)}>[{index + 1}]</Button>
-      })}
-    </div>)}
-    {result.notice && <small>{result.notice}</small>}
-    {result.hits.map((item, i) => <div key={item.id}>
-      <Button variant="ghost" size="1" onClick={() => open(item)}>
-        [{i + 1}] {item.title} · {item.source.label}
-      </Button>
-      {(result.mode === 'extracts' || result.mode === 'conflict') && <small>{item.content}</small>}
-    </div>)}
-  </section>
-}
 
 export function Knowledge({ scope, ...props }: ProjectView & { scope?: ReactNode }) {
   const { project, snapshot } = props
@@ -53,8 +34,7 @@ export function Knowledge({ scope, ...props }: ProjectView & { scope?: ReactNode
     applicableVersion: committed.applicableVersion?.trim() || undefined,
   }
   const [selected, setSelected] = useState<Selection | 'new'>()
-  const [request, setRequest] = useState<{ id: number; revision: string }>()
-  const requestId = useRef(0)
+  const [settingsOpen, showSettings] = useState(false)
   const [offset, setOffset] = useState(0)
   const filterCount = [draft.view, draft.kind, draft.tag, draft.taskId, draft.history, draft.topic,
     draft.source, draft.module?.trim(), draft.applicableVersion?.trim()].filter(Boolean).length
@@ -75,7 +55,6 @@ export function Knowledge({ scope, ...props }: ProjectView & { scope?: ReactNode
     setSelected({ id: item.id, version: item.version })
   }
   function change(next: KnowledgeQuery) {
-    setRequest(undefined)
     setOffset(0)
     setDraft(next)
     setCommitted(next)
@@ -84,7 +63,6 @@ export function Knowledge({ scope, ...props }: ProjectView & { scope?: ReactNode
     if (name === 'q' && !value.trim()) showList(false)
     setDraft({ ...draft, [name]: value })
     setOffset(0)
-    setRequest(undefined)
   }
   function textInput(name: 'module' | 'applicableVersion') {
     return {
@@ -113,21 +91,10 @@ export function Knowledge({ scope, ...props }: ProjectView & { scope?: ReactNode
     enabled: !!status && !typing, gcTime: 0, retry: false,
   })
 
-  // A background refresh or a navigation must never reissue a paid model request.
-  const stale = !!request && request.revision !== revision
-  const answer = useQuery({
-    queryKey: [...key, 'answer', request?.id, query, revision],
-    queryFn: ({ signal }) => project.knowledge.ask(query, signal),
-    enabled: !!request && !stale, staleTime: Infinity, gcTime: 0,
-    retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false,
-  })
-  const busy = !!request && !stale && answer.isPending
-  function ask() {
-    if (!status || !draft.q.trim() || busy || composing) return
-    showList(true)
+  function searchList() {
+    if (!status || !draft.q.trim() || composing) return
     change(draft)
-    if (reviewing) return
-    setRequest({ id: ++requestId.current, revision })
+    showList(true)
   }
   const hits = search.data?.hits
   const nodes = useMemo(() => (hits ?? []).map(item => graphNode({
@@ -139,11 +106,8 @@ export function Knowledge({ scope, ...props }: ProjectView & { scope?: ReactNode
   const list = listOpen && !!status
   function closeList() {
     showList(false)
-    setRequest(undefined)
     listButton.current?.focus()
   }
-  const result = request && !stale ? answer.data : undefined
-  const otherHits = result ? hits?.filter(hit => !result.hits.some(source => source.id === hit.id)) : hits
   const paging = !!(offset || search.data?.more)
   return <div className="knowledge-stage-page">
     <div className="knowledge-minimal-bar">
@@ -155,6 +119,8 @@ export function Knowledge({ scope, ...props }: ProjectView & { scope?: ReactNode
         </Button>
       </div>
       <div className="knowledge-bar-right">
+        <Button type="button" size="1" variant="surface" color="gray" className="knowledge-io-btn"
+          onClick={() => showSettings(true)}>{t.tabs.settings}</Button>
         <Button type="button" size="1" variant={filtered || filtersOpen ? 'soft' : 'surface'} color="gray"
           className="knowledge-io-btn" aria-expanded={filtersOpen} aria-controls="kb-filters"
           onClick={() => showFilters(!filtersOpen)}>
@@ -216,15 +182,11 @@ export function Knowledge({ scope, ...props }: ProjectView & { scope?: ReactNode
       {list && <aside className="knowledge-inspector kb-panel kb-results" aria-label={t.list}
         onKeyDown={event => { if (event.key === 'Escape') closeList() }}>
         <header className="knowledge-inspector-head">
-          <h3>{result ? t.answers[result.mode] : hasQuery ? t.results : t.list}</h3>
-          <IconButton autoFocus={!request && !reviewing} color="gray" variant="ghost" aria-label={copy.close} onClick={closeList}><X size={16}/></IconButton>
+          <h3>{hasQuery ? t.results : t.list}</h3>
+          <IconButton autoFocus={!reviewing} color="gray" variant="ghost" aria-label={copy.close} onClick={closeList}><X size={16}/></IconButton>
         </header>
-        {request && (stale ? <p role="status">{t.missing}</p> : busy ? <Loading label={t.asking} />
-          : answer.error ? <ErrorBox error={answer.error} retry={ask} />
-          : answer.data && <Answer result={answer.data} open={open} />)}
-        {!loading && !search.error && !hits?.length && !request && <p>{hasQuery ? t.noMatches : project.ungrouped ? t.ungroupedEmpty : t.empty}</p>}
-        {result && !!otherHits?.length && <h4>{t.otherHits}</h4>}
-        {otherHits?.map(item => <Button key={item.id} variant="ghost" className="kb-hit" onClick={() => open(item)}>
+        {!loading && !search.error && !hits?.length && <p>{hasQuery ? t.noMatches : project.ungrouped ? t.ungroupedEmpty : t.empty}</p>}
+        {hits?.map(item => <Button key={item.id} variant="ghost" className="kb-hit" onClick={() => open(item)}>
           <span>
             <strong>{item.title}</strong>
             <span className="kb-extract">{item.content}</span>
@@ -245,8 +207,10 @@ export function Knowledge({ scope, ...props }: ProjectView & { scope?: ReactNode
       </div>}
     </div>
     <GraphQuery inputRef={queryInput} value={draft.q} change={value => updateText('q', value)} placeholder={inputLabel}
-      action={reviewing ? t.showList : t.ask} submit={ask} cancel={busy ? () => setRequest(undefined) : undefined}
-      composing={setComposing} disabled={!status} />
+      action={t.showList} submit={searchList} composing={setComposing} disabled={!status} />
+    {settingsOpen && <Modal title={t.tabs.settings} onClose={() => showSettings(false)}>
+      <KnowledgeSettings project={project} />
+    </Modal>}
     {status && selected && <Detail {...props} key={selected === 'new' ? 'new' : selected.id} selected={selected} revision={revision} learning={status.settings.enabled}
       close={() => setSelected(undefined)} open={open} similar={topic => {
         setSelected(undefined)

@@ -68,6 +68,31 @@ export class ProjectRegistry {
       throw new AppError(404, row ? "PROJECT_REMOVED" : "PROJECT_NOT_FOUND", row ? "项目已移除登记" : "项目不存在");
     return row;
   }
+  /** Reservations locate existing files, but never grant access by themselves. */
+  memoryBindings() {
+    const wait = this.db.pragma("busy_timeout", { simple: true });
+    try {
+      // Synchronous; restore the connection's normal lock policy before yielding.
+      this.db.pragma("busy_timeout = 10");
+      return this.db.transaction(() => {
+        const projects = this.list();
+        const scopes = new Map<string, string>();
+        const owners = new Map<string, string>();
+        const rows = this.db.prepare<[], { root: string; id: string }>(
+          "SELECT root,id FROM projects UNION ALL SELECT root,id FROM memory_scopes",
+        );
+        for (const { root, id } of rows.iterate()) {
+          if ((scopes.has(root) && scopes.get(root) !== id) || (owners.has(id) && owners.get(id) !== root))
+            throw new Error("Ambiguous memory binding");
+          scopes.set(root, id);
+          owners.set(id, root);
+        }
+        return { projects, scopes };
+      })();
+    } finally {
+      this.db.pragma(`busy_timeout = ${wait}`);
+    }
+  }
   memoryScope(root: string): string {
     const previous = this.db.prepare("SELECT id FROM projects WHERE root=? UNION ALL SELECT id FROM memory_scopes WHERE root=?")
       .pluck().get(root, root);

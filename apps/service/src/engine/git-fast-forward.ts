@@ -2,6 +2,7 @@
 // operates on whatever HEAD points to when the child process finally runs.
 import { randomUUID } from "node:crypto";
 import { executeGit, gitDiagnostic, spawnGit } from "./git-executor.js";
+import { copyGitIndex } from "./git-index.js";
 import type { BigIntStats } from "node:fs";
 import { createReadStream } from "node:fs";
 import { copyFile, open, rename, rm, unlink, lstat, writeFile, mkdtemp, mkdir } from "node:fs/promises";
@@ -354,8 +355,8 @@ export async function applyToBranch(
   let recovery: Awaited<ReturnType<typeof prepareRecovery>> | undefined;
   try {
     await owned.close();
-    await copyFile(index, originalIndex);
-    await copyFile(originalIndex, nextIndex);
+    await copyGitIndex(index, originalIndex);
+    await copyGitIndex(originalIndex, nextIndex);
     // A split index references files relative to its original gitdir. Expand
     // this private copy before using it with the detached checkout.
     if (await git(["rev-parse", "--shared-index-path"], checkoutEnv))
@@ -434,16 +435,16 @@ export async function applyToBranch(
         await closed;
         if (await git(["rev-parse", ref]) === oldSha && await git(["symbolic-ref", "-q", "HEAD"]) === ref) {
           if (indexPublished) {
-            try { await copyFile(index, nextIndex); }
+            try { await copyGitIndex(index, nextIndex); }
             finally { await rename(originalIndex, index); }
-            await copyFile(index, originalIndex);
+            await copyGitIndex(index, originalIndex);
           }
           const restored = await undoFiltered(filtered?.updates ?? []);
           if (!checkoutFinished) {
             // Git may have written files before it finished its private index.
             // Reconstruct the expected index after the checkout has stopped.
             await rm(nextIndex + ".lock", { force: true });
-            await copyFile(originalIndex, nextIndex);
+            await copyGitIndex(originalIndex, nextIndex);
             await git(["read-tree", "-i", "-m", oldSha, newSha], checkoutEnv);
             await git([...recovery.options, "update-index", "-q", "--refresh"], checkoutEnv);
           }

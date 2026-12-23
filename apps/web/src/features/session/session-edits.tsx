@@ -9,7 +9,8 @@ import { copy } from '../../shared/i18n/zh-CN'
 import { ErrorBox, Modal } from '../../shared/ui/ui'
 import { SessionAccessMode } from './access-mode'
 import { ActivityDisclosure } from './activity-disclosure'
-import { editTimeline } from './edit-timeline'
+import { CommandTrace } from './command-trace'
+import { editTimeline, type TimelineMessage } from './edit-timeline'
 import { editCopy as t } from './session-edits-zh-CN'
 import { ChangedFile, OpenDiff, sessionDiffKey } from './task-changes'
 import './session-edits.css'
@@ -46,11 +47,12 @@ const RunChanges = memo(function RunChanges({ sessionId, project, run, disabled,
   const workspace = { sessionId, project, runId: run.id }
   const active = run.files.filter(file => !file.undone)
   const targets = undo?.path ? active.filter(file => file.path === undo.path) : active
-  const label = !run.files.length && run.status === 'completed'
-    ? t.checks : t.status[run.status] + (run.files.length ? t.count(run.files.length) : '')
+  const label = !run.files.length && run.checks.length
+    ? t.checks(run.checks.length, run.checks.filter(check => !check.success).length)
+    : t.status[run.status] + (run.files.length ? t.count(run.files.length) : '')
   if (!run.files.length && !run.checks.length && !run.reason) return <span className="edit-run">{label}</span>
   return <div className="edit-run">
-    <ActivityDisclosure className="changed-files" autoOpen label={label}>
+    <ActivityDisclosure className="changed-files" autoOpen={!!run.files.length} label={label}>
       {run.reason && <p>{run.reason}</p>}
       {run.files.map(file => <div className="edit-file" key={file.path}>
         <ChangedFile workspace={workspace} file={file} />
@@ -58,7 +60,10 @@ const RunChanges = memo(function RunChanges({ sessionId, project, run, disabled,
           <IconButton size="1" variant="ghost" color="gray" aria-label={t.undoFile(file.path)} title={t.undoFile(file.path)}
             disabled={disabled} onClick={() => setUndo({ path: file.path })}><Undo2 size={14} /></IconButton>}
       </div>)}
-      {run.checks.map((check, i) => <div key={i} className="edit-check">
+      {run.checks.map((check, i) => check.traceId ? <CommandTrace key={check.traceId} item={{
+        id: check.traceId, kind: 'tool', name: 'run_check', hasLocalCommand: true,
+        exitCode: check.exitCode, status: check.success ? 'completed' : 'failed',
+      }} /> : <div key={i} className="edit-check">
         <code>{check.command}</code><span data-success={check.success}>{check.success ? t.passed : t.check(check.exitCode)}</span>
       </div>)}
       {active.length > 0 && <Button size="1" variant="ghost" color="gray" disabled={disabled}
@@ -78,8 +83,8 @@ const RunChanges = memo(function RunChanges({ sessionId, project, run, disabled,
   </div>
 })
 
-function EditSummary({ sessionId, project, data, latest, send, disabled }: Scope & {
-  data: SessionEdits; latest?: EditRun; send: (text: string) => void; disabled: boolean
+function EditSummary({ sessionId, project, data, latest, checkOnly, send, disabled }: Scope & {
+  data: SessionEdits; latest?: EditRun; checkOnly: boolean; send: (text: string) => void; disabled: boolean
 }) {
   const [convert, setConvert] = useState(false)
   const diff = useContext(OpenDiff)
@@ -97,7 +102,7 @@ function EditSummary({ sessionId, project, data, latest, send, disabled }: Scope
       {data.files.map(file => <ChangedFile key={file.path} file={file} workspace={{ sessionId, project }} />)}
     </ActivityDisclosure>}
     {canConvert && <div className="edit-actions">
-      {resume && <Button size="1" variant="soft" disabled={disabled} onClick={() => send(t.resumePrompt)}>{t.resume}</Button>}
+      {resume && <Button size="1" variant="soft" disabled={disabled} onClick={() => send(checkOnly ? t.checkPrompt : t.resumePrompt)}>{checkOnly ? t.resumeChecks : t.resume}</Button>}
       <Button size="1" color="gray" variant="ghost" disabled={disabled} onClick={() => setConvert(true)}>{t.convert}</Button>
     </div>}
     {convert && <Modal title={t.convertTitle} onClose={() => setConvert(false)}>
@@ -114,7 +119,7 @@ type Options = Scope & {
   enabled: boolean
   busy: boolean
   blocked: boolean
-  messages?: readonly { id: string; role: string }[]
+  messages?: readonly TimelineMessage[]
   send: (text: string) => void
 }
 
@@ -144,7 +149,7 @@ export function useSessionEdits({ sessionId, project, enabled, busy, blocked, me
   }, [cache, data?.runs, data?.files, sessionId, project])
 
   const disabled = busy || mutation.isPending || !!error || !!data?.pending || !!data?.runs.some(run => run.status === 'running')
-  const { groups, latest } = useMemo(() => editTimeline(messages ?? [], data?.runs ?? []), [messages, data?.runs])
+  const { groups, latest, checkOnly } = useMemo(() => editTimeline(messages ?? [], data?.runs ?? []), [messages, data?.runs])
   const history: EditHistory = useMemo(() => new Map(Array.from(groups, ([id, runs]) => [
     id, {
       workspace: { sessionId, project, runs },
@@ -161,7 +166,7 @@ export function useSessionEdits({ sessionId, project, enabled, busy, blocked, me
         onChange={mode => { if (mode !== data.mode) act({ action: 'mode', mode }) }} />
       : <Button variant="ghost" disabled className="composer-access-trigger">{error ? t.unavailable : t.loading}</Button>),
     summary: enabled && data && <EditSummary sessionId={sessionId} project={project}
-      data={data} latest={latest} disabled={disabled || blocked} send={send} />,
+      data={data} latest={latest} checkOnly={checkOnly} disabled={disabled || blocked} send={send} />,
     approval: enabled && <>
       <ErrorBox error={mutation.error ?? error} retry={() => { mutation.reset(); void refetch() }} />
       {data?.pending && !error && <Approval key={data.pending.id} request={data.pending} act={act} disabled={mutation.isPending} />}

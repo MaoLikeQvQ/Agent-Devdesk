@@ -3,7 +3,9 @@ import { ArrowDown, Check, Copy } from 'lucide-react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { Component, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { copy } from '../../shared/i18n/zh-CN'
-import { messageScrollTop, preserveReadingPosition, type ScrollChange, type ScrollPosition } from './message-scroll'
+import { activityOpenMs } from './activity-disclosure'
+import { CommandWorkspace, type CommandSource } from './command-trace'
+import { messageScrollTop, preserveReadingPosition, traceScrollLimit, type ScrollChange, type ScrollPosition } from './message-scroll'
 
 export const CopyMessage = memo(function CopyMessage({ text }: { text: string }) {
   const [label, setLabel] = useState('')
@@ -51,6 +53,7 @@ export const CopyMessage = memo(function CopyMessage({ text }: { text: string })
 
 type MessageViewportProps = {
   children: ReactNode
+  commands: CommandSource
   viewport: HTMLDivElement | null
   bind: (node: HTMLDivElement | null) => void
   onScroll: () => void
@@ -71,9 +74,9 @@ export class MessageViewport extends Component<MessageViewportProps> {
   }
 
   render() {
-    const { bind, onScroll, children } = this.props
+    const { bind, onScroll, children, commands } = this.props
     return <div className="conversation-scroll" ref={bind} onScroll={onScroll}>
-      <div className="conversation-content">{children}</div>
+      <div className="conversation-content"><CommandWorkspace {...commands}>{children}</CommandWorkspace></div>
     </div>
   }
 }
@@ -82,13 +85,20 @@ export function useMessageScroll(update: string, targetId?: string) {
   const [viewport, bind] = useState<HTMLDivElement | null>(null)
   const [following, setFollowing] = useState(!targetId)
   const lastBottom = useRef<ScrollPosition | null>(targetId ? null : { scrollTop: 0, clientHeight: 0 })
+  const opening = useRef<{ button: HTMLElement; limit: number; until: number } | null>(null)
   const reduceMotion = useReducedMotion()
   const syncScroll = useCallback((change: ScrollChange) => {
     if (!viewport) return
     const wasFollowing = lastBottom.current !== null
     const top = messageScrollTop(viewport, lastBottom.current, change)
-    const shouldFollow = top !== null
-    if (shouldFollow && viewport.scrollTop !== top) viewport.scrollTop = top
+    const trace = opening.current
+    if (trace && (change === 'jump' || performance.now() >= trace.until ||
+      !viewport.contains(trace.button) || trace.button.ariaExpanded !== 'true'))
+      opening.current = null
+    const limit = opening.current?.limit ?? Infinity
+    const shouldFollow = top !== null && top < limit + 1
+    if (top !== null && viewport.scrollTop !== top) viewport.scrollTop = Math.min(top, limit)
+    if (!shouldFollow) opening.current = null
     lastBottom.current = shouldFollow ? { scrollTop: viewport.scrollTop, clientHeight: viewport.clientHeight } : null
     if (wasFollowing !== shouldFollow) setFollowing(shouldFollow)
   }, [viewport])
@@ -98,14 +108,29 @@ export function useMessageScroll(update: string, targetId?: string) {
   useLayoutEffect(follow, [update, follow])
   useLayoutEffect(() => {
     if (!viewport) return
-    if (!following) return preserveReadingPosition(viewport)
+    // 只响应用户主动展开。服务推送的新操作和自动展开仍正常跟随。
+    const trackOpening = (event: MouseEvent) => {
+      const button = event.target instanceof Element &&
+        event.target.closest<HTMLElement>('.session-trace .activity-toggle[aria-expanded="false"]')
+      if (!button || !lastBottom.current) return
+      const space = viewport.getBoundingClientRect().bottom - button.getBoundingClientRect().bottom
+      // 短记录可能完全放得下，展开结束后不能再限制后续回复或窗口缩放。
+      opening.current = { button, limit: traceScrollLimit(viewport, space), until: performance.now() + activityOpenMs }
+    }
+    viewport.addEventListener('click', trackOpening, true)
+    const restore = following ? undefined : preserveReadingPosition(viewport)
     // 分栏或输入框改变可视区域时，换行后的最后一条消息仍应可见。
-    const observer = new ResizeObserver(follow)
+    // 收起记录后内容恰好回到底部时，浏览器可能没有触发 scroll。
+    const observer = new ResizeObserver(following ? follow : onScroll)
     observer.observe(viewport)
     // 文字换行、图表解码等真正改变内容高度时才跟随，不在每个增量后强制布局。
     if (viewport.firstElementChild) observer.observe(viewport.firstElementChild)
-    return () => observer.disconnect()
-  }, [viewport, following, follow])
+    return () => {
+      observer.disconnect()
+      restore?.()
+      viewport.removeEventListener('click', trackOpening, true)
+    }
+  }, [viewport, following, follow, onScroll])
   useLayoutEffect(() => {
     if (!viewport || !targetId) return
     const target = document.getElementById(targetId)

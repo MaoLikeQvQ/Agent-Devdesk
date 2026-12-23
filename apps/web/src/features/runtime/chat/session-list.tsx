@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import type { ChatSession } from '@agent-devdesk/contracts/engine/contracts.js'
 import { copy } from '../../../shared/i18n/zh-CN'
 import { ArchiveButton, ArchivedSessions } from '../../workbench/session-archive'
+import { activeMain } from '../../workbench/session-navigation'
 import { runtime } from '../zh-CN'
 import { chat } from './zh-CN'
 import './chat.css'
@@ -38,8 +39,8 @@ export function SessionList({ sessions, active, busy, onSession, change, disable
   }
 
   const query = search.trim().toLowerCase()
-  const matches = sessions.filter(item => !item.archived &&
-    [item.name, item.taskId, item.id].some(value => value?.toLowerCase().includes(query)))
+  const matches = sessions.filter(item => activeMain(item) &&
+    [item.name, item.id].some(value => value.toLowerCase().includes(query)))
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
   return <>
     <TextField.Root size="1" type="search" aria-label={chat.search} placeholder={chat.search}
@@ -49,11 +50,9 @@ export function SessionList({ sessions, active, busy, onSession, change, disable
     {error && <p role="alert" className="composer-error">{error}</p>}
     <div className="sidebar-session-list runtime-sessions">
       {!matches.length && query && <p>{chat.noSessions}</p>}
-      {(['main', 'task'] as const).map(target => {
-        const group = matches.filter(item => item.target === target)
-        return group.length > 0 && <details key={target + Boolean(query)} open>
-          <summary><ChevronRight size={13} />{chat.group[target]} · {group.length}</summary>
-          {group.map(item => <div key={item.id} className="sidebar-project-line">
+      {matches.length > 0 && <details key={String(Boolean(query))} open>
+          <summary><ChevronRight size={13} />{chat.group.main} · {matches.length}</summary>
+          {matches.map(item => <div key={item.id} className="sidebar-project-line">
             <Button type="button" variant="ghost" className="sidebar-row sidebar-session"
               aria-current={item.id === active ? 'page' : undefined}
               onClick={() => onSession(item.id)} title={item.name}>
@@ -69,9 +68,8 @@ export function SessionList({ sessions, active, busy, onSession, change, disable
             </Tooltip>
             {change && <ArchiveButton session={item} disabled={disabled} change={change} />}
           </div>)}
-        </details>
-      })}
-      {change && !query && <ArchivedSessions sessions={sessions} disabled={disabled} change={change} />}
+        </details>}
+      {change && !query && <ArchivedSessions sessions={sessions.filter(item => item.target === 'main')} disabled={disabled} change={change} />}
     </div>
   </>
 }

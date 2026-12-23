@@ -1,10 +1,12 @@
+import { commandResult, type CommandScope, type LocalCommands } from "./local-commands.js";
 import { randomUUID } from "node:crypto";
 import { isAbsolute, relative, sep } from "node:path";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import type { CompactionTrace, ToolTrace } from "@agent-devdesk/contracts/engine/trace.js";
 import { isBrowserAction } from "@agent-devdesk/contracts/engine/browser.js";
-import { sdkToolPath } from "./engine/activity.js";
+import { sdkToolPath, toolText } from "./engine/activity.js";
 import { sensitive } from "./engine/knowledge-events.js";
+import { scanRules } from "./privacy/rules.js";
 
 type Skill = { name: string; filePath: string };
 type Start = Extract<AgentSessionEvent, { type: "tool_execution_start" }>;
@@ -61,10 +63,10 @@ function countResults(name: string, result: End["result"]) {
 }
 
 export class ActivityRecorder {
-  private tools = new Map<string, { trace: ToolTrace; start: number }>();
+  private tools = new Map<string, { trace: ToolTrace; start: number; local?: ReturnType<LocalCommands["start"]> }>();
   private compression?: { id: string; start: number };
 
-  constructor(private cwd: string, private secret?: string, private skills: Skill[] = []) {}
+  constructor(private cwd: string, private secret?: string, private skills: Skill[] = [], private commands?: CommandScope) {}
 
   private visible(value: unknown, max = 240): value is string {
     return typeof value === "string" && value.length > 0 && value.length <= max &&
@@ -76,7 +78,8 @@ export class ActivityRecorder {
     const tool = this.visible(event.toolName, 128) && /^[\w.-]+$/.test(event.toolName) ? event.toolName : "other";
     const name = tool === "session_edit" ? "edit" : tool === "session_create" ? "write" : tool === "session_check" ? "run_check" : tool;
     const trace: ToolTrace = { id: randomUUID(), kind: "tool", status: "running", name };
-    this.tools.set(event.toolCallId, { trace, start: performance.now() });
+    const call = { trace, start: performance.now() };
+    this.tools.set(event.toolCallId, call);
     if (hidden) return trace;
     const args = event.args ?? {};
     if (name === "spawn_agent") {
@@ -94,9 +97,17 @@ export class ActivityRecorder {
     }
     if (name === "bash" || name === "run_check") {
       const command = args.command;
+      if (this.commands) {
+        const { log, owner, configuredCommand } = this.commands;
+        const actual = typeof command === "string" ? command : name === "run_check" ? configuredCommand?.() : undefined;
+        const local = log.start(owner, trace.id, event.toolName, event.toolCallId, actual);
+        this.tools.set(event.toolCallId, { ...call, local });
+        trace.hasLocalCommand = true;
+      }
       // Only simple local commands. Drop credentials, assignments, shell
       // interpolation, redirects and script bodies as a whole.
       if (this.visible(command, 360) &&
+          !scanRules({ source: "model", text: command }).length &&
           /^(?:git|ls|pwd|cat|head|tail|wc|rg|grep|find|pnpm|npm|yarn|cargo|go|pytest|tsc|vitest|eslint|make|tree)\b/.test(command) &&
           !/[=`$;&|<>~]|(?:^|[\s'"])(?:\/|\.\.\/)|\s-(?:c|e|exec)\s/.test(command))
         trace.command = command;
@@ -122,7 +133,19 @@ export class ActivityRecorder {
     return trace;
   }
 
-  end(event: End): ToolTrace | undefined {
+  update(event: Extract<AgentSessionEvent, { type: "tool_execution_update" }>) {
+    const local = this.tools.get(event.toolCallId)?.local;
+    if (!local) return false;
+    local.snapshot(toolText(event.partialResult));
+    return true;
+  }
+
+  close() {
+    for (const call of this.tools.values()) call.local?.finish();
+    this.tools.clear();
+  }
+
+  end(event: End, cancelled = false): ToolTrace | undefined {
     const call = this.tools.get(event.toolCallId);
     if (!call) return;
     this.tools.delete(event.toolCallId);
@@ -132,8 +155,13 @@ export class ActivityRecorder {
     if (natural(count)) trace.count = count;
     if (!event.isError && (trace.name === "list_agents" || trace.name === "wait_agent"))
       trace.investigations = investigationCounts(event.result);
-    const exitCode = event.result?.details?.exitCode;
-    if ((trace.name === "bash" || trace.name === "run_check") && natural(exitCode)) trace.exitCode = exitCode;
+    if (trace.name === "bash" || trace.name === "run_check") {
+      const result = commandResult(trace.name, event.result);
+      if (result.exitCode !== undefined) trace.exitCode = result.exitCode;
+      if (cancelled) trace.status = "cancelled";
+      else if (result.failed) trace.status = "failed";
+      call.local?.finish(cancelled ? undefined : result, event.isError);
+    }
     return trace;
   }
 

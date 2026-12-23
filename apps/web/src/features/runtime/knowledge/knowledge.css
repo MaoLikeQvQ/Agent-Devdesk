@@ -42,14 +42,7 @@
 .kb-filters .form-field { flex: 1 1 170px; }
 .kb-filters .form-field > *, .kb-detail .form-field > * { min-width: 0; }
 .kb-panel .kb-row button, .kb-detail .kb-row button { margin: 0; }
-.kb-panel .kb-answer {
-  border-left: 2px solid var(--line-strong);
-  margin-bottom: var(--space-4);
-  padding: var(--space-2) var(--space-4);
-  gap: var(--space-2);
-}
 .kb-content, .kb-detail blockquote { white-space: pre-wrap; font-size: 14px; }
-.kb-content button { vertical-align: baseline; margin-inline-start: var(--space-1); }
 .kb-detail blockquote {
   margin: var(--space-2) 0 0;
   padding: var(--space-3);
@@ -59,7 +52,7 @@
   max-height: 30vh;
   overflow: auto;
 }
-.kb-panel .kb-answer > div:not(.kb-content) button, .kb-detail .kb-row button, .kb-detail details button {
+.kb-detail .kb-row button, .kb-detail details button {
   justify-self: start;
   max-width: 100%;
   height: auto;
@@ -67,7 +60,6 @@
   white-space: normal;
   text-align: left;
 }
-.kb-panel .kb-answer > div:not(.kb-content) button { color: var(--secondary); margin-block: 0; }
 .kb-panel .kb-hit {
   display: grid;
   box-sizing: border-box;

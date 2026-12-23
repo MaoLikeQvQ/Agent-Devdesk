@@ -253,6 +253,7 @@ export function RoleMemoryGraph({ projects, scope }: { projects: Project[]; scop
       </div>
     </div>
 
+    <small className="knowledge-feedback">{labels.graphStart}</small>
     {(ioNotice || ioError) && <div className="knowledge-feedback">
       {ioNotice && <span className="success-text" role="status">{ioNotice}</span>}
       {ioError && <ErrorBox error={ioError} />}
@@ -263,7 +264,7 @@ export function RoleMemoryGraph({ projects, scope }: { projects: Project[]; scop
       onKeyDown={event => { if (event.key === 'Escape') closePanel() }}>
       {query.isPending ? <Loading /> : <GraphCanvas nodes={enriched} links={links} selectedId={selectedId}
         matches={matchedIds} select={selectNode} clear={closePanel} showAll={panel === 'list' ? undefined : () => showPanel('list')}
-        empty={!memories.length && !query.data?.failures && <><strong>{labels.graphEmpty}</strong><p>{labels.graphStart}</p></>} />}
+        empty={!memories.length && !query.data?.failures && <strong>{labels.graphEmpty}</strong>} />}
       {panel && <aside className="knowledge-inspector" aria-label={panel === 'summary' ? labels.localSummary : labels.list}>
         <header className="knowledge-inspector-head">
           <h3>{panel === 'summary' ? labels.localSummary : labels.list}</h3>

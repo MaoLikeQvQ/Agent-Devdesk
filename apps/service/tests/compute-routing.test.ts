@@ -10,6 +10,7 @@ import { ComputeService } from "../src/compute/service.js";
 import { AgentFactory, tool } from "../src/engine/agents.js";
 import { loadSettings } from "../src/engine/config.js";
 import { Store } from "../src/engine/store.js";
+import { RequestLogs } from "../src/privacy/request-logs.js";
 import { tempDir, testConfig } from "./helpers.js";
 import { anthropicTextResponse, anthropicToolResponse } from "./model-http.js";
 
@@ -50,6 +51,8 @@ it.each([429, 503])("routes managed Pi requests through a paired provider after 
   const caller = new ComputeService(join(root, "caller"), {
     models: () => [], projects: () => [{ id: projectId, name: "test" }],
   }, true);
+  const logs = new RequestLogs(true);
+  caller.requestLogs = logs;
   const config = { ...testConfig(root, join(root, "caller"), 4310), compute: { service: caller, projectId } };
   const store = new Store(":memory:");
   const factory = new AgentFactory(config, store);
@@ -92,6 +95,20 @@ it.each([429, 503])("routes managed Pi requests through a paired provider after 
     expect(JSON.parse(remote[0]).messages).toEqual(JSON.parse(local[0]).messages);
     expect(remote[0]).not.toContain("caller-result-1");
     expect(remote[1]).toContain("caller-result-1");
+    // HTTP 503 retries the identical request on the peer. HTTP 429 puts the
+    // local model on cooldown, so the next tool receipt goes straight to the peer.
+    function firstAttempt() {
+      const [latest, previous] = logs.snapshot().entries;
+      const completed = logs.detail(latest.id)!;
+      if (status === 429) return completed;
+      expect(previous.httpStatus).toBe(503);
+      expect(completed.comparison).toMatchObject({ previousId: previous.id, request: "{}" });
+      return logs.detail(previous.id)!;
+    }
+    const receipt = firstAttempt();
+    expect(receipt.comparison?.request).toContain("caller-result-1");
+    expect(receipt.comparison?.request).not.toContain("request-proof-once");
+    expect(receipt.request).toContain("request-proof-once");
     expect(store.session(session.id).sdkSessionFile).toBe(first.file);
     expect(first.file).toContain(join(root, "caller") + "/");
 
@@ -102,6 +119,9 @@ it.each([429, 503])("routes managed Pi requests through a paired provider after 
     expect(remote).toHaveLength(3);
     expect(remote[2]).toContain("proof accepted");
     expect(remote[2]).toContain("resume-proof");
+    const resumed = firstAttempt();
+    expect(resumed.comparison?.request).toContain("resume-proof");
+    expect(resumed.comparison?.request).not.toContain("caller-result-1");
     expect(remote[2].match(/request-proof-once/g)).toHaveLength(1);
     expect(remote.join("")).not.toContain("caller-fixture");
     const history = await readFile(first.file!, "utf8");

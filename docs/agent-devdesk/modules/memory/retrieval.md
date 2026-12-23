@@ -6,17 +6,27 @@
 
 普通会话与工程共用正文和标题预算。普通任务的 ID 不能授权访问工程私有案例。未分组仅在开启知识召回后使用本范围的知识工具。
 
-## 三个入口
+## 用户问答、管理检索和 Agent 召回
 
 | 入口 | 调用链 | 可观测结果 |
 | --- | --- | --- |
-| 用户输入关键词 | [知识库页面](../../../../apps/web/src/features/runtime/knowledge/index.tsx) → [Web 请求](../../../../apps/web/src/engine/knowledge.ts) → `POST /knowledge/search` | 本地命中列表、是否还有下一页、修订号 |
-| 用户按回车提问 | `POST /knowledge/ask` → `KnowledgeService.ask` | 直接答案、冲突、缺少依据、原文摘录或模型综合回答 |
+| 用户在工作台或 Git 工程的知识库首页提问 | `POST /api/knowledge/ask-local` → `LocalLookup.ask` | 跨获准来源、按归属分组的事实、冲突、建议与本次引文；不调用模型 |
+| 用户在管理图谱输入关键词 | [知识库页面](../../../../apps/web/src/features/runtime/knowledge/index.tsx) → [Web 请求](../../../../apps/web/src/engine/knowledge.ts) → `POST /knowledge/search` | 本地命中列表、是否还有下一页、修订号 |
+| 旧单范围接口（不由首页或管理图谱触发） | `POST /knowledge/ask` → `KnowledgeService.ask` | 直接答案、冲突、缺少依据、原文摘录或模型综合回答 |
 | 研发 Agent 发起工作请求 | `MemoryContext.prepare` → `MemoryService.selectForRequest` → `KnowledgeService.contextForAgent` | 该角色自动接收的正文、标题目录和省略情况。还可按工具权限显式检索与读取 |
 
-路径相对工程入口 `/api/v2/projects/:projectId` 或工作台入口 `/api/workspace-knowledge/:scope`。工作台 `scope` 为项目 UUID 或 `ungrouped`。见[知识路由](../../../../apps/service/src/engine/knowledge-routes.ts)与[数据契约](../../../../packages/contracts/src/engine/knowledge.ts)。用户搜索不需要启用自动学习、Agent 知识召回或知识模型。
+除 `ask-local` 使用工作台根路由外，表内知识库接口路径相对工程入口 `/api/v2/projects/:projectId` 或工作台入口 `/api/workspace-knowledge/:scope`。工作台 `scope` 为项目 UUID 或 `ungrouped`。见[知识路由](../../../../apps/service/src/engine/knowledge-routes.ts)与[数据契约](../../../../packages/contracts/src/engine/knowledge.ts)。用户搜索不需要启用自动学习、Agent 知识召回或知识模型。
 
-## 本地搜索如何排序
+## 首页本机问答如何筛选与复核
+
+两处首页只提交 `{ q }`（去首尾空白后 1–500 字符），由工作台校验主机、来源和连接令牌。提问不能指定路径、角色、历史、任务或访问范围。回答不缓存，页面只显示响应携带的短引文，不去当前工程按裸编号读取其他项目的详情。
+
+1. [来源发现](../../../../apps/service/src/engine/local-discovery.ts)以工作台和 Git 的有效登记为准，映射只定位存储，不单独授予访问权。规范化同目录双入口，核对 Git 归属和受管目录、数据库及伴随文件。工作台记录是旧角色投影的权威来源，全局只查一次。无库不建库。
+2. [分批检索](../../../../apps/service/src/engine/local-sources.ts)复用 FTS5、查询词和主题扩展，角色库由 SQLite 做短词匹配。逐源读取，每批最多 32 个索引候选，每个来源窗口最多保留 120 个有效候选。[有效性检查](../../../../apps/service/src/engine/local-validity.ts)直接检查当前时间、原始轮次、文件标记、任务与共享授权及派生依据，不运行写入式复核。用户可见性与模型外发、Agent 自动召回权限分开。
+3. [回答整理](../../../../apps/service/src/engine/local-answer.ts)分离提问意图和业务对象，核对标题、主题与原句，数量问题要求有数量依据。项目名只在提问明确限定时参与筛选。同条件冲突成对引用；同一项目同条件同原文可合并展示，但分别保留来源和版本。按归属轮流分配引文，最多 20 条，每条不超过 500 字符。规则匹配和窗口均可能造成漏召，不代表已做完整风险评估。
+4. [查询控制](../../../../apps/service/src/engine/local-lookup.ts)每个工作台同时最多两问，查询预算 5 秒、响应上限 128 KiB。返回前重新解析登记和逐项复读；权限或依据改变时整份旧结果作废。`complete` 且无分组表示无可靠依据，`partial` 表示来源不完整或超限；繁忙、超时、整体失败和资料变更均可显式重试，不降级到旧问答。客户端独立设 8 秒等待上限，换页、取消和新问题使旧响应失效。
+
+## 单范围本地搜索如何排序
 
 [KnowledgeIndex](../../../../apps/service/src/engine/knowledge-index.ts)选候选，[KnowledgeService.search](../../../../apps/service/src/engine/knowledge.ts)校验来源、合并角色记忆并重新排序。**当前采用 SQLite FTS5 和规则评分，没有向量相似度或概率阈值。** 召回率需要在带标准答案的题集上统计，见[回归评估](regression.md)。
 
@@ -46,7 +56,7 @@
 
 [文档同步](../../../../apps/service/src/engine/knowledge-documents.ts)按 Markdown 标题和约 1,500 字符拆分，记录相对路径和起始行。读取时核对路径、文件类型、链接数与文件标记。标记由 inode、大小、修改时间和状态变更时间计算。文件改变后旧片段失效，需重新同步。查看 `documents` 中的 `indexed`、`skipped` 和 `error`。移除资料源只删除对应索引。
 
-## 问答如何选择依据
+## 旧单范围模型问答如何选择依据
 
 `ask` 在第一页的可用记录中查找同主题、相同角色集合、任务、模块和适用版本下结果相反的案例，优先把一对反例放到前面，再截取最多 8 条片段。依次判断以下条件。
 

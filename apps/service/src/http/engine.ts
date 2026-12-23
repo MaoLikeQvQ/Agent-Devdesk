@@ -6,6 +6,9 @@ import { z } from "zod";
 import { AppError, activeStates } from "../domain/domain.js";
 import { WorkspaceMemories } from "./workspace-memories.js";
 import { registerKnowledgeRoutes } from "../engine/knowledge-routes.js";
+import { localQuestionSchema } from "@agent-devdesk/contracts/engine/knowledge.js";
+import { sensitive } from "../engine/knowledge-events.js";
+import { LocalError, LocalLookup } from "../engine/local-lookup.js";
 import { Runtime } from "../engine/runtime.js";
 import { permittedTools } from "../domain/roles.js";
 import { mainPreviewTools } from "../previews/tools.js";
@@ -37,6 +40,25 @@ export function registerProjectEngine(
 ) {
   const { store, data } = workflow;
   let currentRegistry: ProjectRegistry | undefined;
+  const lookup = new LocalLookup();
+  // Inherits the workspace host, origin and token checks; no project lease or model transport.
+  app.post("/api/knowledge/ask-local", { bodyLimit: 8192 }, async (request, reply) => {
+    reply.header("Cache-Control", "no-store");
+    const input = localQuestionSchema.safeParse(request.body);
+    if (!input.success || request.url.includes("?") || sensitive(input.data.q))
+      return reply.code(400).send({ code: "LOCAL_INVALID" });
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    reply.raw.once("close", cancel);
+    try {
+      if (!currentRegistry) throw new LocalError("LOCAL_UNAVAILABLE");
+      return await lookup.ask({ store, registry: currentRegistry }, input.data.q, controller.signal);
+    } catch (error) {
+      const code = error instanceof LocalError ? error.code : "LOCAL_UNAVAILABLE";
+      return reply.code(code === "LOCAL_BUSY" ? 429 : code === "LOCAL_CHANGED" ? 409 : code === "LOCAL_TIMEOUT" ? 504 : 503)
+        .send({ code });
+    } finally { reply.raw.off("close", cancel); }
+  });
   const compute = new ComputeService(data, makeCatalog(store, data, () => currentRegistry));
   const requestLogs = new RequestLogs(store.requestLogsEnabled());
   compute.requestLogs = requestLogs;

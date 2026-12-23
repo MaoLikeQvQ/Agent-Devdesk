@@ -1,5 +1,5 @@
 import { IconButton } from '@radix-ui/themes'
-import { ArrowUp, Search, Square, X } from 'lucide-react'
+import { ArrowUp, Search, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { copy } from '../../shared/i18n/zh-CN'
 import { t } from '../runtime/knowledge/zh-CN'
@@ -95,13 +95,12 @@ type QueryProps = {
   submit: () => void
   placeholder: string
   action: string
-  cancel?: () => void
   composing?: (value: boolean) => void
   disabled?: boolean
   children?: ReactNode
 }
 
-export function GraphQuery({ inputRef, value, change, submit, placeholder, action, cancel, composing, disabled, children }: QueryProps) {
+export function GraphQuery({ inputRef, value, change, submit, placeholder, action, composing, disabled, children }: QueryProps) {
   const fallback = useRef<HTMLInputElement>(null)
   const input = inputRef ?? fallback
   const inComposition = useRef(false)
@@ -113,7 +112,7 @@ export function GraphQuery({ inputRef, value, change, submit, placeholder, actio
     {children}
     <form className="knowledge-query-box" onSubmit={event => {
       event.preventDefault()
-      if (!inComposition.current && !disabled && !cancel && value.trim()) submit()
+      if (!inComposition.current && !disabled && value.trim()) submit()
     }}>
       <Search size={17} className="knowledge-query-icon" aria-hidden="true" />
       <input ref={input} type="text" className="knowledge-query-input" aria-label={placeholder} placeholder={placeholder}
@@ -125,10 +124,8 @@ export function GraphQuery({ inputRef, value, change, submit, placeholder, actio
         }} />
       {value && <IconButton type="button" size="1" variant="ghost" color="gray" className="knowledge-query-clear"
         aria-label={t.clearSearch} onClick={() => { change(''); input.current?.focus() }}><X size={14} /></IconButton>}
-      {cancel ? <IconButton type="button" radius="full" className="knowledge-query-submit" onClick={cancel}
-        title={t.stop} aria-label={t.stop}><Square size={14} /></IconButton> :
-        <IconButton type="submit" radius="full" className="knowledge-query-submit" title={action} aria-label={action}
-          disabled={disabled || !value.trim()}><ArrowUp size={16} /></IconButton>}
+      <IconButton type="submit" radius="full" className="knowledge-query-submit" title={action} aria-label={action}
+        disabled={disabled || !value.trim()}><ArrowUp size={16} /></IconButton>
     </form>
   </div>
 }

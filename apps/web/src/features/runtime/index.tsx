@@ -12,9 +12,10 @@ import { desktop } from '../../shared/platform/desktop'
 import { ErrorBox, Loading, Modal } from '../../shared/ui/ui'
 import { PreviewControls } from '../previews/PreviewControls'
 import { SessionList } from './chat/session-list'
+import { activeMain } from '../workbench/session-navigation'
 import { Board } from './board'
 import { RequestLogLink, RequestLogs } from '../request-logs/request-logs'
-import { Knowledge } from './knowledge'
+import { ProjectKnowledge } from '../knowledge/workspace-knowledge'
 import { ProjectFiles } from './views/files'
 import { Panes } from './views/panes'
 import { Evolution } from './views/evolution'
@@ -55,7 +56,7 @@ export function RuntimeWorkspace({ destination, projects, compact, back, open, n
   const current = projects.find(item => item.id === workspaceId)
   const [remove, setRemove] = useState<string>()
   const [layout] = useState(() => readLayout(project.id))
-  const [lastChat, setLastChat] = useState(view.page === 'chat' ? view.id : layout.chat)
+  const [lastChat, setLastChat] = useState(layout.chat)
   const [workPage, setWorkPage] = useState<WorkPage>(view.page === 'files' || view.page === 'graph' || view.page === 'board' ? view.page : layout.panel)
   const [paired, pair] = useState(layout.paired)
   const [wide, setWide] = useState(false)
@@ -67,11 +68,16 @@ export function RuntimeWorkspace({ destination, projects, compact, back, open, n
     return () => observer.disconnect()
   }, [container])
   const workView = view.page === 'board' || view.page === 'files' || view.page === 'graph'
+  const currentMain = view.page === 'chat' && data?.sessions.find(item => item.id === view.id && activeMain(item))
   useEffect(() => {
-    if (workView || view.page === 'chat') saveLayout(project.id, {chat:lastChat,panel:workPage,paired,showChat:view.page === 'chat'})
-  }, [project.id, lastChat, workPage, paired, view.page, workView])
-  const last = data?.sessions.find(item => item.id === lastChat && !item.archived)
-    ?? data?.sessions.find(item => item.target === 'main' && !item.archived)
+    // Explicit task records are transient, never the default chat or split pane.
+    if (!data || (!workView && !currentMain)) return
+    const chat = currentMain ? currentMain.id : data.sessions.find(item => item.id === lastChat && activeMain(item))?.id ?? ''
+    if (chat !== lastChat) setLastChat(chat)
+    saveLayout(project.id, { chat, panel: workPage, paired, showChat: !!currentMain })
+  }, [project.id, data, currentMain, lastChat, workPage, paired, workView])
+  const last = data?.sessions.find(item => item.id === lastChat && activeMain(item))
+    ?? data?.sessions.find(activeMain)
   const dual = wide && paired && !!last && (workView || view.page === 'chat')
   const session = view.page === 'chat' ? data?.sessions.find(item => item.id === view.id) : dual ? last : undefined
   const task = view.page === 'task' && data?.tasks.find(item => item.id === view.id)
@@ -90,7 +96,6 @@ export function RuntimeWorkspace({ destination, projects, compact, back, open, n
   useEffect(() => { if (!compact) setDrawer(false) }, [compact])
   function go(next: View) {
     setDrawer(false)
-    if (next.page === 'chat') setLastChat(next.id)
     if (next.page === 'board' || next.page === 'files' || next.page === 'graph') setWorkPage(next.page)
     navigate(next)
   }
@@ -173,7 +178,7 @@ export function RuntimeWorkspace({ destination, projects, compact, back, open, n
         {page === 'board' ? <Columns3 size={16} /> : page === 'graph' ? <GitBranch size={16}/> : <Files size={16}/>}
         {page === 'board' ? text.board : work[page]}
       </Button>)}
-      <Button variant="ghost" className="sidebar-row" aria-current={view.page === 'knowledge' ? 'page' : undefined}
+      <Button variant="ghost" className="sidebar-row" aria-label={copy.knowledgeBase} aria-current={view.page === 'knowledge' ? 'page' : undefined}
         onClick={() => go({ page: 'knowledge' })}><BookOpen size={16} />{copy.knowledgeBase}</Button>
       <RequestLogLink active={view.page === 'requestLogs'} open={() => go({ page: 'requestLogs' })} />
       <Button variant="ghost" className="sidebar-row" aria-current={view.page === 'inbox' ? 'page' : undefined}
@@ -232,7 +237,7 @@ export function RuntimeWorkspace({ destination, projects, compact, back, open, n
           !data ? snapshot.isPending && <Loading label={copy.connecting} /> :
           view.page === 'settings' || view.page === 'skills' ? <RuntimeSettings key={view.page} initial={view.page === 'skills' ? 'skills' : 'models'} project={project} snapshot={data} refresh={refresh} /> :
           view.page === 'requestLogs' ? <RequestLogs /> :
-          view.page === 'knowledge' ? <Knowledge key={project.id + "/" + project.runtimeId} project={project} snapshot={data} go={go} /> :
+          view.page === 'knowledge' ? <ProjectKnowledge project={project} snapshot={data} go={go} /> :
           view.page === 'inbox' ? <Inbox project={project} snapshot={data} go={go} unread={pending} warning={readError}
             acknowledge={()=>{warn(!project.inbox.acknowledge(pending).saved);mark(value=>value+1)}} /> :
           view.page === 'task' ? <RuntimeTask revision={view.revision} project={project} snapshot={data} refresh={refresh} taskId={view.id}
