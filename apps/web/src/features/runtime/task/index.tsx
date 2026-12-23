@@ -7,6 +7,7 @@ import { Events, Lines, Pending, useRead, type Context } from './shared'
 import { TaskPrototypes } from '../prototype'
 import { TaskTime } from '../board/elapsed'
 import { TaskMemory } from './memory-records'
+import { WorkReview } from '../../task-detail/work-review'
 import { EventLog } from './event-log'
 import { Team, Skills } from './team'
 import { Delivery } from './delivery'
@@ -90,6 +91,8 @@ function Panel({ project, snapshot, task, refresh, onSession, onDelete, revision
           <Button variant="soft" onClick={reload}>
             {t.refresh}
           </Button>
+          <WorkReview key={[project.id, task.id, task.goalRevision, task.status].join('/')} projectId={project.id} review={project.knowledge.review}
+            taskId={task.id} goalRevision={task.goalRevision} finished={task.status === 'completed' || task.status === 'failed'} />
           {onDelete && <Button variant="soft" color="red" disabled={action.isPending} onClick={onDelete}>{t.delete}</Button>}
         </div>
         {action.error && <p role="alert">{action.error.message}</p>}

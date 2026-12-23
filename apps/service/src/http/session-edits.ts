@@ -6,6 +6,7 @@ const file = z.string().min(1).max(4096);
 const runId = z.string().uuid();
 const query = z.strictObject({ path: file, runId: runId.optional() });
 const action = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("workspace"), workspaceMode: z.enum(["shared", "isolated"]) }),
   z.strictObject({ action: z.literal("mode"), mode: z.enum(["ask", "smart", "full"]) }),
   z.strictObject({ action: z.literal("decide"), id: z.string().uuid(), allow: z.boolean() }),
   z.strictObject({ action: z.literal("undo"), runId, path: file.optional() }),

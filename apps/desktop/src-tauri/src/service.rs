@@ -263,7 +263,7 @@ fn await_exit(
                     }),
                 );
             } else if started.elapsed() >= STARTUP_TIMEOUT {
-                return Err("本地服务启动超时，请重新打开应用".to_owned());
+                return Err("本地服务启动超时".to_owned());
             }
         }
         if !matches!(

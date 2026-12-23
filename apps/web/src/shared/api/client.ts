@@ -3,6 +3,7 @@ import type { AttachmentUpload, RequestLogEntry, RequestLogSnapshot, ChatCandida
 import { createEngineApi } from '../../engine'
 import { desktop, type Connection } from '../platform/desktop'
 import { copy } from '../i18n/zh-CN'
+import { firstSnapshotMs, serviceStartupMs, withinStartupBudget, WorkbenchStartupError } from './startup-connection'
 import type { Detail, Event, FileChange, FileContent, Model, ModelConnection, ModelPriceLookup, ModelPricing, MainDetail, ChatSession, Project, ProjectFolder, ProjectFolderListing, Role, Snapshot, Skill, TaskAction, VerificationConfig } from './types'
 
 type ModelInput<T> = Omit<T, 'hasKey' | 'pricing'> & { apiKey?: string; pricing?: ModelPricing | null }
@@ -13,14 +14,20 @@ export class ApiError extends Error {
   constructor(public status: number, message: string, public code?: string) { super(message) }
 }
 
-export async function request(path: string, init: RequestInit = {}) {
-  if (desktop.available()) {
-    connection ??= desktop.connection().catch((error: unknown) => {
-      connection = undefined
-      throw new Error(typeof error === 'string' ? error : copy.networkError)
+function getConnection() {
+  if (!desktop.available()) return undefined
+  if (!connection) {
+    const pending = desktop.connection().catch((error: unknown) => {
+      if (connection === pending) connection = undefined
+      throw new Error(typeof error === 'string' ? error : copy.startupConnectionFailed)
     })
+    connection = pending
   }
-  const endpoint = await connection
+  return connection
+}
+
+export async function request(path: string, init: RequestInit = {}) {
+  const endpoint = await getConnection()
   const headers = new Headers(init.headers)
   if (endpoint) headers.set('Authorization', 'Bearer ' + endpoint.token)
   if (init.body) headers.set('Content-Type', 'application/json')
@@ -56,6 +63,35 @@ export async function json<T>(path: string, init?: RequestInit): Promise<T> {
   if (response.status === 204) return undefined as T
   return response.json().catch(() => { throw new Error(copy.dataError) })
 }
+
+async function startupSnapshot(signal: AbortSignal, loading: () => void): Promise<Snapshot> {
+  if (desktop.available()) {
+    try {
+      await withinStartupBudget(signal, serviceStartupMs,
+        new WorkbenchStartupError('connection', copy.startupConnectionTimeout), async () => getConnection())
+    } catch (error) {
+      signal.throwIfAborted()
+      throw new WorkbenchStartupError('connection', error instanceof Error ? error.message : copy.startupConnectionFailed)
+    }
+  }
+  signal.throwIfAborted()
+  loading()
+  try {
+    return await withinStartupBudget(signal, firstSnapshotMs,
+      new WorkbenchStartupError('snapshot', copy.startupSnapshotTimeout), async requestSignal => {
+        const snapshot = await json<Snapshot>('/api/snapshot', { signal: requestSignal, cache: 'no-store' })
+        if (!Array.isArray(snapshot?.projects) || !Array.isArray(snapshot.sessions) || !Array.isArray(snapshot.tasks))
+          throw new Error(copy.dataError)
+        return snapshot
+      })
+  } catch (error) {
+    signal.throwIfAborted()
+    if (error instanceof WorkbenchStartupError) throw error
+    const reason = error instanceof ApiError && error.status ? copy.startupSnapshotStatus(error.status) : copy.startupSnapshotFailed
+    throw new WorkbenchStartupError('snapshot', reason)
+  }
+}
+
 export const send = <T>(path: string, body: unknown, method = 'POST') => json<T>(path, { method, body: JSON.stringify(body) })
 const taskPath = (id: string) => '/api/tasks/' + encodeURIComponent(id)
 const projectPath = (id: string) => '/api/projects/' + encodeURIComponent(id)
@@ -74,6 +110,8 @@ export const api = {
     json<RequestLogEntry>('/api/request-logs/' + encodeURIComponent(id), { signal, cache: 'no-store', redirect: 'error' }),
   setRequestLogs: (enabled: boolean) => send<RequestLogSnapshot>('/api/request-logs', { enabled }, 'PUT'),
   snapshot: (signal?: AbortSignal) => json<Snapshot>('/api/snapshot', { signal }),
+  startupSnapshot,
+  resetConnection: () => { connection = undefined },
   taskTrash: (signal?: AbortSignal) => json<TrashedTask[]>('/api/task-trash', { signal }),
   updateTaskTrash: (projectId: string, request: TaskTrashRequest) =>
     send<{ ok: true }>(projectPath(projectId) + '/task-trash', request),

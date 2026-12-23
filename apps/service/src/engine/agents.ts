@@ -2,7 +2,7 @@ import { closePiSession, promptPiSession } from "../pi/session.js";
 import { requestLogFetch } from "../privacy/request-log-fetch.js";
 import { protectModelPayload } from "../privacy/credentials.js";
 import { compactSession } from "../agent/session-context.js";
-import { ActivityRecorder } from "../activity-trace.js";
+import { ActivityRecorder, publicMainTool } from "../activity-trace.js";
 import { isCollaborationTool, type SessionTrace } from "@agent-devdesk/contracts/engine/trace.js";
 import {
   createAgentSession,
@@ -87,6 +87,7 @@ export interface ActorInput {
   projectTools?: boolean;
   onMainInput?: (userMessageId: string | undefined) => void;
   investigation?: { instructions: string; reportTokens(delta: number): void };
+  workspaceWorker?: { instructions: string };
   collaborationUpdates?: () => string;
   investigations?: { start(limits?: Settings["investigations"]): void; close(): Promise<void> };
   /** This Worker will run an admitted implementation assignment. */
@@ -319,7 +320,7 @@ export class AgentFactory {
       source.startsWith(".")
         ? resolve(dirname(this.config.settingsFile), source)
         : source;
-    const isolated = input.investigation;
+    const isolated = input.investigation ?? input.workspaceWorker;
     const policyService = this.config.workspacePolicy?.capabilities;
     const capabilities = !isolated && input.projectTools && policyService && this.config.projectId
       ? policyService.prepare({ sessionId: input.sessionId, projectId: this.config.projectId, runtimeId: this.config.runtimeId }, input.role)
@@ -388,7 +389,7 @@ export class AgentFactory {
       ? {
           tools: input.tools.map(t => t.name),
           check: (name: string) => input.tools.some(t => t.name === name)
-            ? undefined : { block: true as const, reason: "调查工具未授权" },
+            ? undefined : { block: true as const, reason: "当前协作工具未授权" },
         }
       : actorWorkspace(this.config, this.store, input, harnessRoot, selectedTargets, capabilities?.names);
     const policy = prepared.context ?? defaultContext;
@@ -812,7 +813,7 @@ export class AgentFactory {
     const sampleProjectUsage = () => {
       try {
         const delta = projectUsage.sample();
-        if (delta) isolated?.reportTokens(delta);
+        if (delta) input.investigation?.reportTokens(delta);
       }
       catch (error) { console.error("Project usage sampling failed:", error); }
     };
@@ -892,8 +893,9 @@ export class AgentFactory {
       reply = { ...reply, segment };
       this.store.replyActivity(reply);
     };
+    const main = input.role === "main";
     const recorder = new ActivityRecorder(input.cwd, prepared.connection?.apiKey, selectedSkills.skills,
-      isolated || input.role === "worker" ? undefined : { log: this.store.localCommands, owner: input.sessionId });
+      isolated || input.role === "worker" ? undefined : { log: this.store.localCommands, owner: input.sessionId }, main);
     const addReplyEvent = (kind: ReplyActivityKind, tool?: ReplyTool, trace?: SessionTrace) => {
       if (!reply) return;
       // An SDK tool follows the assistant message that requested it. Keep
@@ -924,7 +926,7 @@ export class AgentFactory {
     const outputs = new Map<string, ActivityOutput>();
     const leadToolsInFlight = new Set<string>();
     const writeCalls = new Map<string, string>();
-    const hiddenTools = new Set(["read_scope", "get_task", "list_tasks", "read_memory", "search_memory", "read_knowledge", "search_knowledge", "report_knowledge_use", "propose_memory"]);
+    const hiddenTools = new Set(["read_scope", "get_task", "list_tasks", "read_memory", "search_memory", "read_knowledge", "search_knowledge", "report_knowledge_use", "propose_memory", "delegate_workspace_worker"]);
     const startMessage = () => {
       messageOutput?.flush();
       messageActivityId = input.taskId ? newId("msg") : undefined;
@@ -1107,10 +1109,13 @@ export class AgentFactory {
         const trace = recorder.start(event, prototypeRead || hiddenTools.has(event.toolName));
         addReplyEvent("tool_start", toolCategory(event.toolName), trace);
         messageOutput?.flush();
-        const privateTool = isolated || trace.hasLocalCommand || isCollaborationTool(event.toolName) || hiddenTools.has(event.toolName)
+        // Main publishes the projected trace. Never leak its raw arguments or
+        // output through the parallel task event stream or its replay.
+        const publicName = main ? publicMainTool(event.toolName) : event.toolName;
+        const privateTool = main || isolated || trace.hasLocalCommand || isCollaborationTool(event.toolName) || hiddenTools.has(event.toolName)
           || ["session_check", "session_edit", "session_create", "start_project"].includes(event.toolName);
         const action = trace.skill ? `读取技能 ${trace.skill}` : privateTool
-          ? event.toolName : toolAction(event.toolName, event.args);
+          ? publicName : toolAction(event.toolName, event.args);
         // Public traces contain only validated metadata, never collaboration payloads.
         if (!privateTool && !prototypeRead && !trace.skill && event.toolName !== "browser")
           outputs.set(
@@ -1128,8 +1133,8 @@ export class AgentFactory {
           kind: "tool",
           summary: action,
           data: {
-            activityId: event.toolCallId,
-            toolName: event.toolName,
+            activityId: main ? trace.id : event.toolCallId,
+            toolName: publicName,
             phase: "start",
           },
         });
@@ -1150,14 +1155,15 @@ export class AgentFactory {
         const output = outputs.get(event.toolCallId);
         output?.complete(toolText(event.result));
         outputs.delete(event.toolCallId);
+        const publicName = main ? publicMainTool(event.toolName) : event.toolName;
         this.store.event({
           ...context,
           kind: failed ? "error" : "tool",
           summary: trace?.browserAction === "handoff" && !event.isError ? "浏览器 · 等待用户验证"
-            : `${event.toolName === "browser" ? "浏览器" : event.toolName} · ${failed ? "失败" : "完成"}`,
+            : `${publicName === "browser" ? "浏览器" : publicName} · ${failed ? "失败" : "完成"}`,
           data: {
-            activityId: event.toolCallId,
-            toolName: event.toolName,
+            activityId: main ? trace?.id : event.toolCallId,
+            toolName: publicName,
             phase: "end",
             streamed: output?.emitted,
             ...(output

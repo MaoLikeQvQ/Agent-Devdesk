@@ -1,210 +1,119 @@
-import type { AgentTarget, MemoryEntry, MemoryProposal, Project, ResourceUse } from '@agent-devdesk/contracts'
-import { Badge, Button, Checkbox, IconButton, TextArea, TextField, Tooltip } from '@radix-ui/themes'
+import type { MemoryProposal } from '@agent-devdesk/contracts'
+import { memoryOverviewPageSize, type ManagedMemory, type MemoryCursor, type MemoryOverview } from '@agent-devdesk/contracts/engine/memory-management.js'
+import { Badge, Button, IconButton } from '@radix-ui/themes'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import {
-  Check,
-  Clock,
-  Download,
-  FolderClosed,
-  GitFork,
-  Globe,
-  History,
-  Pencil,
-  RefreshCw,
-  List,
-  Sparkles,
-  Trash2,
-  Upload,
-  X,
-} from 'lucide-react'
-import { useMemo, useRef, useState, type ReactNode } from 'react'
-import { json, send } from '../../shared/api/client'
+import { Check, ChevronRight, Clock, GitFork, History, List, Pencil, Plus, RefreshCw, Sparkles, X } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { api, json, send } from '../../shared/api/client'
 import { copy, date } from '../../shared/i18n/zh-CN'
-import { Choice, ErrorBox, Field, Loading, Modal } from '../../shared/ui/ui'
+import { ErrorBox, Loading, Modal } from '../../shared/ui/ui'
 import { resources as t } from '../resources/zh-CN'
+import { Description } from '../runtime/knowledge/common'
 import { t as labels } from '../runtime/knowledge/zh-CN'
-import { GraphCanvas, GraphLegend, GraphQuery } from './graph-canvas'
-import { graphLinks, graphNode, memorySearchTerms, summarizeMemories } from './graph'
+import { runtime } from '../runtime/zh-CN'
+import { GraphCanvas, GraphQuery } from './graph-canvas'
+import { graphLinks, graphNode } from './graph'
+import { LocalResult } from './local-knowledge'
+import { localQuestions, type LocalState } from './local-question'
+import { KnowledgeEditor, MemoryEditor } from './memory-editor'
+import { MemoryTransfer } from './memory-transfer'
+import type { WorkspaceKnowledgeProps } from './workspace-knowledge'
 
-type ResourceData = {
-  proposals: MemoryProposal[]
-  memories: MemoryEntry[]
-  usage: ResourceUse[]
+function nodeFor(item: ManagedMemory) {
+  const entry = {
+    id: item.key, title: item.entry.title, content: item.entry.content, item,
+    category: item.family === 'workspace' ? item.entry.category : item.family === 'knowledge' ? item.entry.kind : item.entry.type,
+    enabled: item.family === 'workspace' ? item.entry.enabled : item.family !== 'knowledge' || item.entry.status === 'active',
+  }
+  return item.family === 'workspace' ? graphNode(entry, item.usageCount, item.lastUsedAt) : graphNode(entry)
 }
-type Draft = Omit<MemoryEntry, 'id'> & { id?: string }
 
-export function RoleMemoryGraph({ projects, scope }: { projects: Project[]; scope: ReactNode }) {
+export function MemoryGraph({ projects, sessions, initialProjectId, openSession, scope }: WorkspaceKnowledgeProps & { scope: ReactNode }) {
   const client = useQueryClient()
   const [search, setSearch] = useState('')
-  const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [panel, setPanel] = useState<'summary' | 'list'>()
+  const [q, commit] = useState('')
+  const [composing, setComposing] = useState(false)
+  const [pages, setPages] = useState<MemoryCursor[]>([])
+  const after = pages.at(-1)
+  const [selected, select] = useState<string>()
+  const [panel, setPanel] = useState<'list' | 'answer'>()
   const lastTrigger = useRef<HTMLElement | null>(null)
   const listButton = useRef<HTMLButtonElement>(null)
   const [proposalsOpen, setProposalsOpen] = useState(false)
-  const [editing, setEditing] = useState<Draft>()
-  const [ioNotice, setIoNotice] = useState('')
-  const [ioError, setIoError] = useState('')
-  const fileInputRef = useRef<HTMLInputElement>(null)
+  const [editing, edit] = useState<ManagedMemory | 'new'>()
+  const [answer, setAnswer] = useState<LocalState>({ phase: 'home' })
+  const [questions] = useState(() => localQuestions(api.engine.askLocal, setAnswer))
+  useEffect(() => questions.dispose, [questions])
+  const typing = q !== search.trim()
+  useEffect(() => {
+    if (composing || !typing) return
+    const timer = setTimeout(() => commit(search.trim()), 180)
+    return () => clearTimeout(timer)
+  }, [search, composing, typing])
 
-  const target: AgentTarget = 'main'
-  const projectIdsKey = projects.map(p => p.id).join(',')
-  const projectNames = useMemo(() => new Map(projects.map(p => [p.id, p.name])), [projects])
-
-  // 只汇总主助手的角色记忆。这里的全局记录与未分组知识相互独立。
   const query = useQuery({
-    queryKey: ['resources', 'unified', target, projectIdsKey],
-    queryFn: async ({ signal }) => {
-      const urls = ['/api/resources?target=' + target, ...projects.map(p => '/api/resources?target=' + target + '&projectId=' + encodeURIComponent(p.id))]
-      const results = await Promise.all(urls.map(url => json<ResourceData>(url, { signal }).catch(() => null)))
-      const memoryMap = new Map<string, MemoryEntry>()
-      const proposalMap = new Map<string, MemoryProposal>()
-      const usageMap = new Map<string, ResourceUse>()
-      const failures = results.filter(data => !data).length
-      for (const data of results) {
-        if (!data) continue
-        for (const m of data.memories ?? []) memoryMap.set(m.id, m)
-        for (const p of data.proposals ?? []) proposalMap.set(p.id, p)
-        for (const u of data.usage ?? []) {
-          usageMap.set(`${u.runId}:${u.memory?.id ?? ''}:${u.createdAt}`, u)
-        }
-      }
-      return {
-        failures,
-        memories: Array.from(memoryMap.values()),
-        proposals: Array.from(proposalMap.values()),
-        usage: Array.from(usageMap.values()),
-      }
-    },
+    queryKey: ['resources', 'unified', projects.map(p => p.id), q, after],
+    queryFn: ({ signal }) => json<MemoryOverview>('/api/resources/memory/overview', {
+      method: 'POST', body: JSON.stringify({ q, after }), signal, cache: 'no-store',
+    }),
+    enabled: !typing, retry: false, gcTime: 0,
   })
-
   const reviewMutation = useMutation({
     mutationFn: ({ item, decision }: { item: MemoryProposal; decision: 'accepted' | 'rejected' }) =>
       send('/api/resources/memory/review', { id: item.id, projectId: item.projectId, target: item.target, decision, sessionId: item.sessionId }),
     onSuccess: () => client.invalidateQueries({ queryKey: ['resources'] }),
   })
 
-  const importMutation = useMutation({
-    mutationFn: async (items: Array<{ title: string; content: string; category?: string; enabled?: boolean; projectId?: string | null }>) => {
-      let count = 0
-      const validCats = new Set(['fact', 'decision', 'preference', 'procedure'])
-      for (const item of items) {
-        if (!item?.title?.trim()) continue
-        const category = item.category && validCats.has(item.category) ? item.category : 'fact'
-        const targetProject = item.projectId && projectNames.has(item.projectId) ? item.projectId : null
-        await send('/api/resources/memory', {
-          projectId: targetProject,
-          target,
-          enabled: item.enabled !== false,
-          version: 0,
-          title: item.title.trim().slice(0, 500),
-          content: String(item.content ?? '').slice(0, 50000),
-          category,
-        })
-        count++
-      }
-      return count
-    },
-    onSuccess: async (count) => {
-      setIoError('')
-      setIoNotice(copy.importMemoryDone(count))
-      await client.invalidateQueries({ queryKey: ['resources'] })
-    },
-    onError: (err) => {
-      setIoNotice('')
-      setIoError(err instanceof Error ? err.message : copy.importMemoryFailed)
-    },
-  })
-
-  const memories = query.data?.memories ?? []
-  const proposals = query.data?.proposals ?? []
-  const usage = query.data?.usage ?? []
-
-  const enriched = useMemo(() => {
-    const usageById = new Map<string, { count: number; lastAt?: string }>()
-    for (const item of usage) {
-      const memId = item.memory?.id
-      if (!memId) continue
-      const prev = usageById.get(memId) ?? { count: 0 }
-      prev.count += 1
-      const at = item.lastAt ?? item.createdAt
-      if (!prev.lastAt || at > prev.lastAt) prev.lastAt = at
-      usageById.set(memId, prev)
-    }
-    return memories.map(entry => {
-      const stats = usageById.get(entry.id)
-      return graphNode(entry, stats?.count, stats?.lastAt)
-    })
-  }, [memories, usage])
-
-  const needle = search.trim().toLocaleLowerCase()
-  const queryTerms = useMemo(() => memorySearchTerms(needle), [needle])
-  const matchedIds = useMemo(() => {
-    if (!needle) return null
-    const set = new Set<string>()
-    for (const node of enriched) {
-      const hay = (node.entry.title + ' ' + node.entry.content).toLocaleLowerCase()
-      if (hay.includes(needle) || queryTerms.some(term => hay.includes(term))) {
-        set.add(node.entry.id)
-      }
-    }
-    return set
-  }, [enriched, needle, queryTerms])
-
-  const matchedNodes = useMemo(
-    () => matchedIds ? enriched.filter(n => matchedIds.has(n.entry.id)) : [],
-    [enriched, matchedIds],
-  )
-
-  const links = useMemo(() => graphLinks(enriched), [enriched])
-  const activeNode = selectedId ? enriched.find(n => n.entry.id === selectedId) : undefined
-  const summary = useMemo(() => panel === 'summary'
-    ? summarizeMemories(matchedNodes.map(item => item.entry), needle) : [], [panel, matchedNodes, needle])
-
+  const data = typing ? undefined : query.data
+  const proposals = data?.proposals ?? []
+  const nodes = useMemo(() => data?.items.map(nodeFor) ?? [], [data])
+  const links = useMemo(() => graphLinks(nodes), [nodes])
+  const active = data?.items.find(item => item.key === selected)
+  const panelTitle = panel === 'answer' ? copy.localKnowledge.title : q ? labels.results : labels.allMemories
+  const loading = typing || query.isPending
+  const offset = pages.length * memoryOverviewPageSize
+  const next = data?.next
+  function rememberFocus() {
+    if (!selected && !panel) lastTrigger.current = document.activeElement as HTMLElement
+  }
   function selectNode(id: string) {
-    if (!selectedId && !panel) lastTrigger.current = document.activeElement as HTMLElement
-    setSelectedId(current => current === id ? null : id)
+    rememberFocus()
+    questions.dispose()
+    select(selected === id ? undefined : id)
     setPanel(undefined)
   }
   function closePanel() {
-    setSelectedId(null)
+    questions.dispose()
+    select(undefined)
     setPanel(undefined)
-    if (selectedId || panel) requestAnimationFrame(() => {
+    if (selected || panel) requestAnimationFrame(() => {
       const trigger = lastTrigger.current
-      if (trigger?.isConnected && trigger !== document.body) trigger.focus()
+      if (trigger?.isConnected && trigger !== document.body && trigger.clientWidth) trigger.focus()
       else listButton.current?.focus()
     })
   }
-  function showPanel(next: 'list' | 'summary') {
-    lastTrigger.current = document.activeElement as HTMLElement
-    setSelectedId(null)
-    setPanel(next)
+  function showList() {
+    rememberFocus()
+    questions.dispose()
+    select(undefined)
+    setPanel('list')
   }
-
-  function handleExport() {
-    const payload = {
-      exportedAt: new Date().toISOString(),
-      memories: memories.map(({ title, content, category, enabled, projectId }) => ({ title, content, category, enabled, projectId })),
-    }
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = 'knowledge-memories.json'
-    link.click()
-    URL.revokeObjectURL(url)
+  function change(text: string) {
+    questions.dispose()
+    setSearch(text)
+    setPages([])
+    select(undefined)
+    setPanel(current => current === 'list' ? current : undefined)
   }
-
-  async function handleImportFile(file?: File) {
-    if (!file) return
-    try {
-      const parsed = JSON.parse(await file.text()) as { memories?: unknown } | unknown[]
-      const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.memories) ? parsed.memories : null
-      if (!list) throw new Error(copy.importMemoryFailed)
-      importMutation.mutate(list as Array<{ title: string; content: string; category?: string; enabled?: boolean; projectId?: string | null }>)
-    } catch {
-      setIoNotice('')
-      setIoError(copy.importMemoryFailed)
-    }
+  function move(cursors: MemoryCursor[]) {
+    select(undefined)
+    setPages(cursors)
+  }
+  function ask() {
+    rememberFocus()
+    select(undefined)
+    setPanel('answer')
+    void questions.submit(search)
   }
 
   return <div className="knowledge-stage-page">
@@ -212,154 +121,101 @@ export function RoleMemoryGraph({ projects, scope }: { projects: Project[]; scop
       <div className="knowledge-bar-left">
         {scope}
         <Button ref={listButton} type="button" size="1" variant="ghost" color="gray" aria-label={labels.showList}
-          aria-pressed={panel === 'list'} disabled={!memories.length}
-          onClick={() => panel === 'list' ? closePanel() : showPanel('list')}>
-          <List size={15} />{labels.count(memories.length)}
+          aria-pressed={panel === 'list'} onClick={() => panel === 'list' ? closePanel() : showList()}>
+          <List size={15} />{labels.list}
         </Button>
       </div>
       <div className="knowledge-bar-right">
-        {proposals.length > 0 && <Button type="button" size="1" variant="soft" color="gray" className="knowledge-proposal-pill" onClick={() => setProposalsOpen(true)}>
+        {proposals.length > 0 && <Button type="button" size="1" variant="soft" color="gray" className="knowledge-proposal-pill"
+          onClick={() => setProposalsOpen(true)}>
           <Sparkles size={13} aria-hidden="true" />{copy.pendingKnowledge} <strong className="count">{proposals.length}</strong>
         </Button>}
-
-        <input
-          hidden
-          ref={fileInputRef}
-          type="file"
-          accept="application/json,.json"
-          onChange={e => {
-            void handleImportFile(e.target.files?.[0])
-            e.target.value = ''
-          }}
-        />
-        <Tooltip content={copy.importMemory}>
-          <Button type="button" size="1" variant="surface" color="gray" className="knowledge-io-btn" disabled={importMutation.isPending}
-            onClick={() => fileInputRef.current?.click()}>
-            <Upload size={13} aria-hidden="true" />{copy.importMemory}
-          </Button>
-        </Tooltip>
-        <Tooltip content={copy.exportMemory}>
-          <Button type="button" size="1" variant="surface" color="gray" className="knowledge-io-btn" disabled={!memories.length || !!query.data?.failures}
-            onClick={handleExport}>
-            <Download size={13} aria-hidden="true" />{copy.exportMemory}
-          </Button>
-        </Tooltip>
-        <Tooltip content={t.refresh}>
-          <IconButton type="button" variant="surface" color="gray" size="2" className="skills-refresh-btn" aria-label={t.refresh}
-            disabled={query.isFetching} onClick={() => void query.refetch()}>
-            <RefreshCw size={14} className={query.isFetching ? 'spinner' : undefined} />
-          </IconButton>
-        </Tooltip>
+        <MemoryTransfer projects={projects} imported={() => change('')} />
+        <Button size="1" variant="surface" className="knowledge-io-btn" onClick={() => edit('new')}>
+          <Plus size={14} />{labels.add}
+        </Button>
+        <IconButton type="button" variant="surface" color="gray" size="2" className="skills-refresh-btn"
+          title={t.refresh} aria-label={t.refresh} disabled={loading || query.isFetching} onClick={() => void query.refetch()}>
+          <RefreshCw size={14} className={query.isFetching ? 'spinner' : undefined} />
+        </IconButton>
       </div>
     </div>
+    <ErrorBox error={data?.failures ? labels.graphFailure(data.failures) : query.error} retry={() => void query.refetch()} />
 
-    <small className="knowledge-feedback">{labels.graphStart}</small>
-    {(ioNotice || ioError) && <div className="knowledge-feedback">
-      {ioNotice && <span className="success-text" role="status">{ioNotice}</span>}
-      {ioError && <ErrorBox error={ioError} />}
-    </div>}
-    <ErrorBox error={query.data?.failures ? labels.graphFailure(query.data.failures) : query.error} retry={() => void query.refetch()} />
-
-    <div className={'knowledge-orb-workspace' + (activeNode || panel ? ' has-inspector' : '')}
+    <div className={'knowledge-orb-workspace' + (active || panel ? ' has-inspector' : '')}
       onKeyDown={event => { if (event.key === 'Escape') closePanel() }}>
-      {query.isPending ? <Loading /> : <GraphCanvas nodes={enriched} links={links} selectedId={selectedId}
-        matches={matchedIds} select={selectNode} clear={closePanel} showAll={panel === 'list' ? undefined : () => showPanel('list')}
-        empty={!memories.length && !query.data?.failures && <strong>{labels.graphEmpty}</strong>} />}
-      {panel && <aside className="knowledge-inspector" aria-label={panel === 'summary' ? labels.localSummary : labels.list}>
+      <GraphCanvas nodes={nodes} links={links} selectedId={selected} select={selectNode}
+        clear={closePanel} showAll={panel === 'list' ? undefined : showList}
+        empty={loading ? <Loading /> : !nodes.length && !query.error && !data?.failures && <>
+          <strong>{q ? labels.noMatches : labels.graphEmpty}</strong>
+          {q && <Button size="1" variant="soft" onClick={() => change('')}>{labels.clearSearch}</Button>}
+        </>} />
+      {panel && <aside className="knowledge-inspector kb-panel kb-results" aria-label={panelTitle}>
         <header className="knowledge-inspector-head">
-          <h3>{panel === 'summary' ? labels.localSummary : labels.list}</h3>
-          <IconButton autoFocus={panel === 'list'} type="button" variant="ghost" color="gray" aria-label={copy.close} onClick={closePanel}><X size={16}/></IconButton>
+          <h3>{panelTitle}</h3>
+          <IconButton autoFocus type="button" variant="ghost" color="gray" aria-label={copy.close} onClick={closePanel}><X size={16}/></IconButton>
         </header>
-        {panel === 'summary' ? <div className="knowledge-summary" role="status">
-          {!summary.length && <p>{matchedNodes.length ? labels.disabledMatches : t.empty}</p>}
-          {[false, true].map(actionable => {
-            const points = summary.filter(point => point.actionable === actionable)
-            return points.length ? <div key={String(actionable)}>
-              {actionable && <h4>{labels.suggestions}</h4>}
-              {points.map(({ entry, text }) => <button type="button" className="knowledge-source" key={entry.id}
-                onClick={() => selectNode(entry.id)}>
-                <span>{text}</span>
-                <small>{entry.projectId ? projectNames.get(entry.projectId) : t.global} · {entry.title}</small>
-              </button>)}
-            </div> : null
-          })}
-          <small>{labels.localOnly}</small>
-        </div> : <div className="knowledge-related-list">
-          {matchedIds && !matchedNodes.length && <p>{t.empty}</p>}
-          {(matchedIds ? matchedNodes : enriched).map(({ entry, horizon }) =>
-            <button type="button" key={entry.id} className="knowledge-related-item" onClick={() => selectNode(entry.id)}>
-              <span className={'dot-' + horizon} aria-hidden="true" />
-              <span title={entry.title}>{entry.title}</span>
-              <small>{entry.projectId ? projectNames.get(entry.projectId) : t.global}</small>
-            </button>)}
-        </div>}
+        {panel === 'answer' ? <LocalResult state={answer} retry={questions.submit} /> :
+          loading ? <Loading /> : !nodes.length ? !data?.failures && !query.error && <p>{q ? labels.noMatches : labels.graphEmpty}</p> :
+            nodes.map(({ entry: { item } }) => <Button type="button" key={item.key} variant="ghost" className="kb-hit"
+              onClick={() => selectNode(item.key)}>
+              <span>
+                <strong>{item.entry.title}</strong>
+                <span className="kb-extract">{item.entry.content}</span>
+                <small>{item.owner}{item.entry.updatedAt && ' · ' + date(item.entry.updatedAt)}</small>
+              </span>
+              <ChevronRight size={16} />
+            </Button>)}
       </aside>}
-      {activeNode && <aside className="knowledge-inspector" aria-label={activeNode.entry.title}>
+      {active && <aside className="knowledge-inspector" aria-label={active.entry.title}>
         <header className="knowledge-inspector-head">
           <div className="knowledge-inspector-badges">
-            <span className={'horizon-pill horizon-' + activeNode.horizon}>
-              {activeNode.horizon === 'long' ? copy.longTermMemory : copy.shortTermMemory}
-            </span>
-            <Badge size="1" radius="full" variant="soft" color="gray">{t.categories[activeNode.entry.category]}</Badge>
-            {!activeNode.entry.enabled && <Badge size="1" radius="full" variant="soft" color="gray">{t.disabled}</Badge>}
+            <strong>{active.owner}</strong>
+            {active.family === 'workspace' && !active.entry.enabled &&
+              <Badge size="1" radius="full" variant="soft" color="gray">{t.disabled}</Badge>}
           </div>
           <div className="knowledge-inspector-ops">
-            <IconButton type="button" size="1" variant="ghost" color="gray" aria-label={t.edit} onClick={() => setEditing(activeNode.entry)}>
-              <Pencil size={13} />
-            </IconButton>
+            {active.family !== 'knowledge' &&
+              <IconButton type="button" size="1" variant="ghost" color="gray" aria-label={t.edit} onClick={() => edit(active)}>
+                <Pencil size={13} />
+              </IconButton>}
             <IconButton autoFocus type="button" size="1" variant="ghost" color="gray" aria-label={copy.close} onClick={closePanel}>
               <X size={14} />
             </IconButton>
           </div>
         </header>
-
-        <h3>{activeNode.entry.title}</h3>
-        <div className="knowledge-inspector-body">{activeNode.entry.content}</div>
-
+        <h3>{active.entry.title}</h3>
+        <div className="knowledge-inspector-body">{active.entry.content}</div>
         <div className="knowledge-inspector-meta">
-          <span>
-            {activeNode.entry.projectId ? <FolderClosed size={12} aria-hidden="true" /> : <Globe size={12} aria-hidden="true" />}
-            {activeNode.entry.projectId ? (projectNames.get(activeNode.entry.projectId) ?? t.project) : t.global}
-          </span>
-          <span><History size={12} aria-hidden="true" />{copy.knowledgeUsageCount(activeNode.usageCount)}</span>
-          {activeNode.lastUsedAt && <span><Clock size={12} aria-hidden="true" />{date(activeNode.lastUsedAt)}</span>}
+          {active.family === 'workspace' && <span title={active.lastUsedAt && labels.lastUse(date(active.lastUsedAt))}>
+            <History size={12} />{labels.recentUse(active.usageCount)}
+          </span>}
+          {active.entry.updatedAt && <span><Clock size={12} />{date(active.entry.updatedAt)}</span>}
+          {active.family === 'knowledge' && <Description item={active.entry} />}
         </div>
-
-        <div className="knowledge-related">
-          <h4><GitFork size={13} aria-hidden="true" />{copy.relatedKnowledge}</h4>
-          {(links.neighbors.get(activeNode.entry.id) ?? []).length ? <div className="knowledge-related-list">
-            {(links.neighbors.get(activeNode.entry.id) ?? []).map(({ node, sharedContext }) => <button
-              type="button"
-              key={node.entry.id}
-              className="knowledge-related-item"
-              onClick={() => setSelectedId(node.entry.id)}
-            >
-              <span className={'dot-' + node.horizon} aria-hidden="true" />
+        {active.family === 'knowledge' && (active.projectId === undefined ? <small>{labels.engineOnly}</small> :
+          <Button variant="soft" onClick={() => edit(active)}>{labels.detail}</Button>)}
+        {!!links.neighbors.get(active.key)?.length && <div className="knowledge-related">
+          <h4><GitFork size={13} aria-hidden="true" />{labels.similar}</h4>
+          <div className="knowledge-related-list">
+            {links.neighbors.get(active.key)?.map(({ node }) => <button type="button" key={node.entry.id}
+              className="knowledge-related-item" onClick={() => select(node.entry.id)}>
+              <span className="orb-node-dot" aria-hidden="true" />
               <span>{node.entry.title}</span>
-              <small>{sharedContext ? copy.knowledgeSharedContext : t.categories[node.entry.category]}</small>
+              <small>{node.entry.item.owner}</small>
             </button>)}
-          </div> : <p className="muted">{copy.noRelatedKnowledge}</p>}
-        </div>
+          </div>
+        </div>}
       </aside>}
     </div>
 
-    <div className="knowledge-graph-footer"><GraphLegend /></div>
-    <GraphQuery placeholder={labels.localInput} value={search} action={labels.localSummary}
-      change={text => { setSearch(text); setSelectedId(null); setPanel(undefined) }}
-      disabled={query.isPending} submit={() => showPanel('summary')}>
-      {matchedIds && <div className="knowledge-match-strip" role="status">
-        <span className="knowledge-match-label">{matchedNodes.length ? copy.knowledgeMatchCount(matchedNodes.length) : t.empty}</span>
-        <div className="knowledge-match-chips">
-          {matchedNodes.slice(0, 5).map(node => <button type="button" key={node.entry.id}
-            className={'knowledge-match-chip' + (activeNode?.entry.id === node.entry.id ? ' is-selected' : '')}
-            onClick={() => selectNode(node.entry.id)}>
-            <span className={'dot-' + node.horizon} aria-hidden="true" />
-            <span>{node.entry.title}</span>
-          </button>)}
-        </div>
-      </div>}
-    </GraphQuery>
-
+    {(after || next) && <div className="knowledge-graph-footer">
+      <Button size="1" variant="soft" disabled={!after} onClick={() => move(pages.slice(0, -1))}>{runtime.previous}</Button>
+      {!!nodes.length && <small>{labels.indexedRange(offset + 1, offset + nodes.length)}</small>}
+      <Button size="1" variant="soft" disabled={!next} onClick={() => next && move([...pages, next])}>{runtime.next}</Button>
+    </div>}
+    <GraphQuery placeholder={labels.localInput} value={search} action={copy.localKnowledge.send}
+      change={change} composing={setComposing} submit={ask} />
     {proposalsOpen && <Modal title={copy.pendingKnowledge} onClose={() => setProposalsOpen(false)}>
       <div className="form-stack">
         <ErrorBox error={reviewMutation.error} />
@@ -370,7 +226,7 @@ export function RoleMemoryGraph({ projects, scope }: { projects: Project[]; scop
             <header>
               <div className="knowledge-proposal-meta">
                 <Badge size="1" radius="full" variant="soft" color="gray">{t.operations[item.operation]}</Badge>
-                <Badge size="1" radius="full" variant="soft" color="gray">{t.categories[entry.category]}</Badge>
+                <small>{entry.projectId ? projects.find(project => project.id === entry.projectId)?.name : t.global}</small>
                 <strong>{entry.title}</strong>
               </div>
               <div className="knowledge-proposal-actions">
@@ -386,48 +242,10 @@ export function RoleMemoryGraph({ projects, scope }: { projects: Project[]; scop
       </div>
     </Modal>}
 
-    {editing && <KnowledgeEditorModal draft={editing} onClose={() => setEditing(undefined)} />}
+    {editing && (editing === 'new' || editing.family !== 'knowledge' ?
+      <MemoryEditor item={editing} initialProjectId={initialProjectId} projects={projects} close={() => edit(undefined)}
+        saved={() => { edit(undefined); change('') }} /> :
+      editing.projectId !== undefined && <KnowledgeEditor projectId={editing.projectId} initial={editing.entry}
+        sessions={sessions} openSession={openSession} close={() => edit(undefined)} />)}
   </div>
-}
-
-function KnowledgeEditorModal({ draft: initial, onClose }: { draft: Draft; onClose: () => void }) {
-  const client = useQueryClient()
-  const [form, setForm] = useState<Draft>(initial)
-  const save = useMutation({
-    mutationFn: (remove: boolean) => send('/api/resources/memory' + (remove ? '/remove' : ''), form),
-    onSuccess: async () => {
-      await client.invalidateQueries({ queryKey: ['resources'] })
-      onClose()
-    },
-  })
-  return <Modal title={t.edit} onClose={() => { if (!save.isPending) onClose() }}>
-    <form className="form-stack" onSubmit={e => {
-      e.preventDefault()
-      if (!save.isPending && form.title.trim()) save.mutate(false)
-    }}>
-      <Field label={t.title}>
-        <TextField.Root autoFocus required maxLength={500} value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} />
-      </Field>
-      <Field label={t.category}>
-        <Choice label={t.category} value={form.category} options={Object.entries(t.categories)}
-          onChange={val => setForm({ ...form, category: val as Draft['category'] })} />
-      </Field>
-      <Field label={t.content}>
-        <TextArea rows={7} maxLength={50000} value={form.content} onChange={e => setForm({ ...form, content: e.target.value })} />
-      </Field>
-      <label className="option-label">
-        <Checkbox checked={form.enabled} onCheckedChange={v => setForm({ ...form, enabled: !!v })} />
-        <span>{t.enabled}</span>
-      </label>
-      <ErrorBox error={save.error} />
-      <div className="dialog-actions">
-        {form.id && <Button type="button" color="red" variant="soft" style={{ marginRight: 'auto' }} disabled={save.isPending}
-          onClick={() => window.confirm(t.confirm) && save.mutate(true)}>
-          <Trash2 size={14} />{t.remove}
-        </Button>}
-        <Button type="button" variant="soft" color="gray" disabled={save.isPending} onClick={onClose}>{t.cancel}</Button>
-        <Button type="submit" className="dashboard-primary" disabled={save.isPending || !form.title.trim()}>{t.save}</Button>
-      </div>
-    </form>
-  </Modal>
 }

@@ -1,7 +1,7 @@
-import type { EditAction, EditRun, SessionEdits } from '@agent-devdesk/contracts/engine/session-edits.js'
-import { Button, IconButton } from '@radix-ui/themes'
+import type { EditAction, EditRun, SessionEdits, WorkspaceMode } from '@agent-devdesk/contracts/engine/session-edits.js'
+import { Button, DropdownMenu, IconButton } from '@radix-ui/themes'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Undo2 } from 'lucide-react'
+import { GitBranch, GitFork, Undo2 } from 'lucide-react'
 import { memo, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { EngineProject } from '../../engine'
 import { api } from '../../shared/api/client'
@@ -19,6 +19,31 @@ type Scope = { sessionId: string; project?: EngineProject }
 export type EditHistory = ReadonlyMap<string, { workspace: Scope & { runs: EditRun[] }; changes: ReactNode }>
 type Act = (action: EditAction) => void
 type Request = NonNullable<SessionEdits['pending']>
+
+function WorkspaceSelector({ value, act, disabled }: { value: WorkspaceMode; act: Act; disabled: boolean }) {
+  const option = t.workspaceOptions[value]
+  const Icon = value === 'shared' ? GitBranch : GitFork
+  return <DropdownMenu.Root>
+    <DropdownMenu.Trigger>
+      <Button type="button" variant="ghost" disabled={disabled} className="composer-workspace"
+        aria-label={t.workspace + ' · ' + option.title} title={option.title}>
+        <Icon size={15} aria-hidden /><span>{option.label}</span>
+      </Button>
+    </DropdownMenu.Trigger>
+    <DropdownMenu.Content align="start" side="top">
+      <DropdownMenu.Label className="workspace-menu-label">{t.workspace}</DropdownMenu.Label>
+      <DropdownMenu.RadioGroup value={value} onValueChange={workspaceMode => {
+        if (!disabled && workspaceMode !== value && (workspaceMode === 'shared' || workspaceMode === 'isolated'))
+          act({ action: 'workspace', workspaceMode })
+      }}>
+        {(['shared', 'isolated'] as const).map(mode => <DropdownMenu.RadioItem key={mode}
+          value={mode} disabled={disabled} className="workspace-option" textValue={t.workspaceOptions[mode].title}>
+          <span>{t.workspaceOptions[mode].title}<small>{t.workspaceOptions[mode].hint}</small></span>
+        </DropdownMenu.RadioItem>)}
+      </DropdownMenu.RadioGroup>
+    </DropdownMenu.Content>
+  </DropdownMenu.Root>
+}
 
 function Approval({ request, act, disabled }: { request: Request; act: Act; disabled: boolean }) {
   const { id, kind, preview } = request
@@ -47,13 +72,20 @@ const RunChanges = memo(function RunChanges({ sessionId, project, run, disabled,
   const workspace = { sessionId, project, runId: run.id }
   const active = run.files.filter(file => !file.undone)
   const targets = undo?.path ? active.filter(file => file.path === undo.path) : active
-  const label = !run.files.length && run.checks.length
-    ? t.checks(run.checks.length, run.checks.filter(check => !check.success).length)
-    : t.status[run.status] + (run.files.length ? t.count(run.files.length) : '')
-  if (!run.files.length && !run.checks.length && !run.reason) return <span className="edit-run">{label}</span>
+  const summary = run.files.length ? t.status[run.status] + t.count(run.files.length)
+    : run.checks.length ? t.checks(run.checks.length, run.checks.filter(check => !check.success).length)
+    : run.status === 'completed' ? t.workspaceRun : t.status[run.status]
+  const label = <span>{summary}{run.branch && <> · <code>{run.branch}</code></>}
+    {run.verification && <span data-verification={run.verification}> · {t.verification[run.verification]}</span>}</span>
+  if (!run.files.length && !run.checks.length && !run.reason && !run.workers?.length) return <span className="edit-run">{label}</span>
   return <div className="edit-run">
-    <ActivityDisclosure className="changed-files" autoOpen={!!run.files.length} label={label}>
+    <ActivityDisclosure className="changed-files" autoOpen={!!run.files.length || !!run.workers?.length} label={label}>
       {run.reason && <p>{run.reason}</p>}
+      {!!run.workers?.length && <ActivityDisclosure className="edit-workers" label={t.workers(run.workers.length)}>
+        {run.workers.map((worker, i) => <p key={i}>
+          <strong>{worker.name}</strong> · {t.workerStatus[worker.status]} · <code>{worker.paths.join('、')}</code>
+        </p>)}
+      </ActivityDisclosure>}
       {run.files.map(file => <div className="edit-file" key={file.path}>
         <ChangedFile workspace={workspace} file={file} />
         {file.undone ? <small>{t.undone}</small> :
@@ -83,8 +115,8 @@ const RunChanges = memo(function RunChanges({ sessionId, project, run, disabled,
   </div>
 })
 
-function EditSummary({ sessionId, project, data, latest, checkOnly, send, disabled }: Scope & {
-  data: SessionEdits; latest?: EditRun; checkOnly: boolean; send: (text: string) => void; disabled: boolean
+function EditSummary({ sessionId, project, data, latest, checkOnly, send, disabled, onConvert }: Scope & {
+  data: SessionEdits; latest?: EditRun; checkOnly: boolean; send: (text: string) => void; disabled: boolean; onConvert: () => void
 }) {
   const [convert, setConvert] = useState(false)
   const diff = useContext(OpenDiff)
@@ -102,14 +134,14 @@ function EditSummary({ sessionId, project, data, latest, checkOnly, send, disabl
       {data.files.map(file => <ChangedFile key={file.path} file={file} workspace={{ sessionId, project }} />)}
     </ActivityDisclosure>}
     {canConvert && <div className="edit-actions">
-      {resume && <Button size="1" variant="soft" disabled={disabled} onClick={() => send(checkOnly ? t.checkPrompt : t.resumePrompt)}>{checkOnly ? t.resumeChecks : t.resume}</Button>}
+      {resume && data.workspaceMode !== 'isolated' && <Button size="1" variant="soft" disabled={disabled} onClick={() => send(checkOnly ? t.checkPrompt : t.resumePrompt)}>{checkOnly ? t.resumeChecks : t.resume}</Button>}
       <Button size="1" color="gray" variant="ghost" disabled={disabled} onClick={() => setConvert(true)}>{t.convert}</Button>
     </div>}
     {convert && <Modal title={t.convertTitle} onClose={() => setConvert(false)}>
       <p>{t.convertHint}</p>
       <div className="edit-actions">
         <Button variant="soft" color="gray" onClick={() => setConvert(false)}>{copy.cancel}</Button>
-        <Button disabled={disabled || !canConvert} onClick={() => { setConvert(false); send(t.convertPrompt) }}>{t.convertAction}</Button>
+        <Button disabled={disabled || !canConvert} onClick={() => { setConvert(false); onConvert() }}>{t.convertAction}</Button>
       </div>
     </Modal>}
   </div>
@@ -128,11 +160,21 @@ export function useSessionEdits({ sessionId, project, enabled, busy, blocked, me
   const client = project ? project.session(sessionId).edits : api.engine.workspaceEdits(sessionId)
   const queryKey = ['session-edits', project?.id, project?.runtimeId, sessionId]
   const { data, error, refetch } = useQuery({
-    queryKey, queryFn: ({ signal }) => client.get(signal), enabled, gcTime: 0, retry: false,
-    refetchInterval: query => busy || query.state.data?.pending || query.state.data?.runs.some(run => run.status === 'running') ? 1000 : false,
+    queryKey, queryFn: ({ signal }) => client.get(signal), enabled, gcTime: 0, retry: false, refetchOnWindowFocus: true,
+    refetchInterval: query => {
+      const edits = query.state.data
+      if (busy || edits?.pending || edits?.runs.some(run => run.status === 'running')) return 1000
+      return edits?.runs.some(run => run.verification === 'current') ? 10000 : false
+    },
   })
   const mutation = useMutation({
-    mutationFn: client.act, retry: false,
+    mutationKey: queryKey,
+    mutationFn: async (action: EditAction) => {
+      const result = await client.act(action)
+      if (action.action === 'workspace' && result.workspaceMode !== action.workspaceMode)
+        throw new Error(t.workspaceUnavailable)
+      return result
+    }, retry: false,
     onSuccess: async result => {
       // 已在途的旧轮询结果不能覆盖刚刚作出的授权决定。
       await cache.cancelQueries({ queryKey })
@@ -160,13 +202,22 @@ export function useSessionEdits({ sessionId, project, enabled, busy, blocked, me
   return {
     history,
     live: latest?.status === 'running' ? { sessionId, project, runs: [latest] } : undefined,
-    saving: mutation.isPending,
+    saving: mutation.isPending || (enabled && !busy && (!data || !!error)),
     accessControl: enabled && (data && !error
-      ? <SessionAccessMode value={data.mode} disabled={disabled}
-        onChange={mode => { if (mode !== data.mode) act({ action: 'mode', mode }) }} />
+      ? <>
+        <WorkspaceSelector value={data.workspaceMode ?? 'shared'} disabled={disabled || blocked} act={act} />
+        <SessionAccessMode value={data.mode} disabled={disabled}
+          onChange={mode => { if (mode !== data.mode) act({ action: 'mode', mode }) }} />
+      </>
       : <Button variant="ghost" disabled className="composer-access-trigger">{error ? t.unavailable : t.loading}</Button>),
     summary: enabled && data && <EditSummary sessionId={sessionId} project={project}
-      data={data} latest={latest} checkOnly={checkOnly} disabled={disabled || blocked} send={send} />,
+      data={data} latest={latest} checkOnly={checkOnly} disabled={disabled || blocked} send={send}
+      onConvert={() => act({ action: 'workspace', workspaceMode: 'isolated' }, {
+        // 切换会话会卸载当前监听器。原会话如已开始新一轮，也不追加旧请求。
+        onSuccess: result => {
+          if (!result.pending && result.runs.at(-1)?.id === latest?.id) send(t.convertPrompt)
+        },
+      })} />,
     approval: enabled && <>
       <ErrorBox error={mutation.error ?? error} retry={() => { mutation.reset(); void refetch() }} />
       {data?.pending && !error && <Approval key={data.pending.id} request={data.pending} act={act} disabled={mutation.isPending} />}

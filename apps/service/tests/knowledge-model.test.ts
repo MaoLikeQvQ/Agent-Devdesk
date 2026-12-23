@@ -67,6 +67,21 @@ async function fixture(protocol: "anthropic" | "openai" | "openai-responses" = "
   };
 }
 
+it("sends only review facts, validates citations and keeps the source identity local", async () => {
+  const { gateway, settings, requests, responses, close } = await fixture();
+  try {
+    const work = { title: "private-title", version: "private-version", sessionId: "private-session",
+      facts: [{ title: "处理经过", content: "改用 pnpm" }], verification: "未正式验收", outcome: "unknown" as const };
+    responses.push(anthropicTextResponse(JSON.stringify(answer)),
+      anthropicTextResponse(JSON.stringify({ parts: [{ text: "使用 pnpm", citations: ["3"] }] })));
+    expect(await gateway.review(work, settings, signal)).toEqual(answer.parts);
+    expect(requests[0].body).toContain("改用 pnpm");
+    expect(requests[0].body).toContain("未正式验收");
+    expect(requests[0].body).not.toContain("private-");
+    await expect(gateway.review(work, settings, signal)).rejects.toThrow();
+  } finally { await close(); }
+});
+
 it("uses independent managed connections, maps references and accounts for each purpose without a session", async () => {
   const { gateway, settings, requests, responses, close } = await fixture();
   try {

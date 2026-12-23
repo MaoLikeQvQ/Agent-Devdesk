@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { KnowledgeHit, KnowledgeMutation, KnowledgeQuery } from '@agent-devdesk/contracts/engine/knowledge.js'
 import { createEngineApi } from '../src/engine/index'
-import { graphLayout, graphLinks, graphNode, summarizeMemories, type GraphEntry } from '../src/features/knowledge/graph'
+import { graphLayout, graphLinks, graphNode, type GraphEntry } from '../src/features/knowledge/graph'
 import { canPublishExperience, localTime, parseSchedule } from '../src/features/runtime/knowledge/lifecycle'
 
 test('workspace knowledge scopes never start an engine or send an ungrouped query to a project', async () => {
@@ -128,21 +128,4 @@ test('dense graphs keep labels and the overflow action apart and prioritize sele
     assert.ok(['79', ...matches].every(id => filtered.positions.has(id)))
   }
   assert.equal(graphLayout(nodes, 0, 0).positions.size, 0)
-})
-
-test('local summaries keep relevant source sentences per project and exclude disabled advice', () => {
-  const note: GraphEntry = {
-    id: 'a', projectId: 'p1', category: 'procedure', enabled: true,
-    title: '开发步骤', content: '安装依赖。发布前验证桌面应用能否启动。完成归档。',
-  }
-  const summary = summarizeMemories([
-    note, { ...note, id: 'duplicate' }, { ...note, id: 'b', projectId: 'p2' },
-    { ...note, id: 'c', enabled: false, content: '发布前跳过检查。' },
-    { ...note, id: 'd', category: 'preference', content: '发布前优先说明结论。' },
-  ], '发布前需要验证什么？')
-  assert.deepEqual(summary.map(({ entry, text, actionable }) => [entry.id, text, actionable]), [
-    ['a', '发布前验证桌面应用能否启动。', true],
-    ['b', '发布前验证桌面应用能否启动。', true],
-    ['d', '发布前优先说明结论。', false],
-  ])
 })

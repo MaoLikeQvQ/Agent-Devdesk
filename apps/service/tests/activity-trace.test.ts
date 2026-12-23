@@ -1,16 +1,24 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { ActivityRecorder } from "../src/activity-trace.js";
 import { toolAction } from "../src/engine/activity.js";
 
 function fixture() {
-  const recorder = new ActivityRecorder("/workspace", "private-model-key", [{ name: "ui", filePath: "/skills/ui/SKILL.md" }]);
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "trace-")));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const cwd = join(root, "workspace");
+  mkdirSync(join(cwd, "src"), { recursive: true });
+  writeFileSync(join(cwd, "src/index.ts"), "PRIVATE");
+  const recorder = new ActivityRecorder(cwd, "private-model-key", [{ name: "ui", filePath: "/skills/ui/SKILL.md" }]);
   function start(toolName: string, args: Record<string, unknown>, id = toolName) {
     return recorder.start({ type: "tool_execution_start", toolCallId: id, toolName, args });
   }
   function end(toolName: string, text: string, isError = false, id = toolName) {
     return recorder.end({ type: "tool_execution_end", toolCallId: id, toolName, isError, result: { content: [{ type: "text", text }] } });
   }
-  return { recorder, start, end };
+  return { recorder, start, end, cwd };
 }
 
 describe("projected public activity", () => {
@@ -50,8 +58,8 @@ describe("projected public activity", () => {
   });
 
   it("pairs concurrent calls by ID without copying tool output", () => {
-    const { start, end } = fixture();
-    const grep = start("grep", { path: "/workspace/src", pattern: "render", glob: "**/*.tsx" }, "first");
+    const { start, end, cwd } = fixture();
+    const grep = start("grep", { path: join(cwd, "src"), pattern: "render", glob: "**/*.tsx" }, "first");
     const read = start("read", { path: "src/index.ts", offset: 7, limit: 10 }, "second");
     expect(read).toMatchObject({ path: "src/index.ts", offset: 7, limit: 10 });
     expect(end("read", "PRIVATE", true, "second")).toMatchObject({ id: read.id, status: "failed" });
@@ -59,6 +67,33 @@ describe("projected public activity", () => {
     expect(done).toMatchObject({ id: grep.id, status: "completed", path: "src", pattern: "render", glob: "**/*.tsx", count: 2, elapsedMs: expect.any(Number) });
     expect(grep.status).toBe("running");
     expect(JSON.stringify(done)).not.toMatch(/PRIVATE|workspace|first/);
+  });
+
+  it("records actual defaults and redacts independently without leaking through a link or a query", () => {
+    const { start, end, cwd } = fixture();
+    const external = join(cwd, "../private.txt");
+    writeFileSync(external, "private");
+    symlinkSync(external, join(cwd, "alias"));
+    expect(start("ls", {})).toMatchObject({ scope: "default", path: "." });
+    expect(start("ls", { path: "." })).toMatchObject({ scope: "explicit", path: "." });
+    expect(start("find", { pattern: "src/**/*.ts" })).toMatchObject({ scope: "default", path: ".", pattern: "src/**/*.ts" });
+    const long = "render.*".repeat(45);
+    expect(start("grep", { pattern: long }).pattern).toBe(long);
+    const hidden = start("grep", { path: "alias", pattern: "render", glob: "*.ts" });
+    expect(hidden).toMatchObject({ scope: "explicit", hiddenFields: ["path"], pattern: "render", glob: "*.ts" });
+    expect(JSON.stringify([hidden, start("read", { path: "alias" }), end("read", "private")])).not.toMatch(/alias|private/);
+    for (const pattern of ["key=/another/system/path", "target=\\/Users\\/private", "C:\\Users\\private", "sk_example-long-key",
+      "access_token=private", "private-model-key", "x".repeat(1025)]) {
+      const call = start("grep", { pattern, path: "src", glob: "*.ts" });
+      expect(call).toMatchObject({ hiddenFields: ["pattern"], path: "src", glob: "*.ts" });
+      expect(call.pattern).toBeUndefined();
+    }
+    const unknown = start("custom_private_plugin", { path: "src", pattern: "private" });
+    expect(unknown.name).toBe("other");
+    expect(JSON.stringify(unknown)).not.toMatch(/private|src/);
+    for (const name of ["delegate_workspace_worker", "codemode", "web_search", "generate_image"]) {
+      expect(start(name, { query: "private" }).name).toBe(name);
+    }
   });
 
   it("admits only supported arguments and safe command previews", () => {

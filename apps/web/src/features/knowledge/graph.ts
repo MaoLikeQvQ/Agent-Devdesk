@@ -6,7 +6,6 @@ export type GraphEntry = {
   content: string
   category: KnowledgeKind
   enabled: boolean
-  projectId?: string | null
 }
 
 export type GraphNode<T extends GraphEntry = GraphEntry> = {
@@ -124,44 +123,4 @@ export function graphLayout(nodes: GraphNode[], width: number, height: number, o
   // 仅在节点放不下时给列表按钮留出独立的一行。
   if (showOverflow && hidden(layout.positions)) layout = placeNodes(ordered, width, Math.max(0, height - 36))
   return { ...layout, hiddenCount: hidden(layout.positions) }
-}
-
-export function memorySearchTerms(query: string) {
-  const needle = query.trim().toLocaleLowerCase()
-  const terms = extractTokens(needle)
-  for (const word of needle.split(/\s+/)) {
-    if (word.length >= 2 && !stopBigrams.has(word)) terms.add(word)
-  }
-  return [...terms]
-}
-
-// 跨项目浏览不调用任何项目的问答模型。按来源保留原句，不把已停用记忆当作建议。
-export function summarizeMemories<T extends GraphEntry>(entries: T[], query: string) {
-  const needle = query.trim().toLocaleLowerCase()
-  const terms = memorySearchTerms(needle)
-  const seen = new Set<string>()
-  const points: { entry: T; text: string; actionable: boolean }[] = []
-  for (const entry of entries) {
-    if (!entry.enabled) continue
-    const lines = entry.content.split(/(?<=[。！？])|\n/).map(line => line.trim()).filter(Boolean)
-    let text = lines[0] ?? entry.title
-    let best = 0
-    for (const line of lines) {
-      const lower = line.toLocaleLowerCase()
-      if (lower.includes(needle)) {
-        text = line
-        break
-      }
-      const score = terms.filter(term => lower.includes(term)).length
-      if (score > best) {
-        best = score
-        text = line
-      }
-    }
-    const key = JSON.stringify([entry.projectId, entry.category, text])
-    if (seen.has(key)) continue
-    seen.add(key)
-    points.push({ entry, text, actionable: entry.category === 'procedure' || entry.category === 'decision' })
-  }
-  return points
 }

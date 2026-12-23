@@ -1,4 +1,10 @@
 export const t = {
+  reviewMemory: {
+    form: '形成记忆', schedule: '完成后形成记忆', cancel: '取消完成后记忆',
+    saved: '已形成记忆', title: '标题', content: '记忆内容', save: '保存记忆',
+    hint: '仅保存在本项目，后续对话可按召回设置参考。',
+    generating: '正在复盘…',
+  },
   status: {
     queued: '排队中',
     running: '执行中',

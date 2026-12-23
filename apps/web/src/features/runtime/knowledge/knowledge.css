@@ -5,11 +5,12 @@
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
-.kb-filters {
-  border-bottom: 1px solid var(--line);
-  padding-block: var(--space-2) var(--space-3);
+.kb-history {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 13px;
 }
-.kb-filters > * + * { margin-top: var(--space-2); }
 .kb-results { gap: 0; }
 .kb-results .knowledge-inspector-head { padding-right: var(--space-1); }
 .kb-panel section, .kb-fields {
@@ -21,7 +22,7 @@
   margin: 0;
   border: 0;
 }
-.kb-fields legend { padding: 0 0 var(--space-2); }
+.kb-fields details[open] > .kb-row { margin-block: var(--space-2); }
 .kb-panel section { padding-block: var(--space-5); }
 .kb-panel section + section, .kb-panel details, .kb-detail details { border-top: 1px solid var(--line); }
 .kb-panel h2, .kb-detail h3 { font-size: 16px; font-weight: 620; margin: 0; }
@@ -38,9 +39,8 @@
 .kb-row > * { max-width: 100%; min-width: 0; }
 .kb-row .form-field { flex: 1 1 220px; }
 .kb-row .rt-SelectTrigger { max-width: min(100%, 220px); }
-.kb-fields .form-field .rt-SelectTrigger, .kb-filters .form-field .rt-SelectTrigger { max-width: 100%; }
-.kb-filters .form-field { flex: 1 1 170px; }
-.kb-filters .form-field > *, .kb-detail .form-field > * { min-width: 0; }
+.kb-fields .form-field .rt-SelectTrigger { max-width: 100%; }
+.kb-detail .form-field > * { min-width: 0; }
 .kb-panel .kb-row button, .kb-detail .kb-row button { margin: 0; }
 .kb-content, .kb-detail blockquote { white-space: pre-wrap; font-size: 14px; }
 .kb-detail blockquote {

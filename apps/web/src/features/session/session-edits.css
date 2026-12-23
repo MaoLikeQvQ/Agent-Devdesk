@@ -1,10 +1,32 @@
 .edit-run, .edit-summary {
+  --activity-label: var(--secondary);
   width: 100%;
   color: var(--secondary);
   font-size: 13px;
   overflow-wrap: anywhere;
 }
 .edit-run { margin-top: -12px; }
+.edit-run [data-verification="stale"] { color: var(--attention); }
+.edit-run .activity-toggle { text-align: left; }
+.edit-workers p { padding-left: 6px; }
+.composer-actions .composer-workspace {
+  flex: none;
+  gap: 4px;
+  padding-inline: 6px;
+}
+.radix-themes .workspace-menu-label { color: var(--secondary); }
+.radix-themes .workspace-option {
+  height: auto;
+  min-height: 40px;
+  max-width: min(305px, 82vw);
+  white-space: normal;
+  padding-block: 6px;
+}
+.workspace-option small { display: block; font-size: 12px; }
+@container conversation (max-width: 510px) {
+  .composer-workspace span { display: none; }
+  .composer-actions:has(.composer-workspace) { flex-wrap: wrap; }
+}
 .edit-run .activity-body, .edit-request-content { padding-inline: 3px; }
 .edit-file, .edit-check, .edit-actions {
   display: flex;

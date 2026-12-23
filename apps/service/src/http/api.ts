@@ -74,7 +74,21 @@ export function createApi(workflow: Workflow, token?: string, logger: false | Wr
   });
   app.server.on("request", request => awaitingRequest.delete(request.socket));
   const clients = new Set<(event: TaskEvent) => void>();
-  store.emit = event => clients.forEach(send => send(event));
+  store.emit = event => {
+    clients.forEach(send => send(event));
+    if (event.kind === "task.created" || (event.kind === "task.status_changed" &&
+        (event.data as { status?: string } | undefined)?.status === "delivered")) {
+      // Deliveries can be inside a larger transaction. Learning only reads
+      // committed events and must not affect delivery or its response.
+      queueMicrotask(() => {
+        if (!store.db.open || !store.wakeWorkspaceLearning) return;
+        try {
+          const task = store.task(event.taskId);
+          store.wakeWorkspaceLearning(task.projectId);
+        } catch { /* The durable cursor resumes on the next project open. */ }
+      });
+    }
+  };
   app.addHook("onRequest", (request, reply, done) => {
     const host = request.headers.host ?? "";
     const origin = request.headers.origin;

@@ -7,6 +7,7 @@ import { bypassesControls, explicitStatements, statements, statementTopic } from
 import { personalPreference } from "./knowledge-preferences.js";
 import type { Extraction, LearningHooks } from "./knowledge-types.js";
 import type { Store } from "./store.js";
+import type { ReviewJob, WorkReviews } from "./work-reviews.js";
 
 type SummaryRef = { type: "summary"; topic: string; roles: Role[]; taskId?: string };
 type Job = { id: string; pointer: string; attempts: number };
@@ -36,6 +37,7 @@ export class KnowledgeLearning {
     private readonly db: Database.Database,
     private readonly hooks: LearningHooks,
     private readonly workspace?: import("./knowledge-events.js").WorkspaceMessage,
+    private readonly reviews?: WorkReviews,
   ) {
     db.exec(`
       CREATE TABLE IF NOT EXISTS learning_cursor (
@@ -50,6 +52,7 @@ export class KnowledgeLearning {
     this.unsubscribe = store.onEvent((event) => {
       if (
         event.kind === "test" ||
+        event.kind === "delivery" ||
         event.kind === "task" ||
         event.kind === "agent" ||
         (event.kind === "message" && event.data.message)
@@ -67,6 +70,7 @@ export class KnowledgeLearning {
     this.paused = !this.hooks.settings().enabled;
     this.active?.abort();
     clearTimeout(this.timer);
+    this.reviews?.changed();
     if (this.paused) {
       this.interval++;
       // Pausing keeps already admitted jobs, but never indexes the disabled interval.
@@ -89,10 +93,11 @@ export class KnowledgeLearning {
   admission() {
     if (this.closed || this.paused || !this.workspace) return;
     const interval = this.interval;
+    const automatic = !!this.hooks.settings().reviewWork;
     return (userId: string, replyId: string) => {
       if (this.closed || this.paused || this.interval !== interval) return;
       try {
-        this.enqueue({ type: "message", id: "workspace:" + userId + ":" + replyId });
+        this.db.transaction(() => this.admit({ type: "message", id: "workspace:" + userId + ":" + replyId }, automatic))();
         this.wake();
       } catch {
         this.failure = "未能加入会话学习队列";
@@ -133,7 +138,14 @@ export class KnowledgeLearning {
     this.active?.abort();
   }
 
-  private enqueue(ref: InputRef | SummaryRef) {
+  private admit(ref: InputRef, automatic = !!this.hooks.settings().reviewWork) {
+    if (ref.type === "message") {
+      if (this.reviews?.turn(ref.id, automatic, job => this.enqueue(job))) return;
+    }
+    this.enqueue(ref);
+  }
+
+  private enqueue(ref: InputRef | SummaryRef | ReviewJob) {
     const pointer = JSON.stringify(ref);
     const id = createHash("sha256").update(pointer).digest("hex");
     this.db.prepare("INSERT OR IGNORE INTO learning_jobs(id,pointer,type) VALUES(?,?,?)").run(id, pointer, ref.type);
@@ -144,10 +156,14 @@ export class KnowledgeLearning {
     if (!cursor || cursor.afterSeq >= this.store.lastSeq) return false;
     const batch = readEvents(this.store, cursor.afterSeq, cursor.enabledAfter);
     this.db.transaction(() => {
-      for (const ref of batch.refs) this.enqueue(ref);
+      for (const ref of batch.refs) this.admit(ref);
       this.db.prepare("UPDATE learning_cursor SET afterSeq=?").run(batch.next);
     })();
     return batch.more;
+  }
+
+  workspaceChanged() {
+    this.wake();
   }
 
   private wake(delay = 5) {
@@ -162,7 +178,7 @@ export class KnowledgeLearning {
     const controller = (this.active = new AbortController());
     let delay: number | undefined;
     try {
-      const more = this.collect();
+      const more = this.collect() || this.db.transaction(() => this.reviews?.collect(job => this.enqueue(job)))();
       const settings = this.hooks.settings();
       const exhausted = settings.modelPolicy !== "off" && this.hooks.usedTokens() >= settings.dailyTokens;
       // Local structured events can still be processed after the daily limit.
@@ -204,8 +220,21 @@ export class KnowledgeLearning {
   }
 
   private async perform(job: Job, signal: AbortSignal) {
-    const ref = JSON.parse(job.pointer) as InputRef | SummaryRef;
+    const ref = JSON.parse(job.pointer) as InputRef | SummaryRef | ReviewJob;
     const remove = this.db.prepare("DELETE FROM learning_jobs WHERE id=?");
+    if (ref.type === "review") {
+      await this.reviews?.perform(ref, signal);
+      signal.throwIfAborted();
+      remove.run(job.id);
+      return;
+    }
+    if (ref.type === "task" && ref.delivery) {
+      this.db.transaction(() => {
+        if (this.hooks.settings().shareChecks) this.hooks.delivered(ref.seq);
+        remove.run(job.id);
+      })();
+      return;
+    }
     if (ref.type === "summary") {
       await this.hooks.summarize(ref.topic, ref.roles, ref.taskId, signal);
       signal.throwIfAborted();

@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { RequestChanges } from './request-changes'
+import { WorkReview } from './work-review'
 import { DeliveryDetails } from './delivery-details'
 import { GoalVersion, Team } from './coordination'
 import { PreviewControls } from '../previews/PreviewControls'
@@ -230,6 +231,9 @@ export function TaskDetails({ id, project, initialTab = 'plan', onBack, onOpenSe
               <Icon size={16} />{label ?? actionLabel[name]}
             </Button>
           })}
+          <WorkReview key={[task.id, task.goalVersion, task.status].join('/')} projectId={task.projectId}
+            review={api.engine.workspaceKnowledge(task.projectId).review} taskId={task.id}
+            goalRevision={task.goalVersion ?? 1} finished={task.status === 'delivered' || task.status === 'failed'} />
           <TrashTaskButton id={task.id} disabled={action.isPending} />
         </div>
       </div>

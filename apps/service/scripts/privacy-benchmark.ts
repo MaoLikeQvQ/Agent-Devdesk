@@ -1,6 +1,6 @@
 // Run from apps/service. Output is aggregate counts only. Inputs are synthetic.
 import { cpus } from "node:os";
-import { spawnSync } from "node:child_process";
+import { NerWorker } from "../src/privacy/ner-worker.js";
 import { detectEntities } from "../src/privacy/entities.js";
 
 const zh = ["杨书恒", "谢珂", "高悦", "王诗月", "钱和平", "孙倩", "吴晓琪", "周婧", "欧阳靖", "徐雨欣"];
@@ -95,10 +95,15 @@ if (!process.argv.includes("--development") && !process.argv.includes("--regress
 }
 
 type Range = [number, number];
+const worker = new NerWorker();
 const started = performance.now();
-detectEntities(cases[0].text);
+await detectEntities(worker, cases[0].text);
 const firstCallMs = performance.now() - started;
-const spans = cases.map(({text}) => detectEntities(text).map(hit => [hit.start, hit.end] as Range));
+const spans: Range[][] = [];
+for (const { text } of cases) {
+  const hits = await detectEntities(worker, text);
+  spans.push(hits.map(hit => [hit.start, hit.end]));
+}
 function report(group: string, found: Range[][]) {
   for (const lang of ["zh", "en", "mixed"]) {
     let gold = 0, predicted = 0, exact = 0, covered = 0, negatives = 0, changed = 0;
@@ -121,31 +126,20 @@ function report(group: string, found: Range[][]) {
       precision: exact / (predicted || 1), recall: exact / gold, coverage: covered / gold, falseAlarm: changed / negatives });
   }
 }
-report("local-entities-v1", spans);
-const baseline = cases.map(({text}) => [...text.matchAll(/\b[A-Z][a-z]+ [A-Z][a-z]+\b/g)].map(m => [m.index!, m.index! + m[0].length] as Range));
-report("capitalized-pair", baseline);
-if (process.argv.includes("--spacy") || process.argv.includes("--spacy-en")) {
-  const english = process.argv.includes("--spacy-en");
-  const result = spawnSync("python3", ["-I", "-c", `
-import sys, json, spacy
-models = [spacy.load(lang+"_core_web_sm", enable=["ner"]) for lang in ${english ? '["en"]' : '["en","zh"]'}]
-out=[]
-for text in json.load(sys.stdin):
-    def index(i): return len(text[:i].encode("utf-16-le"))//2
-    out.append(sorted(set((index(e.start_char),index(e.end_char)) for nlp in models for e in nlp(text).ents if e.label_ in ["PERSON","ORG","GPE","LOC"])))
-print(json.dumps(out))`], { encoding: "utf8", input: JSON.stringify(cases.map(c=>c.text)) });
-  if (result.status !== 0) throw new Error("Local spaCy en/zh models unavailable");
-  report(english ? "spacy-en" : "spacy-en-zh", JSON.parse(result.stdout));
-}
+report("spacy-zh-en-with-boundary-rules", spans);
 console.log({ cpu: cpus()[0].model, firstCallMs });
-const paragraph = cases.map(c=>c.text).join("\n");
-for (const size of [256,1000,32000]) {
-  const input = paragraph.repeat(Math.ceil(size/paragraph.length)).slice(0,size);
-  for (let i=0;i<10;i++) detectEntities(input);
-  const times = Array.from({length:100}, () => {
-    const start = performance.now();
-    detectEntities(input);
-    return performance.now() - start;
-  }).sort((a,b)=>a-b);
-  console.log({ size, p50: times[49], p95: times[94], processMaxRssKiB: process.resourceUsage().maxRSS });
+if (process.argv.includes("--timing")) {
+  const paragraph = cases.map(c => c.text).join("\n");
+  for (const size of [256, 1000, 32000]) {
+    const input = paragraph.repeat(Math.ceil(size / paragraph.length)).slice(0, size);
+    const times: number[] = [];
+    for (let i = 0; i < (size === 32000 ? 10 : 100); i++) {
+      const start = performance.now();
+      await detectEntities(worker, input);
+      times.push(performance.now() - start);
+    }
+    times.sort((a, b) => a - b);
+    console.log({ size, n: times.length, p50: times[times.length / 2 - 1], p95: times[Math.ceil(times.length * 0.95) - 1] });
+  }
 }
+worker.close();

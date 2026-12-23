@@ -25,6 +25,9 @@ export type ToolTrace = TraceBase & {
   investigationName?: string;
   investigations?: Record<TraceBase["status"], number> & { tokens: number };
   path?: string;
+  /** Absent on older traces. An explicit, redacted path is never the default. */
+  scope?: "default" | "explicit";
+  hiddenFields?: ("path" | "pattern" | "glob")[];
   pattern?: string;
   glob?: string;
   command?: string;

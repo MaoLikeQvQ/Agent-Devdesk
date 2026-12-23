@@ -55,6 +55,7 @@ export type Settings = z.infer<typeof schema>;
 export interface ServerConfig {
   workspaceMemories?: import("./memory.js").WorkspaceMemoriesReader;
   workspaceMessage?: import("./knowledge-events.js").WorkspaceMessage;
+  workspaceReview?: import("./work-evidence.js").WorkspaceReview;
   compute?: { service: import('../compute/service.js').ComputeService; projectId: string };
   defaultApproval?: "human" | "auto";
   project: string;

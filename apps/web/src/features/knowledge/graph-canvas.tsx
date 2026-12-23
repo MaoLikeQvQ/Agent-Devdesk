@@ -1,7 +1,6 @@
 import { IconButton } from '@radix-ui/themes'
 import { ArrowUp, Search, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { copy } from '../../shared/i18n/zh-CN'
 import { t } from '../runtime/knowledge/zh-CN'
 import { ConnectingOrb } from './connecting-orb'
 import { graphLayout, type GraphNode, type graphLinks } from './graph'
@@ -39,8 +38,8 @@ export function GraphCanvas({ nodes, links, selectedId, matches, select, clear, 
   return <div ref={canvas} className="knowledge-orb-canvas" onClick={e => { if (e.target === e.currentTarget) clear?.() }}>
     {width > 0 && height > 0 && <>
       <svg className="knowledge-svg" aria-hidden="true">
-        <ellipse cx={cx} cy={cy} {...inner} className="orb-ring orb-ring-long" />
-        <ellipse cx={cx} cy={cy} {...outer} className="orb-ring orb-ring-short" />
+        <ellipse cx={cx} cy={cy} {...inner} className="orb-ring" />
+        <ellipse cx={cx} cy={cy} {...outer} className="orb-ring" />
         {Array.from(positions, ([id, pos]) => <line key={id} x1={cx} y1={cy} x2={pos.x} y2={pos.y}
           className={'orb-hub-line' + (focusId === id ? ' is-focused' : '')} />)}
         {links.edges.map(({ from, to }) => {
@@ -54,7 +53,7 @@ export function GraphCanvas({ nodes, links, selectedId, matches, select, clear, 
         })}
       </svg>
       <div className="orb-center-hub" style={hiddenCount > 0 && showAll ? { top: cy } : undefined}><ConnectingOrb size={376} /></div>
-      {nodes.map(({ entry, horizon }) => {
+      {nodes.map(({ entry }) => {
         const pos = positions.get(entry.id)
         if (!pos) return null
         const selected = selectedId === entry.id
@@ -63,7 +62,7 @@ export function GraphCanvas({ nodes, links, selectedId, matches, select, clear, 
         const muted = !entry.enabled || (matches && !matched && !selected)
         const count = links.neighbors.get(entry.id)?.length
         return <button type="button" key={entry.id} title={entry.title}
-          className={'orb-node orb-' + horizon + (selected ? ' is-selected' : '') + (connected ? ' is-connected' : '') + (muted ? ' is-muted' : '')}
+          className={'orb-node' + (selected ? ' is-selected' : '') + (connected ? ' is-connected' : '') + (muted ? ' is-muted' : '')}
           style={{ left: pos.x, top: pos.y, maxWidth: labelWidth }}
           onMouseEnter={() => hover(entry.id)} onMouseLeave={() => hover(undefined)}
           onFocus={() => hover(entry.id)} onBlur={() => hover(undefined)}
@@ -78,13 +77,6 @@ export function GraphCanvas({ nodes, links, selectedId, matches, select, clear, 
       </button>}
       {empty && <div className="orb-floating-hint">{empty}</div>}
     </>}
-  </div>
-}
-
-export function GraphLegend() {
-  return <div className="orb-canvas-legend">
-    <span><i className="dot-long" />{copy.longTermMemory}</span>
-    <span><i className="dot-short" />{copy.shortTermMemory}</span>
   </div>
 }
 

@@ -6,6 +6,7 @@ export const knowledgeSettingsSchema = z
     enabled: z.boolean(),
     recall: z.boolean(),
     shareChecks: z.boolean().optional(),
+    reviewWork: z.boolean().optional(),
     modelPolicy: z.enum(["off", "local", "configured"]),
     learningModel: z.string().min(1).nullable(),
     answerModel: z.string().min(1).nullable(),
@@ -14,6 +15,22 @@ export const knowledgeSettingsSchema = z
   })
   .strict();
 export type KnowledgeSettings = z.infer<typeof knowledgeSettingsSchema>;
+const reviewTarget = { taskId: z.string().min(1).max(150), goalRevision: z.number().int().min(1) };
+export const workReviewSchema = z.discriminatedUnion("action", [
+  z.strictObject({ ...reviewTarget, action: z.literal("status") }),
+  z.strictObject({ ...reviewTarget, action: z.literal("schedule"), enabled: z.boolean() }),
+  z.strictObject({ ...reviewTarget, action: z.literal("preview") }),
+  z.strictObject({
+    ...reviewTarget, action: z.literal("save"), version: z.string().length(64),
+    title: z.string().trim().min(1).max(200), content: z.string().trim().min(1).max(12000),
+  }),
+]);
+export type WorkReviewInput = z.infer<typeof workReviewSchema>;
+export type WorkReviewResult = {
+  scheduled: boolean;
+  saved?: boolean;
+  draft?: { title: string; content: string; version: string };
+};
 export type KnowledgeUsage = {
   purpose: "extract" | "summary" | "answer";
   model: string;

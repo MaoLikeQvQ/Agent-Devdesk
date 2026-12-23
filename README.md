@@ -1,8 +1,8 @@
 # Agent-Devdesk
 
-[开发文档总目录](docs/agent-devdesk/README.md) · [记忆提取](docs/agent-devdesk/modules/memory/extraction.md) · [召回率回归](docs/agent-devdesk/modules/memory/regression.md) · [任务分派](docs/agent-devdesk/modules/tasks/dispatch.md) · [审查与验收](docs/agent-devdesk/modules/tasks/review.md)
+[运行架构图册](docs/agent-devdesk/architecture/README.md) · [开发文档总目录](docs/agent-devdesk/README.md) · [记忆提取](docs/agent-devdesk/modules/memory/extraction.md) · [召回率回归](docs/agent-devdesk/modules/memory/regression.md) · [任务分派](docs/agent-devdesk/modules/tasks/dispatch.md) · [审查与验收](docs/agent-devdesk/modules/tasks/review.md)
 
-Agent-Devdesk 是面向软件开发任务的本地桌面工作台。你可以在主会话（Main）讨论需求、试用原型和审阅提案。确认后，每个任务由自己的 TaskLead 负责，按需分派给 Worker。同一项目可并行推进多个任务，每个任务使用独立的 Git worktree。任务详情保留 OpenSpec 提案、代码差异、运行记录和验收证据。
+Agent-Devdesk 是面向软件开发任务的本地桌面工作台。你可以在主会话（Main）讨论需求、试用原型，或在共享工作区按权限直接修改文件。需要隔离实施时，审阅并确认提案后，每个正式任务由自己的 TaskLead 负责，按需分派给 Worker。同一项目可并行推进多个正式任务，每个任务使用独立的 Git worktree。任务详情保留 OpenSpec 提案、代码差异、运行记录和验收证据。
 
 普通文件夹可以讨论需求、生成和查看提案草稿。执行任务前需要本地 Git 分支和首次提交。新版项目运行时及接入方式见[项目业务引擎](docs/agent-devdesk/business-engine.md)。
 
@@ -32,10 +32,11 @@ Agent-Devdesk 是面向软件开发任务的本地桌面工作台。你可以在
 
 ## 开发启动
 
-准备 Node.js 24、pnpm 10、Git 和 Tauri 2 桌面构建所需的系统工具。
+准备 Node.js 24、pnpm 10、Git 和 Tauri 2 桌面构建所需的系统工具。[本地脱敏](docs/agent-devdesk/local-privacy.md)、服务测试和桌面打包还需要 Python 3.12。首次开发运行一次 `pnpm setup:privacy`，优先使用下载目录中的两个 3.8.0 模型包。
 
 ```sh
 pnpm install --frozen-lockfile
+pnpm setup:privacy
 pnpm dev:desktop
 ```
 

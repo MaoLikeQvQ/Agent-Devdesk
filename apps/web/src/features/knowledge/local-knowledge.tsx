@@ -4,6 +4,7 @@ import { ArrowLeft, ArrowUp, BookOpen, Settings2 } from 'lucide-react'
 import * as React from 'react'
 import { api } from '../../shared/api/client'
 import { copy } from '../../shared/i18n/zh-CN'
+import { t as labels } from '../runtime/knowledge/zh-CN'
 import { localQuestions, type LocalState } from './local-question'
 
 const t = copy.localKnowledge
@@ -14,7 +15,7 @@ function Evidence({ items }: { items: LocalCitation[] }) {
     {items.map(item => <figure key={item.key}>
       <figcaption>
         <strong>{item.owner} · {item.title}</strong>
-        <div><code>{item.entryId}</code> · {t.version(item.version)} · {item.source}</div>
+        <div><code>{item.entryId}</code> · {t.version(item.version)} · {labels.citationSource(item.source)}</div>
       </figcaption>
       <blockquote>{item.quote}</blockquote>
     </figure>)}

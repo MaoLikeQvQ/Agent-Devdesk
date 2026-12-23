@@ -5,6 +5,7 @@ import {
   knowledgeMutationSchema,
   knowledgeDocumentSchema,
   knowledgeSearchSchema,
+  workReviewSchema,
 } from "@agent-devdesk/contracts/engine/knowledge.js";
 import { AppError } from "./store.js";
 import type { KnowledgeService } from "./knowledge.js";
@@ -45,9 +46,23 @@ export function registerKnowledgeRoutes(app: FastifyInstance, workspace?: (id: s
   app.post("/knowledge/settings", async (request) => {
     const knowledge = service(request);
     const settings = knowledgeSettingsSchema.parse(request.body);
-    if (workspace && !scope(request) && settings.shareChecks) throw restricted();
+    if (workspace && !scope(request) && (settings.shareChecks || settings.reviewWork)) throw restricted();
     knowledge.configure(settings);
     return knowledge.status();
+  });
+  app.post("/knowledge/review", async (request, reply) => {
+    if (workspace && !scope(request)) throw restricted();
+    const input = workReviewSchema.parse(request.body);
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    const release = request.projectLease?.onStop(cancel);
+    reply.raw.once("close", cancel);
+    try {
+      return await service(request).review(workspace ? "workspace" : "engine", input, controller.signal);
+    } finally {
+      release?.();
+      reply.raw.off("close", cancel);
+    }
   });
   app.post("/knowledge/documents", async (request) => {
     const knowledge = service(request);

@@ -16,7 +16,8 @@ import { sidebarSessions } from './session-navigation'
 
 type SidebarSession = ChatSession | RecentEngineSession
 
-export function ProjectSidebar({ projects, sessions, recentSessions, openEngineSession, busySessionIds, addProject, addProjectSession, openProject, activePaths: _activePaths, openSkills, openKnowledge, openLogs, openProjectSettings, footer, onChoose }: {
+export function ProjectSidebar({ ready, projects, sessions, recentSessions, openEngineSession, busySessionIds, addProject, addProjectSession, openProject, activePaths: _activePaths, openSkills, openKnowledge, openLogs, openProjectSettings, footer, onChoose }: {
+  ready: boolean
   projects: Project[]
   sessions: ChatSession[]
   recentSessions: RecentSession[]
@@ -138,6 +139,7 @@ export function ProjectSidebar({ projects, sessions, recentSessions, openEngineS
   }
 
   useEffect(() => {
+    if (!ready) return
     function focusSearch(event: KeyboardEvent) {
       if (event.defaultPrevented || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'k') return
       if (!sidebar.current?.getClientRects().length || sidebar.current.closest('[aria-hidden=true]')) return
@@ -152,7 +154,7 @@ export function ProjectSidebar({ projects, sessions, recentSessions, openEngineS
     }
     window.addEventListener('keydown', focusSearch)
     return () => window.removeEventListener('keydown', focusSearch)
-  }, [])
+  }, [ready])
 
   useEffect(() => {
     if (searchOpen) searchInput.current?.focus()
@@ -162,7 +164,7 @@ export function ProjectSidebar({ projects, sessions, recentSessions, openEngineS
     <header className="sidebar-brand">
       <DropdownMenu.Root>
         <DropdownMenu.Trigger>
-          <Button type="button" variant="ghost" className="sidebar-row sidebar-switcher" title={current?.path ?? copy.allProjects}>
+          <Button type="button" variant="ghost" className="sidebar-row sidebar-switcher" disabled={!ready} title={current?.path ?? copy.allProjects}>
             <span>{copy.app}</span><ChevronDown size={14} />
           </Button>
         </DropdownMenu.Trigger>
@@ -178,7 +180,7 @@ export function ProjectSidebar({ projects, sessions, recentSessions, openEngineS
         </DropdownMenu.Content>
       </DropdownMenu.Root>
       <Tooltip content={copy.searchWorkspace}><IconButton ref={searchToggle} type="button" variant="ghost" size="1" className="sidebar-search-toggle"
-          aria-label={copy.searchWorkspace} aria-expanded={searchOpen} aria-keyshortcuts="Meta+K Control+K"
+          aria-label={copy.searchWorkspace} disabled={!ready} aria-expanded={searchOpen} aria-keyshortcuts="Meta+K Control+K"
           onClick={() => {
             if (searchOpen) closeSearch()
             else {
@@ -188,7 +190,7 @@ export function ProjectSidebar({ projects, sessions, recentSessions, openEngineS
           }}>{searchOpen ? <X size={17} /> : <Search size={17} />}</IconButton></Tooltip>
     </header>
     <nav className="sidebar-actions" aria-label={copy.navigation}>
-      <Button variant="ghost" className="sidebar-row" onClick={() => addProjectSession(null)}><SquarePen size={16} /><span>{copy.newSession}</span></Button>
+      <Button variant="ghost" className="sidebar-row" disabled={!ready} onClick={() => addProjectSession(null)}><SquarePen size={16} /><span>{copy.newSession}</span></Button>
       <Button variant="ghost" className="sidebar-row" aria-current={view === 'workspace' && !sessionId && !current ? 'page' : undefined}
         onClick={() => chooseProject(null)}>
         <House size={16} /><span>{copy.home}</span>
@@ -197,7 +199,7 @@ export function ProjectSidebar({ projects, sessions, recentSessions, openEngineS
         onClick={() => { openSkills(); onChoose?.() }}><Boxes size={16} /><span>{copy.skills}</span></Button>
       <Button variant="ghost" className="sidebar-row" aria-label={copy.knowledgeBase} aria-current={view === 'knowledge' ? 'page' : undefined}
         onClick={() => { openKnowledge(); onChoose?.() }}><BookOpen size={16} /><span>{copy.knowledgeBase}</span></Button>
-      <RequestLogLink active={view === 'requestLogs'} open={() => { openLogs(); onChoose?.() }} />
+      {ready && <RequestLogLink active={view === 'requestLogs'} open={() => { openLogs(); onChoose?.() }} />}
     </nav>
     <nav className="sidebar-projects" aria-label={copy.projectsAndSessions}>
       <div className="sidebar-section-heading">
@@ -208,7 +210,7 @@ export function ProjectSidebar({ projects, sessions, recentSessions, openEngineS
             {anyOpen ? <ChevronsDownUp size={15} /> : <ChevronsUpDown size={15} />}
           </IconButton>
         </Tooltip>}
-        <Tooltip content={copy.addProject}><IconButton type="button" variant="ghost" aria-label={copy.addProject}
+        <Tooltip content={copy.addProject}><IconButton type="button" variant="ghost" disabled={!ready} aria-label={copy.addProject}
           aria-keyshortcuts={desktop.available() ? 'Meta+O Control+O' : undefined} onClick={addProject}><FolderPlus size={16} /></IconButton></Tooltip>
       </div>
       {searchOpen && <TextField.Root ref={searchInput} type="search" size="2" aria-label={copy.searchWorkspace} placeholder={copy.searchWorkspace}
@@ -269,9 +271,9 @@ export function ProjectSidebar({ projects, sessions, recentSessions, openEngineS
             </AnimatePresence>
           </section>
         })}
-        {!groups.length && !needle && <p className="sidebar-empty">{copy.noProjects}</p>}
-        {!groups.length && !recent.length && needle && <p className="sidebar-empty">{copy.emptyWorkspaceSearch}</p>}
-        {(!needle || recent.length > 0) && <section className="sidebar-recent" aria-label={copy.recentSessions}>
+        {ready && !projects.length && !needle && <p className="sidebar-empty">{copy.noProjects}</p>}
+        {ready && !groups.length && !recent.length && needle && <p className="sidebar-empty">{copy.emptyWorkspaceSearch}</p>}
+        {ready && (!needle || recent.length > 0) && <section className="sidebar-recent" aria-label={copy.recentSessions}>
           <h2>
             <Button type="button" variant="ghost" className="sidebar-row sidebar-recent-toggle"
               aria-expanded={showRecent} aria-controls={prefix + 'recent'}

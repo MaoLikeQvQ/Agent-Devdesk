@@ -3,10 +3,11 @@ export const privacyCopy = {
   source: '待检查文本', paste: '粘贴中英文文本或配置，可附上分析要求', load: '导入文本', replace: '用文件替换',
   invalidFile: '请选择不超过 32,000 字符的 UTF-8 纯文本或配置文件。', tooLong: '请将文本缩减至 32,000 字符以内。',
   env: '按环境变量保护', terms: '禁止外发的词（仅本次）', termHint: '每行一个，最多 20 个，每个不超过 120 字符',
+  checkingEntities: '本机检查中，首次加载模型可能需要约一分钟。',
   preview: '本地检查', checking: '检查中…', safeText: '待发送副本', copy: '复制副本', edit: '返回修改',
-  hide: '隐藏所选内容', selectionHint: '选中漏检文本即可隐藏全部相同内容。返回修改后清除手动隐藏。',
+  hide: '隐藏所选内容', selectionHint: '请核对中英文姓名、机构和地址。选中漏检文本可隐藏全部相同内容。返回修改后清除手动隐藏。',
   invalidSelection: '请在副本中选取不含脱敏标记的文字，每项最多 240 字符。', maskLimit: '手动隐藏最多支持 20 项。',
-  unsupported: '未找到可用模型，可以复制副本。', destination: '接收方', analyze: '确认发送并分析', sending: '分析中…',
+  unsupported: '未配置可用的对话模型，仍可复制副本。', destination: '接收方', analyze: '确认发送并分析', sending: '分析中…',
   single: '单轮分析仅发送此副本，不带历史消息，不调用工具。自动识别可能漏检。',
   unchanged: '未识别到敏感项，副本与原文相同。', blocked: '已阻止发送。请移除受限内容后重试。',
   failed: '检查未完成，请重新进行本地检查。', timeout: '操作超时，请重新检查。', result: '模型回复',
@@ -15,7 +16,7 @@ export const privacyCopy = {
   reasons: {
     PRIVATE_KEY: '检测到私钥，已阻止发送。', POLICY: '包含禁止外发的词，已阻止发送。',
     INVALID_REFERENCE: '存在无效的脱敏标记，请移除后重试。', INVALID_CONFIG: '无法安全解析配置，已阻止发送。',
-    CREDENTIAL: '包含受限凭据，已阻止发送。', DETECTION_FAILED: '检测不可用，已阻止发送。',
+    CREDENTIAL: '包含受限凭据，已阻止发送。', DETECTION_FAILED: '本机检查未完成，已阻止发送。请重试或检查双语模型是否安装完整。',
   } as Record<string, string>,
   types: {
     IP_ADDRESS: 'IP 地址', MANUAL: '手动隐藏', PERSON: '姓名', ORG: '机构', ADDRESS: '地址', PHONE: '电话', EMAIL: '邮箱', ID_NUMBER: '证件',

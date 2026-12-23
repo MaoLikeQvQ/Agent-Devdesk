@@ -29,7 +29,7 @@ function fixture() {
   const save = vi.fn<LearningHooks["save"]>();
   const extract = vi.fn<LearningHooks["extract"]>().mockResolvedValue([]);
   const summarize = vi.fn<LearningHooks["summarize"]>().mockResolvedValue(undefined);
-  const hooks: LearningHooks = { settings: () => settings, usedTokens: () => 0, save, extract, summarize };
+  const hooks: LearningHooks = { settings: () => settings, usedTokens: () => 0, save, extract, summarize, delivered: vi.fn() };
   cleanup.push(() => {
     store.close();
     db.close();

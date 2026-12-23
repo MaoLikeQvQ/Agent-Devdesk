@@ -38,14 +38,14 @@ export function Loading({ label = copy.loading }: { label?: string }) {
   return <div className="inline-state" role="status"><LoaderCircle className="spinner" size={17} />{label}</div>
 }
 
-export function ErrorBox({ error, retry }: { error: unknown; retry?: () => void }) {
+export function ErrorBox({ error, retry, retryLabel = copy.retry }: { error: unknown; retry?: () => void; retryLabel?: string }) {
   if (!error) return null
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : copy.genericError
   return (
     <div className="error-box" role="alert">
       <CircleAlert size={17} aria-hidden="true" />
       <span>{message}</span>
-      {retry && <Button type="button" variant="outline" className="button button-small" onClick={retry}>{copy.retry}</Button>}
+      {retry && <Button type="button" variant="outline" className="button button-small" onClick={retry}>{retryLabel}</Button>}
     </div>
   )
 }

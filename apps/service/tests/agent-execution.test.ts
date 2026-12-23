@@ -140,7 +140,7 @@ it("binds direct edits to the active Main input, changing modes without recreati
     anthropicToolResponse("session_create", { path: "view.css", content: ".arrow { opacity: 0; }" }),
     anthropicTextResponse("已创建"),
     anthropicToolResponse("session_edit", { path: "view.css", oldText: "0;", newText: "1;" }),
-    anthropicTextResponse("已修改"),
+    anthropicTextResponse("箭头被透明度隐藏，将透明度恢复为 1 后可见。"),
   ];
   const f = await fixture((_body, response) => {
     response.writeHead(200, { "Content-Type": "text/event-stream" });
@@ -161,13 +161,20 @@ it("binds direct edits to the active Main input, changing modes without recreati
     await waitFor(() => !f.runtime.snapshot().busySessionIds.includes(session.id), 15000);
     expect(edits().runs[0]).toMatchObject({ messageId: sent.json().message.id, status: "completed" });
     expect((await f.request(base + "/edits", { action: "mode", mode: "full" })).statusCode).toBe(200);
+    const learning = f.runtime.knowledge;
+    learning.configure({ ...learning.status().settings, enabled: true, recall: true, reviewWork: true });
+    const reviews = () => learning.search({ q: "", view: "experience" }).hits;
     await f.request(base + "/messages", { content: "显示箭头" });
     await waitFor(() => !f.runtime.snapshot().busySessionIds.includes(session.id), 15000);
     expect(await readFile(file, "utf8")).toContain("opacity: 1");
     expect(edits().runs).toHaveLength(2);
+    await expect.poll(reviews, { timeout: 5000 }).toHaveLength(1);
+    expect(reviews()[0]).toMatchObject({ title: "显示箭头", roles: ["main"], outcome: "unknown" });
+    expect(reviews()[0].content).toContain("透明度恢复为 1");
     expect(f.store.listTasks()).toHaveLength(0);
     expect((await f.request(base + "/edits", { action: "undo", runId: edits().runs[1].id, path: "view.css" })).statusCode).toBe(200);
     expect(await readFile(file, "utf8")).toContain("opacity: 0");
+    expect(reviews()).toEqual([]);
   } finally { await f.close(); }
 }, 50000);
 

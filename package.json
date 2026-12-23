@@ -6,6 +6,7 @@
   "packageManager": "pnpm@10.29.2",
   "engines": { "node": ">=24" },
   "scripts": {
+    "setup:privacy": "node scripts/setup-privacy.mjs",
     "dev": "pnpm --parallel --filter @agent-devdesk/service --filter @agent-devdesk/web dev",
     "dev:desktop": "pnpm --filter @agent-devdesk/desktop tauri dev",
     "build": "pnpm -r build",

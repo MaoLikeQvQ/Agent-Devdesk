@@ -71,6 +71,7 @@ export type AgentInput = {
   runtime?: ProjectRuntime;
   extraTools?: ToolDefinition[];
   workerShell?: boolean;
+  workspaceWorker?: boolean;
   assertWritable?: () => void;
   delegateWorkers?: (workers: unknown, background?: boolean) => Promise<unknown>;
   onSteerReady?: (steer: (context: AgentContext) => Promise<void>) => void;
@@ -368,7 +369,7 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
         return expected;
       })),
       loadHarness(input.writePaths && input.role !== 'worker' ? [] : input.extensionPaths, input.packageDir ?? agentDir, signal),
-      projectInstructions(input.sourceProject ?? cwd),
+      input.workspaceWorker ? [] : projectInstructions(input.sourceProject ?? cwd),
     ]);
     const skillRoots = new Set<string>();
     const stage = input.proposalDir ? 'propose' : reviewScope ? 'explore' : undefined;
@@ -461,7 +462,7 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
         return { content: [{ type: "text", text: JSON.stringify(team) }], details: {} };
       },
     });
-    const submission = input.role === 'worker' ? new WorkerSubmission() : undefined;
+    const submission = input.role === 'worker' && !input.workspaceWorker ? new WorkerSubmission() : undefined;
     if (submission) {
       tools.push(submission.tool.name);
       customTools.push(submission.tool);
@@ -566,7 +567,7 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
       for (const skill of activeBuiltinSkills) skillRoots.add(skill.dir);
       signal.throwIfAborted();
 
-      const sessionManager = input.resumeSessionFile
+      const sessionManager = input.workspaceWorker ? SessionManager.inMemory(cwd) : input.resumeSessionFile
         ? SessionManager.open(input.resumeSessionFile, input.sessionDir, cwd)
         : SessionManager.create(cwd, input.sessionDir);
       const file = sessionManager.getSessionFile();
@@ -690,7 +691,7 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
       if (actor.file) input.onSessionFile?.(actor.file);
       let aborting: Promise<void> | undefined;
       const abort = () => { aborting ??= session.abort(); };
-      const recorder = new ActivityRecorder(cwd, input.model.apiKey, resourceLoader.getSkills().skills, input.commands);
+      const recorder = new ActivityRecorder(cwd, input.model.apiKey, resourceLoader.getSkills().skills, input.commands, input.role === 'main');
       const unsubscribe = session.subscribe(observeEvents(emit, secret, cwd, recorder, signal, input.onModelProgress));
       signal.addEventListener('abort', abort, { once: true });
       try {

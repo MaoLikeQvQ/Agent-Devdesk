@@ -19,6 +19,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { packPrivacy } from "./pack-privacy.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const service = join(root, "apps", "service");
@@ -89,10 +90,11 @@ function deployService(temporary) {
   renameSync(helper + ".private", helper);
   accessSync(join(modules, "@earendil-works/pi-coding-agent/dist/bundle/cli.js"));
   copyFileSync(join(root, "apps/web/src/features/terminal/NOTICE-Terminal.md"), join(deployment, "NOTICE-Terminal.md"));
-  for (const file of ["package.json", "NOTICE-BuiltinSkills.md", "NOTICE-Compute.md", "NOTICE-Pi.md"]) {
+  for (const file of ["package.json", "NOTICE-BuiltinSkills.md", "NOTICE-Compute.md", "NOTICE-Pi.md", "NOTICE-Privacy.md"]) {
     copyFileSync(join(service, file), join(deployment, file));
   }
   cpSync(join(service, "dist"), join(deployment, "dist"), { recursive: true });
+  packPrivacy(service, temporary, deployment);
   return deployment;
 }
 

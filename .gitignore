@@ -14,3 +14,4 @@ playwright-report/
 apps/desktop/src-tauri/binaries/
 apps/desktop/src-tauri/resources/sidecar/
 apps/desktop/src-tauri/resources/*.tar.gz
+/apps/service/.privacy-venv/

@@ -11,6 +11,7 @@ import { ProjectManager, ProjectTabs, projectUrl } from '../runtime/views/projec
 import { SkillLibrary } from '../runtime/settings/skills'
 import { runtime as labels, work } from '../runtime/zh-CN'
 import { ApiError, api } from '../../shared/api/client'
+import { WorkbenchStartupError } from '../../shared/api/startup-connection'
 import { useTaskEvents } from '../../shared/api/task-events'
 import { activeStatuses } from '../../shared/api/types'
 import { copy } from '../../shared/i18n/zh-CN'
@@ -89,9 +90,38 @@ export function Workbench() {
     setStopped(false)
     if (!desktop.available()) history.replaceState(null, '', projectUrl(next.workspaceId))
   }
+  const [loadingSnapshot, setLoadingSnapshot] = useState(false)
+  const retrying = useRef(false)
+  const hasSnapshot = client.getQueryData(['snapshot']) !== undefined
+  const snapshot = useQuery({
+    queryKey: ['snapshot'],
+    queryFn: ({ signal }) => client.getQueryData(['snapshot'])
+      ? api.snapshot(signal) : api.startupSnapshot(signal, () => setLoadingSnapshot(true)),
+    // A local service does not require an Internet connection. A failed first
+    // load waits for an explicit retry; normal polling resumes after success.
+    networkMode: hasSnapshot ? 'online' : 'always',
+    retry: hasSnapshot ? 1 : false, retryOnMount: hasSnapshot, refetchOnReconnect: hasSnapshot,
+    refetchInterval: ({ state: { data } }) => !data ? false
+      : data.busySessionIds?.length || data.tasks.some(task => activeStatuses.includes(task.status)) ? 1900 : 6500,
+  })
+  useTaskEvents(snapshot.isSuccess)
+  const model = snapshot.data
+  const ready = !!model
+  const reconnect = async () => {
+    if (retrying.current) return
+    retrying.current = true
+    setLoadingSnapshot(false)
+    api.resetConnection()
+    try { await snapshot.refetch() } finally { retrying.current = false }
+  }
+  const startupLabel = desktop.available() && !loadingSnapshot ? copy.connecting : copy.startupSnapshotLoading
+  const startupState = !snapshot.error ? <Loading label={startupLabel} />
+    : snapshot.error instanceof WorkbenchStartupError && snapshot.error.phase === 'connection'
+      ? <ErrorBox error={copy.startupReopen(snapshot.error.message)} />
+      : <ErrorBox error={snapshot.error} retry={() => void reconnect()} retryLabel={copy.refresh} />
   const runtimes = useQuery({
     queryKey: ['project-runtimes'], queryFn: ({ signal }) => api.engine.projects(signal),
-    refetchInterval: 12000,
+    enabled: ready, refetchInterval: 12000,
   })
   const activePaths = new Set(runtimes.data?.filter(item => item.runtimeId).map(item => item.path))
   const enter = useMutation({
@@ -144,13 +174,6 @@ export function Workbench() {
     void snapshot.refetch()
   }
   const [compact, setCompact] = useState(() => window.innerWidth <= 700)
-  const snapshot = useQuery({
-    queryKey: ['snapshot'],
-    queryFn: ({ signal }) => api.snapshot(signal),
-    refetchInterval: (query) => query.state.data?.busySessionIds?.length || query.state.data?.tasks.some((task) => activeStatuses.includes(task.status)) ? 1900 : 6500,
-  })
-  useTaskEvents(snapshot.isSuccess)
-  const model = snapshot.data
   useEffect(() => {
     if (!model) return
     const current = useUi.getState()
@@ -237,6 +260,9 @@ export function Workbench() {
   const logsView = ui.view === 'requestLogs'
   const fullPageView = skillsView || knowledgeView || logsView
   const status = snapshot.isError ? 'offline' : snapshot.isPending ? 'connecting' : 'online'
+  const serviceLabel = status === 'connecting' ? startupLabel
+    : !ready && snapshot.error instanceof WorkbenchStartupError && snapshot.error.phase === 'snapshot'
+      ? snapshot.error.message : copy[status]
   const panelToggle = useRef<HTMLButtonElement>(null)
   const boardHeading = useRef<HTMLHeadingElement>(null)
   const addProject = useCallback(() => { setSidebarOpen(false); setNativeDrop(undefined); setProjectFormOpen(true) }, [])
@@ -260,7 +286,7 @@ export function Workbench() {
     return () => query.removeEventListener('change', update)
   }, [])
   useEffect(() => {
-    if (!desktop.available()) return
+    if (!ready || !desktop.available()) return
     let active = true
     const listening = desktop.onFolderDrop((event) => {
       if (!active) return
@@ -299,7 +325,7 @@ export function Workbench() {
       window.removeEventListener('keydown', handleOpen)
       void listening.then((unlisten) => unlisten?.())
     }
-  }, [addProject, projectFormOpen, openSettings, sidebarOpen, destination])
+  }, [ready, addProject, projectFormOpen, openSettings, sidebarOpen, destination])
   const create = useMutation({
     mutationFn: api.createSession,
     onSuccess: async next => {
@@ -360,7 +386,7 @@ export function Workbench() {
   </Tooltip>
   const sidebarFooter = <footer className="sidebar-footer">
     <Button type="button" variant="ghost" className="sidebar-row" aria-keyshortcuts={desktop.available() ? 'Meta+, Control+,' : undefined} onClick={() => openSettings()}><Settings2 size={17} /><span>{copy.settings}</span></Button>
-    <span className={'service-status service-' + status} aria-label={copy[status]} title={copy[status]} role="status" />
+    <span className={'service-status service-' + status} aria-label={serviceLabel} title={serviceLabel} role="status" />
     <Tooltip content={theme === 'dark' ? copy.lightTheme : copy.darkTheme}>
       <AnimatedButton type="button" className="animated-icon-button" tapScale={0.94} aria-label={theme === 'dark' ? copy.lightTheme : copy.darkTheme} onClick={toggle}>
         <SunMoon size={19} aria-hidden="true" animateOnHover={!reduceMotion} />
@@ -368,6 +394,7 @@ export function Workbench() {
     </Tooltip>
   </footer>
   const sidebarProps = {
+    ready,
     recentSessions: model?.recentSessions ?? [],
     openEngineSession: (item: RecentEngineSession) => openProject(item.projectId, { recent: item }),
     projects, sessions: mainSessions.filter(item => item.projectId === null
@@ -411,9 +438,7 @@ export function Workbench() {
         {(compact || !sidebarVisible) && <header className="workspace-header settings-shell-header" data-tauri-drag-region={desktop.dragRegion}>
           {sidebarToggle}<Button variant="ghost" color="gray" onClick={backToWorkspace}>{copy.settingsBack}</Button>
         </header>}
-        {model ? <Settings snapshot={model} theme={theme} toggleTheme={toggle} /> : snapshot.isError
-          ? <ErrorBox error={snapshot.error} retry={() => void snapshot.refetch()} />
-          : <Loading label={copy.connecting} />}
+        {model ? <Settings snapshot={model} theme={theme} toggleTheme={toggle} /> : startupState}
       </main>}
       <div hidden={settings} className={'work-area' + (panelOpen && !fullPageView ? ' with-board' : '')}>
         <main className="workspace" data-session={!!session && !fullPageView}>
@@ -433,8 +458,8 @@ export function Workbench() {
                     : <><FolderClosed size={15} /><span>{project?.name ?? copy.allProjects}</span></>}
                 </Button>
                 <div className="workspace-controls">
-                  {!session && <Button variant="soft" size="1" onClick={()=>showManager(true)}>{work.projects}</Button>}
-                  {!session && <Button variant="soft" size="1" onClick={()=>showLibrary(true)}>{work.library}</Button>}
+                  {ready && !session && <Button variant="soft" size="1" onClick={()=>showManager(true)}>{work.projects}</Button>}
+                  {ready && !session && <Button variant="soft" size="1" onClick={()=>showLibrary(true)}>{work.library}</Button>}
                   {session?.projectId && <div className="workspace-side-group" role="group" aria-label={copy.board}>
                     <Tooltip content={sidePanel === 'board' ? copy.closeBoard : copy.openBoard}>
                       <IconButton type="button" variant="ghost" aria-label={sidePanel === 'board' ? copy.closeBoard : copy.openBoard}
@@ -467,8 +492,8 @@ export function Workbench() {
           </header>
           <div className="workspace-content">
             <ErrorBox error={create.error} />
-            {snapshot.isPending && <Loading label={copy.connecting} />}
-            {snapshot.isError && <ErrorBox error={snapshot.error} retry={() => void snapshot.refetch()} />}
+            {!ready && !settings && startupState}
+            {ready && snapshot.isError && <ErrorBox error={snapshot.error} retry={() => void snapshot.refetch()} />}
             {model && (skillsView
               ? <SkillsPage skills={model.skills} projects={projects} />
               : knowledgeView

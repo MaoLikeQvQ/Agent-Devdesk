@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setTimeout as wait } from "node:timers/promises";
+import { teach } from "./learning-fixture.js";
 import type { Role } from "@agent-devdesk/contracts/engine/contracts.js";
 import type { KnowledgeHit } from "@agent-devdesk/contracts/engine/knowledge.js";
 import { loadSettings, serverConfig } from "../src/engine/config.js";
@@ -26,26 +26,6 @@ function matches(a: Evidence, b: Evidence) {
 
 function labels(entries: Evidence[]) {
   return entries.map(e => `v${e.version} ${e.content}`);
-}
-
-async function teach(runtime: Runtime, store: Store, messages: string[]) {
-  for (const text of messages) {
-    const session = store.createSession("Main");
-    const user = store.message(session.id, "user", text);
-    store.message(session.id, "assistant", "收到", { anchorUserMessageId: user.id });
-  }
-  // The queue can be empty before the collector has observed the new events.
-  const target = store.lastSeq;
-  const knowledge = runtime.knowledge;
-  const cursor = knowledge.index.db.prepare("SELECT afterSeq FROM learning_cursor").pluck();
-  const deadline = Date.now() + 10_000;
-  while (Date.now() < deadline) {
-    const state = knowledge.status();
-    if (state.failed || state.error) throw new Error(state.error ?? "学习作业失败");
-    if (Number(cursor.get()) >= target && !state.running && !state.pending) return;
-    await wait(25);
-  }
-  throw new Error("学习队列未完成，无法评估自动选取");
 }
 
 function compare(runtime: Runtime, stage: string, probes: Probe[]) {

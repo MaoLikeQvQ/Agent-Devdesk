@@ -1,4 +1,14 @@
 export const editCopy = {
+  workspace: '本会话工作区',
+  workspaceOptions: {
+    shared: { label: '共享', title: '共享当前分支', hint: '直接在项目目录协作，沿用本会话的操作权限。' },
+    isolated: { label: '隔离', title: '隔离任务', hint: '先审阅提案，确认后在独立工作区实施。' },
+  },
+  workspaceUnavailable: '工作区切换未生效，请刷新后重试。',
+  verification: { current: '本轮文件与检查通过时一致', stale: '检查已过期，请重新验证', unchecked: '尚无有效检查' },
+  workspaceRun: '本轮工作区',
+  workerStatus: { running: '进行中', completed: '已完成', failed: '失败', interrupted: '已中断' },
+  workers: (n: number) => '分工 · ' + n + ' 项',
   runDiff: '本轮修改', sessionDiff: '会话累计变更',
   status: { running: '正在修改', completed: '本轮修改', proposed: '已提交范围', stopped: '已停止', failed: '修改未完成', interrupted: '修改中断' },
   count: (n: number) => ' · ' + n + ' 个文件',
@@ -14,7 +24,7 @@ export const editCopy = {
   undoTitle: '撤销修改？', confirm: '确认撤销', undone: '已撤销',
   undoHint: '这些文件将恢复到本轮修改前的内容。本轮新建的文件会被移除。文件如有后续变更，将停止撤销以免覆盖。',
   resume: '继续修改', resumePrompt: '继续上次未完成的修改，先核对已有变更与验证记录。',
-  convert: '转为任务', convertTitle: '转为正式任务？', convertAction: '发送请求',
-  convertHint: 'Main 会先提交开发范围供你确认。已有修改保留在项目目录，未提交的内容不会自动带入任务工作区。',
-  convertPrompt: '请把当前开发内容转为正式任务，先提交开发范围供我确认。保留项目目录中的已有修改，列出未提交变更和验证记录，不要自动把未提交的内容带入任务工作区。',
+  convert: '转为隔离任务', convertTitle: '转为隔离任务？', convertAction: '切换并请求提案',
+  convertHint: '本会话将切换到隔离模式，先提交开发范围供你确认。已有修改保留在项目目录，未提交的内容不会自动带入独立工作区。',
+  convertPrompt: '请把当前开发内容转为隔离的正式任务，先提交开发范围供我确认。保留项目目录中的已有修改，列出未提交变更和验证记录，不要自动把未提交的内容带入任务工作区。',
 }

@@ -3,6 +3,20 @@ import { traceCopy as t } from './trace-zh-CN'
 
 type Group = CompactionTrace | { kind: 'tools'; id: string; items: ToolTrace[] }
 
+// Missing fields in old traces carry no evidence of the SDK's default scope.
+export function fileToolTarget(item: ToolTrace) {
+  const hidden = item.hiddenFields ?? []
+  const path = item.path === '.' ? t.projectRoot : item.path || (hidden.includes('path') ? t.hidden : undefined)
+  if (item.name === 'read') return path ?? t.missing
+  if (!['grep', 'find', 'ls'].includes(item.name)) return ''
+  const scope = item.scope === 'default' ? t.defaultScope : item.name === 'ls' ? t.directory : t.scope
+  const query = item.name === 'find' ? t.pattern : t.search
+  const pattern = item.pattern ? '“' + item.pattern + '”' : hidden.includes('pattern') ? t.hidden : undefined
+  const glob = item.glob || (hidden.includes('glob') ? t.hidden : undefined)
+  return [pattern && query + ' ' + pattern, path && scope + ' ' + path, glob && t.filter + ' ' + glob]
+    .filter(Boolean).join(' · ') || t.missing
+}
+
 function category(name: string) {
   switch (name) {
     case 'bash': case 'run_check': return 'command'

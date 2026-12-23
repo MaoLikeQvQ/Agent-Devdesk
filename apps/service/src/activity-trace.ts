@@ -1,8 +1,9 @@
 import { commandResult, type CommandScope, type LocalCommands } from "./local-commands.js";
 import { randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { isAbsolute, relative, sep } from "node:path";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
-import type { CompactionTrace, ToolTrace } from "@agent-devdesk/contracts/engine/trace.js";
+import { isCollaborationTool, type CompactionTrace, type ToolTrace } from "@agent-devdesk/contracts/engine/trace.js";
 import { isBrowserAction } from "@agent-devdesk/contracts/engine/browser.js";
 import { sdkToolPath, toolText } from "./engine/activity.js";
 import { sensitive } from "./engine/knowledge-events.js";
@@ -13,6 +14,37 @@ type Start = Extract<AgentSessionEvent, { type: "tool_execution_start" }>;
 type End = Extract<AgentSessionEvent, { type: "tool_execution_end" }>;
 type Compact = Extract<AgentSessionEvent, { type: "compaction_start" | "compaction_end" }>;
 const searches = new Set(["find", "ls", "grep"]);
+// Extension identifiers are supplied by third parties. Keep stable, public
+// names for built-in tools without putting provider-specific names in history.
+const publicTools = new Set([
+  "read", "grep", "ls", "find", "write", "edit", "bash", "run_check", "session_edit", "session_create", "session_check",
+  "browser", "web_search", "web_fetch", "tool_search", "codemode", "media_catalog", "generate_image", "edit_image", "generate_gif",
+  "start_project", "stop_project", "inspect_project", "delegate_workspace_worker", "inspect_openspec", "review_task_scope",
+  "search_knowledge", "read_knowledge", "report_knowledge_use", "search_memory", "read_memory", "propose_memory",
+  "propose_task", "propose_small_task", "prepare_task_plan", "dismiss_task_proposal", "propose_change", "apply_confirmed_change",
+  "request_project_preview", "publish_preview", "prepare_prototype", "send_message", "ask_user", "read_scope",
+  "list_tasks", "get_task", "set_task_tags", "pause_task", "resume_task", "delete_task", "restore_task", "purge_task", "task_chat_feedback",
+]);
+export function publicMainTool(name: string) {
+  return publicTools.has(name) || isCollaborationTool(name) ? name : "other";
+}
+
+function localPath(root: string, target: string) {
+  const path = relative(root, target) || ".";
+  if (isAbsolute(path) || path.split(sep).some(part => /^(?:\.\.|\.git|\.agent-devdesk|\.pidone)$/i.test(part))) return;
+  return path.split(sep).join("/");
+}
+
+function safeValue(value: string, query = false) {
+  const inspected = value.replace(/(?:%2f|\\x2f|\\u002f|\\\/)/gi, "/").replace(/%5c/gi, "\\");
+  // Retain relative patterns such as src/**/*.ts. Also inspect paths embedded
+  // in regexes and assignments, not only absolute strings in the first column.
+  if (query && /\/(?:Users|home|private|tmp|var|etc|root|mnt|Volumes|opt|run|dev|proc|sys|Library|Applications)(?:\/|\b)/i.test(inspected))
+    return false;
+  return !/(?:^|[\s"'=:(\[{,;|^!])\/|[a-z]:[\\/]|\\\\|~[\\/]|(?:^|[\\/])\.\.[\\/]/i.test(inspected)
+    && !/\b(?:basic\s+\S|(?:sk[-_]|npm_|hf_|AIza)[\w-]{8,})/i.test(inspected)
+    && !scanRules({ source: "model", text: inspected }).length;
+}
 const elapsed = (start: number) => Math.max(0, Math.round(performance.now() - start));
 const natural = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
@@ -66,7 +98,8 @@ export class ActivityRecorder {
   private tools = new Map<string, { trace: ToolTrace; start: number; local?: ReturnType<LocalCommands["start"]> }>();
   private compression?: { id: string; start: number };
 
-  constructor(private cwd: string, private secret?: string, private skills: Skill[] = [], private commands?: CommandScope) {}
+  constructor(private cwd: string, private secret?: string, private skills: Skill[] = [], private commands?: CommandScope,
+    private main = true) {}
 
   private visible(value: unknown, max = 240): value is string {
     return typeof value === "string" && value.length > 0 && value.length <= max &&
@@ -75,7 +108,8 @@ export class ActivityRecorder {
   }
 
   start(event: Start, hidden = false) {
-    const tool = this.visible(event.toolName, 128) && /^[\w.-]+$/.test(event.toolName) ? event.toolName : "other";
+    const tool = this.main ? publicMainTool(event.toolName)
+      : this.visible(event.toolName, 128) && /^[\w.-]+$/.test(event.toolName) ? event.toolName : "other";
     const name = tool === "session_edit" ? "edit" : tool === "session_create" ? "write" : tool === "session_check" ? "run_check" : tool;
     const trace: ToolTrace = { id: randomUUID(), kind: "tool", status: "running", name };
     const call = { trace, start: performance.now() };
@@ -114,21 +148,35 @@ export class ActivityRecorder {
       return trace;
     }
     if (!searches.has(name) && !["read", "edit", "write"].includes(name)) return trace;
-    const path = sdkToolPath(this.cwd, args.path ?? args.file_path ?? (searches.has(name) ? "." : undefined));
-    if (!path) return trace;
-    const skill = this.skills.find(item => item.filePath === path);
+    const search = searches.has(name);
+    const requested = args.path === undefined ? args.file_path : args.path;
+    if (search) trace.scope = requested === undefined ? "default" : "explicit";
+    const path = sdkToolPath(this.cwd, trace.scope === "default" ? "." : requested);
+    const skill = name === "read" && this.skills.find(item => item.filePath === path);
     if (skill) {
       if (this.visible(skill.name)) trace.skill = skill.name;
       return trace;
     }
-    const local = relative(this.cwd, path) || ".";
-    if (isAbsolute(local) || local.split(sep)[0] === ".." || !this.visible(local)) return trace;
-    trace.path = local;
+    const hide = (field: "path" | "pattern" | "glob") => { (trace.hiddenFields ??= []).push(field); };
+    let local = path && localPath(this.cwd, path);
+    if (local && path && (search || name === "read")) {
+      // Project both the requested and resolved names. Never surface a link
+      // that goes outside the project, even if execution was later denied.
+      try {
+        local = this.visible(local, 1024) ? localPath(realpathSync.native(this.cwd), realpathSync.native(path)) : undefined;
+      } catch { local = undefined; }
+    }
+    if (this.visible(local, 1024) && safeValue(local)) trace.path = local;
+    else hide("path");
     if (name === "read" && natural(args.offset)) trace.offset = args.offset;
     if ((name === "read" || searches.has(name)) && natural(args.limit)) trace.limit = args.limit;
     if (name === "grep" || name === "find") {
-      if (this.visible(args.pattern) && !isAbsolute(args.pattern)) trace.pattern = args.pattern;
-      if (this.visible(args.glob) && !isAbsolute(args.glob)) trace.glob = args.glob;
+      for (const key of ["pattern", "glob"] as const) {
+        if (key === "glob" && (name !== "grep" || args.glob === undefined || args.glob === "")) continue;
+        const value = args[key];
+        if (this.visible(value, 1024) && safeValue(value, true)) trace[key] = value;
+        else hide(key);
+      }
     }
     return trace;
   }

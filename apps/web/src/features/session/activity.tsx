@@ -8,8 +8,9 @@ import type { Event, MainDetail } from '../../shared/api/types'
 import { copy, toolLabel } from '../../shared/i18n/zh-CN'
 import type { SessionTrace } from '@agent-devdesk/contracts/engine/trace.js'
 import { SessionActivity } from './session-trace'
+import { traceCopy } from './trace-zh-CN'
 
-type Call = { trace?: SessionTrace; id: string; tool: string; file?: string; output?: string; success?: boolean }
+type Call = { trace?: SessionTrace; id: string; tool: string; file?: string; output?: string; success?: boolean; legacyMain?: boolean }
 
 export function callsByRun(events: Event[], positions: Map<string, number>) {
   const runs = new Map<string, Map<string, Call>>()
@@ -51,7 +52,8 @@ function ToolRow({ call }: { call: Call }) {
   const { tool, file, output, success } = call
   const Icon = Object.hasOwn(icons, tool) ? icons[tool as keyof typeof icons] : Wrench
   const label = Object.hasOwn(toolLabel, tool) ? toolLabel[tool as keyof typeof toolLabel] : copy.toolCall
-  const row = <><Icon size={14} /><span>{label}</span><code title={file || tool}>{file || tool}</code>
+  const target = call.legacyMain ? traceCopy.missing : file || tool
+  const row = <><Icon size={14} /><span>{label}</span><code title={target}>{target}</code>
     {success === false && <CircleAlert size={13} className="tool-failure" aria-label={copy.toolFailed} />}
     {success && <Check size={13} aria-label={copy.toolSuccess} />}</>
   return output ? <ActivityDisclosure className="tool-output" label={row}>
@@ -132,7 +134,7 @@ export const MainActivity = memo(function MainActivity({ activity, end, label, t
 }) {
   const calls = activity.trace?.length
     ? activity.trace.map(trace => ({ id: trace.id, tool: trace.kind === 'tool' ? trace.name : trace.kind, trace }))
-    : activity.tools.map((tool, i) => ({ tool, id: String(i) }))
+    : activity.tools.map((tool, i) => ({ tool, id: String(i), legacyMain: true }))
   return <ActivityReply start={activity.startedAt} end={end} calls={calls} total={activity.total} label={label}
     text={(activity.progressText ?? '') + text} />
 })

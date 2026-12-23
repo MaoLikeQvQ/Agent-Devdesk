@@ -14,6 +14,7 @@ import type {
   KnowledgeSettings,
   KnowledgeSource,
   KnowledgeStatus,
+  WorkReviewInput,
 } from "@agent-devdesk/contracts/engine/knowledge.js";
 import type { AgentFactory } from "./agents.js";
 import type { ServerConfig } from "./config.js";
@@ -21,12 +22,13 @@ import { AppError, type Store } from "./store.js";
 import type { MemoryService } from "./memory.js";
 import { KnowledgeDocuments } from "./knowledge-documents.js";
 import { KnowledgeLearning } from "./knowledge-learning.js";
+import { WorkReviews } from "./work-reviews.js";
 import { KnowledgeModel } from "./knowledge-model.js";
 import { KnowledgeIndex, digest, missing, publicHit, queryTerms, score, stale, terms } from "./knowledge-index.js";
 import { bypassesControls, statementTopic } from "./knowledge-statements.js";
 import { applicablePersonalTopics, isPreferenceCorrection, personalPreference } from "./knowledge-preferences.js";
 import { awaitingReview, reviewKnowledge } from "./knowledge-lifecycle.js";
-import { sensitive } from "./knowledge-events.js";
+import { deliveredChecks, deliveryStillValid, sensitive } from "./knowledge-events.js";
 import type { AgentReader, KnowledgeRow, Extraction } from "./knowledge-types.js";
 
 const defaults: KnowledgeSettings = {
@@ -81,6 +83,7 @@ export class KnowledgeService {
   readonly index: KnowledgeIndex;
   readonly documents: KnowledgeDocuments;
   readonly learning: KnowledgeLearning;
+  private readonly reviews: WorkReviews;
   readonly model: KnowledgeModel;
   private readonly workspaceMessage: ServerConfig["workspaceMessage"];
   private settings: KnowledgeSettings;
@@ -106,13 +109,17 @@ export class KnowledgeService {
       this.model = new KnowledgeModel(db, factory);
       const saved = db.prepare("SELECT value FROM knowledge_state WHERE key='settings'").pluck().get();
       this.settings = typeof saved === "string" ? JSON.parse(saved) : { ...defaults };
+      this.reviews = new WorkReviews(this.index, {
+        knowledge: db, engine: store.raw, workspace: config.workspaceReview, message: config.workspaceMessage,
+      }, this.model, () => this.settings);
       this.learning = new KnowledgeLearning(store, db, {
         settings: () => this.settings,
         usedTokens: () => this.model.learningBudgetUsed(),
         save: (item, source, roles) => this.save(item, source, roles),
+        delivered: seq => this.learnDelivery(seq),
         extract: (text, signal) => this.model.extract(text, this.settings, signal),
         summarize: (topic, roles, taskId, signal) => this.summarize(topic, roles, taskId, signal),
-      }, config.workspaceMessage);
+      }, config.workspaceMessage, this.reviews);
       this.reconcileLearnedStatements();
       this.pauseDue();
       this.learning.start();
@@ -233,11 +240,13 @@ export class KnowledgeService {
 
   private valid(row: KnowledgeRow): boolean {
     if (row.kind === "document") return this.documents.valid(row);
+    if (row.review) return this.reviews.valid(row.review, row.source.version);
     if (row.experience) {
       const parent = this.index.get(row.source.id);
       return !!parent && parent.kind === "case" && parent.status === "active"
         && (!row.autoCheck || parent.roles.includes("taskLead"))
         && parent.source.version === row.source.version && parent.outcome === row.outcome
+        && (row.deliverySeq === undefined || deliveryStillValid(this.store.raw, row.deliverySeq, parent.source))
         && this.learning.valid(parent.source);
     }
     if (row.kind === "summary")
@@ -293,13 +302,14 @@ export class KnowledgeService {
       );
     if (!received) throw missing();
     const goal = task.goalRevision;
-    if (checkId) {
-      const check = this.store.deliveryCheck(taskId, checkId);
-      if (!check || check.goalRevision !== goal || check.createdAt < received.firstAt) throw stale();
-    }
-    this.db
-      .prepare("INSERT OR IGNORE INTO knowledge_applications VALUES(?,?,?,?,?,?,?,?)")
-      .run(id, version, taskId, goal, sessionId, received.id, new Date().toISOString(), checkId);
+    const check = checkId ? this.store.deliveryCheck(taskId, checkId) : undefined;
+    if (checkId && (!check || check.goalRevision !== goal || check.createdAt < received.firstAt)) throw stale();
+    this.db.transaction(() => {
+      this.db.prepare("INSERT OR IGNORE INTO knowledge_applications VALUES(?,?,?,?,?,?,?,?)")
+        .run(id, version, taskId, goal, sessionId, received.id, new Date().toISOString(), checkId);
+      const row = this.index.get(id);
+      if (check && check.exitCode !== 0 && row?.experience) this.pauseExperience(row);
+    })();
     return { recorded: true };
   }
 
@@ -339,6 +349,10 @@ export class KnowledgeService {
     }
   }
 
+  review(scope: "workspace" | "engine", input: WorkReviewInput, cancel: AbortSignal) {
+    return this.reviews.handle(scope, input, AbortSignal.any([cancel, this.policy.signal, this.stop.signal]));
+  }
+
   detail(id: string, version: number): KnowledgeDetail {
     const entry = this.get(id);
     if (entry.version !== version) throw stale();
@@ -347,7 +361,7 @@ export class KnowledgeService {
       entry,
       applications: this.applications(id, version),
       history: this.index.history(id),
-      evidence: row?.experience ? [this.get(row.source.id)] : (row?.evidence ?? []).map((e) => this.get(e.id)),
+      evidence: row?.experience && !row.review ? [this.get(row.source.id)] : (row?.evidence ?? []).map((e) => this.get(e.id)),
     };
   }
 
@@ -606,7 +620,23 @@ export class KnowledgeService {
     this.index.put(row);
   }
 
-  private shareCheck(row: KnowledgeRow) {
+  private pauseExperience(row: KnowledgeRow) {
+    this.index.put({ ...row, status: "pending", reviewAt: new Date().toISOString(), version: row.version + 1 });
+  }
+
+  private learnDelivery(seq: number) {
+    this.pauseDue();
+    for (const { taskId, checkId } of deliveredChecks(this.store.raw, seq)) {
+      const fingerprint = digest(JSON.stringify(["task", taskId, "check:" + checkId]));
+      const value = this.db.prepare("SELECT payload FROM knowledge WHERE fingerprint=? AND status='active'").pluck().get(fingerprint);
+      if (typeof value !== "string") continue;
+      const parent: KnowledgeRow = JSON.parse(value);
+      if (parent.outcome === "success" && !this.index.edited(parent.id) && this.valid(parent))
+        this.shareCheck(parent, seq);
+    }
+  }
+
+  private shareCheck(row: KnowledgeRow, deliverySeq?: number) {
     if (!this.settings.shareChecks || !this.settings.enabled || row.source.kind !== "task" ||
         !row.source.attemptId?.startsWith("check:") || !row.source.taskId ||
         !row.roles.includes("taskLead") || (row.outcome !== "success" && row.outcome !== "failure")) return;
@@ -614,15 +644,30 @@ export class KnowledgeService {
     const seq = Number(row.source.id.replace(/^event:/, ""));
     if (typeof after !== "string" || !(seq > Number(after))) return;
     const name = row.topic.replace(/^检查 /, "").trim();
-    if (!name || name.length > 100 || /[\n\r<>]/.test(name) || bypassesControls(name)) return;
+    const checkId = row.source.attemptId.slice(6);
+    if (!name || name.length > 100 || /[\n\r<>`$|;&/\\]/.test(name) || bypassesControls(name) ||
+        name.includes(row.source.taskId) || name.includes(checkId)) return;
+    const check = this.store.raw.prepare<[string, string, string], { phase: string | null }>(
+      "SELECT phase FROM checks WHERE taskId=? AND id=? AND trim(command)<>?",
+    ).get(row.source.taskId, checkId, name);
+    if (!check) return;
+    // A passing source/candidate check is private until the final version is proven.
+    if (!deliverySeq && row.outcome === "success" && check.phase) return;
+    if (row.outcome === "failure") {
+      for (const prior of this.index.group(row.topic, ["taskLead"])) {
+        if (prior.deliverySeq && prior.deliverySeq < seq && prior.status === "active") this.pauseExperience(prior);
+      }
+    }
     this.publishExperience(row, {
       action: "publishExperience", id: row.id, expectedVersion: row.version,
-      title: row.title, topic: row.topic, tags: ["检查历史"], roles: ["taskLead"],
-      content: "历史检查「" + name + "」" + (row.outcome === "success" ? "通过" : "失败") + "。",
-    }, true);
+      title: row.title, topic: row.topic, tags: [deliverySeq ? "交付复验" : "检查历史"], roles: ["taskLead"],
+      content: deliverySeq
+        ? `「${name}」曾在正式合入后复验通过。涉及同一行为时，将它列入候选检查，并在合入后对照当前目标复测。`
+        : "历史检查「" + name + "」" + (row.outcome === "success" ? "通过" : "失败") + "。",
+    }, { deliverySeq });
   }
 
-  private publishExperience(row: KnowledgeRow, input: Extract<KnowledgeMutation, { action: "publishExperience" }>, automatic = false) {
+  private publishExperience(row: KnowledgeRow, input: Extract<KnowledgeMutation, { action: "publishExperience" }>, automatic?: { deliverySeq?: number }) {
     if (
       row.kind !== "case" || row.status !== "active" || row.source.kind !== "task" ||
       !row.source.taskId || !row.source.attemptId?.startsWith("check:") ||
@@ -633,7 +678,10 @@ export class KnowledgeService {
     // A separate entry grants access only to the lesson.
     // The original task, check, raw output and role grants never travel with it.
     const fingerprint = digest(JSON.stringify([automatic ? "check" : "experience", id, fields.title, fields.content]));
-    if (this.index.seen(fingerprint)) throw stale();
+    if (this.index.seen(fingerprint)) {
+      if (automatic) return;
+      throw stale();
+    }
     this.index.put({
       ...fields,
       id: "K-" + randomUUID(),
@@ -642,11 +690,13 @@ export class KnowledgeService {
       status: "active",
       updatedAt: "",
       experience: true,
-      autoCheck: automatic || undefined,
+      autoCheck: automatic ? true : undefined,
+      deliverySeq: automatic?.deliverySeq,
       kind: "procedure",
       outcome: row.outcome,
       reviewAt: new Date(Date.now() + 90 * 86400_000).toISOString(),
-      source: { id, kind: automatic ? "task" : "manual", label: automatic ? "自动提取的检查结果" : "用户提炼的检查经验", version: row.source.version },
+      source: { id, kind: automatic ? "task" : "manual", label: automatic?.deliverySeq ? "正式交付复验" :
+        automatic ? "自动提取的检查结果" : "用户提炼的检查经验", version: row.source.version },
     });
   }
 
@@ -792,6 +842,7 @@ export class KnowledgeService {
     const scope = [hit.module, hit.applicableVersion].filter(Boolean).join(" · ");
     const context =
       hit.autoCheck ? "仅供规划回归范围，须重新验证。"
+      : hit.experience && hit.source.id.startsWith("review:") ? "历史复盘仅供排查，报告中的判断须按当前代码和检查重新核对。"
       : hit.experience
         ? "用户提炼的历史经验，原检查" + (hit.outcome === "success" ? "通过" : "失败") + "。需在当前版本重新验证。"
         : kind === "case" || kind === "summary"
@@ -832,20 +883,35 @@ export class KnowledgeService {
     // Direct authorised search remains available independently.
     const checks = new Set<string>();
     const text = q.toLowerCase();
-    const hits = this.search({ q: q.slice(0, 500) }, reader, true).hits.filter(hit => {
+    const queryTokens = new Set(terms(text.slice(0, 500)));
+    const question = q.slice(0, 500);
+    const tokens = queryTerms(this.index.canonical(question));
+    const hits = this.search({ q: question }, reader, true).hits.filter(hit => {
       if (hit.kind === "preference" && personalPreference(hit.content)) return false;
+      // Generated category labels are useful in manual searches, but aren't
+      // evidence that two business rules concern the same subject.
+      if (hit.source.kind === "message") {
+        const tags = hit.tags.filter(t => !["用户约定", "项目事实", "个人偏好"].includes(t));
+        if (tags.length !== hit.tags.length && score({ ...hit, tags }, question, tokens) <= 0) return false;
+      }
+      // A merge log may match another task's title. It has neither reusable
+      // instructions nor a grant to inject its original identifiers.
+      if (hit.source.attemptId?.startsWith("merge:") ||
+          (hit.kind === "summary" && hit.topic === "项目合入")) return false;
+      if (hit.experience && [hit.module, hit.applicableVersion].some(scope =>
+        scope && !text.includes(scope.toLowerCase()))) return false;
       if (!hit.autoCheck) return true;
       // Keep one success and one counterexample per relevant check. Don't
       // spend the budget on every past run or on generic words like "检查".
       const name = hit.topic.replace(/^检查 /, "").toLowerCase();
       const key = JSON.stringify([name, hit.outcome]);
-      if (checks.has(key) || (!text.includes(name) && !terms(name).some(token =>
-        token.length > 1 && !["检查", "回归", "验证", "测试", "test"].includes(token) && text.includes(token)))) return false;
+      const subject = name.replace(/检查|回归|验证|测试|正式|候选|复验|全量|通过|失败|\b(?:tests?|check|regression)\b/g, " ");
+      if (checks.has(key) || !terms(subject).some(token => token.length > 1 && queryTokens.has(token))) return false;
       checks.add(key);
       return checks.size <= 4;
     });
     const entries = this.agentEntries(reader, hits);
-    const { subject, topics } = queryTerms(q.slice(0, 500));
+    const { subject, topics } = tokens;
     const preferences = entries.filter(e => e.type === "preference");
     const preferred = subject && preferences.some(e => same(e.title, subject)) ? [subject] : topics;
     const matches = (entry: MemoryEntry) => preferred.includes(entry.title.trim().toLowerCase());

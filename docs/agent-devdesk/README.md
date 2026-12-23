@@ -2,6 +2,10 @@
 
 [仓库首页](../../README.md) · [开发约定](../../AGENTS.md) · [能力与正式规格](capability-map.md) · [业务引擎接入](business-engine.md)
 
+**第一次了解项目，先读[运行架构图册](architecture/README.md)。** 先看应用由哪些模块组成，再跟着一条消息进入具体流程。
+
+[启动与工程](architecture/01-startup.md) · [会话与调查](architecture/02-sessions.md) · [共享开发与原任务](architecture/03-development.md) · [工程交付](architecture/04-delivery.md) · [记忆与知识库](architecture/05-memory.md) · [角色与模型](architecture/06-resources.md) · [工具与环境](architecture/07-tools.md) · [数据与恢复](architecture/08-data.md)
+
 这里按业务行为组织文档。**维护当前 Git 工程先看模块手册，判断预期行为查正式规格，查看某次实测结果要核对当时的版本与环境。** 下列模块默认跟踪 `/api/v2`。普通项目和未分组也使用[统一知识库](knowledge.md)。原工作台 `/api` 的会话、任务操作和表结构单独列在后面。
 
 ## 按问题直接查
@@ -19,7 +23,7 @@
 
 ## 模块架构
 
-一次需求由会话进入。调查和知识服务提供依据，用户确认后才进入正式实施。图中的反馈只表示满足条件的公开事件可供学习，验收仍需核对当前代码。
+下面以 Git 工程为例。Main 可以只读调查、直接在共享工作区开发，或在用户确认提案后进入独立任务。图中的反馈只表示满足条件的公开事件可供学习，验收仍需核对当前代码。
 
 ```mermaid
 flowchart TD
@@ -27,7 +31,9 @@ flowchart TD
     Project --> Main[Main 会话]
     Main -->|需要独立调查| Team[当轮只读调查与共享发现]
     Team -->|结论与证据| Main
-    Main -->|用户确认实施| Lead[TaskLead 与任务工作树]
+    Main -->|共享开发| Edit[当前目录按文件分工与编辑]
+    Edit --> Check[会话检查、差异与撤销]
+    Main -->|用户确认正式提案| Lead[TaskLead 与任务工作树]
     Lead -->|团队任务| Workers[Worker 分派与结果复核]
     Workers --> Review[来源检查与候选验证]
     Lead -->|小任务| Review

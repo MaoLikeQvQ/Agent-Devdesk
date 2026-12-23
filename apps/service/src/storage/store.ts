@@ -22,6 +22,7 @@ type EventEntry = Entry & { seq: number };
 export class Store {
   readonly localCommands: LocalCommands;
   workspaceMemory?: (projectId: string | null) => import("../engine/memory.js").MemoryService | undefined;
+  wakeWorkspaceLearning?: (projectId: string) => void;
   readonly db;
   readonly usage: UsageStore;
   readonly externalSkills: ExternalSkills;

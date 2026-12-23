@@ -95,33 +95,6 @@ function Documents({ project, status }: Panel) {
   </>
 }
 
-function TagForm({ project, status }: Panel) {
-  const [from, setFrom] = useState('')
-  const [to, setTo] = useState('')
-  const action = useUpdate(project, project.knowledge.manage, () => { setFrom(''); setTo('') })
-  return <section>
-    <h2>{t.renameTag}</h2>
-    <p>{t.renameHint}</p>
-    <form onSubmit={event => {
-      event.preventDefault()
-      if (!action.isPending) action.mutate({ action: 'renameTag', from, to, revision: status.revision })
-    }}>
-      <fieldset className="kb-fields" disabled={action.isPending} onChange={() => action.reset()}>
-        <datalist id="kb-tags">{status.tags.map(tag => <option key={tag} value={tag} />)}</datalist>
-        <div className="kb-row">
-          <Field label={t.oldName}><TextField.Root required list="kb-tags" maxLength={100} value={from} onChange={e => setFrom(e.target.value)} /></Field>
-          <Field label={t.newName}><TextField.Root required list="kb-tags" maxLength={100} value={to} onChange={e => setTo(e.target.value)} /></Field>
-        </div>
-        <div className="kb-row">
-          <Button type="submit" disabled={!from.trim() || !to.trim() || from.trim() === to.trim()}>{t.renameTag}</Button>
-          {action.isSuccess && <small role="status">{copy.saved}</small>}
-        </div>
-        <ErrorBox error={action.error} />
-      </fieldset>
-    </form>
-  </section>
-}
-
 function Learning({ project, status }: Panel) {
   const [draft, setDraft] = useState<LearningSettings>()
   const settings = draft ?? status.settings
@@ -147,6 +120,10 @@ function Learning({ project, status }: Panel) {
             <label><Checkbox checked={settings.recall} onCheckedChange={v => change({ recall: v === true })} />{t.recall}</label>
             <small>{t.recallHint}</small>
           </div>
+          {!project.ungrouped && <div>
+            <label><Checkbox checked={!!settings.reviewWork} onCheckedChange={v => change({ reviewWork: v === true })} />{t.reviewWork}</label>
+            <small>{t.reviewWorkHint}</small>
+          </div>}
           {!project.ungrouped && <div>
             <label><Checkbox checked={!!settings.shareChecks} onCheckedChange={v => change({ shareChecks: v === true })} />{t.shareChecks}</label>
             <small>{t.shareChecksHint}</small>
@@ -179,7 +156,6 @@ function Learning({ project, status }: Panel) {
         </fieldset>
       </form>
     </section>
-    <TagForm project={project} status={status} />
     <section>
       <h2>{t.activity}</h2>
       <div className="kb-row">

@@ -13,21 +13,20 @@ export function workspaceLibrary(projectId: string | null): ProjectView['project
   }
 }
 
-// 图谱和设置共用选择，不切换聊天所在项目。null 明确表示未分组。
-export function useKnowledgeScope(projects: Project[], initial: string | null, overview = false) {
+// 学习设置不切换聊天所在项目。null 明确表示未分组。
+export function useKnowledgeScope(projects: Project[], initial: string | null) {
   const selected = useUi(state => state.knowledgeScope)
-  const id = selected === undefined || (selected === 'overview' && !overview) ? initial : selected
-  if (overview && id === 'overview') return id
+  const id = selected === undefined || selected === 'overview' ? initial : selected
   return projects.some(p => p.id === id) ? id : null
 }
 
-export function KnowledgeScope({ projects, projectId, overview }: {
+export function KnowledgeScope({ projects, projectId, filter }: {
   projects: Project[]
   projectId: string | null
-  overview?: boolean
+  filter?: (id: string | null) => void
 }) {
   const options: [string, string][] = [['', copy.ungrouped], ...projects.map((p): [string, string] => [p.id, p.name])]
-  if (overview) options.unshift(['overview', t.allRoleMemories])
+  if (filter) options.unshift(['overview', t.allMemories])
   return <Choice label={t.libraryScope} value={projectId ?? ''} options={options}
-    onChange={id => useUi.setState({ knowledgeScope: id || null })} />
+    onChange={id => filter ? filter(id || null) : useUi.setState({ knowledgeScope: id || null })} />
 }

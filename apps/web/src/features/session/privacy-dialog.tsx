@@ -60,7 +60,7 @@ export function PrivacyDialog({ scope, initial, onClose }: Props) {
     const controller = new AbortController()
     request.current = controller
     const { signal } = controller
-    const timer = window.setTimeout(() => controller.abort(), step === 'analyze' ? 90000 : 15000)
+    const timer = window.setTimeout(() => controller.abort(), step === 'analyze' || step === 'preview' ? 90000 : 15000)
     setPending(step)
     setError('')
     try {
@@ -191,7 +191,7 @@ export function PrivacyDialog({ scope, initial, onClose }: Props) {
     </div>
     <div className="dialog-actions">
       {pending ? <>
-        <span role="status">{pending === 'analyze' ? t.sending : t.checking}</span>
+        <span role="status">{pending === 'analyze' ? t.sending : pending === 'preview' ? t.checkingEntities : t.checking}</span>
         <Button type="button" variant="outline" onClick={() => edit(pending === 'analyze' ? t.stopped : '')}>{t.canceled}</Button>
       </> : !preview ?
         <Button type="button" disabled={!text.trim() || !!validation} onClick={() => void run('preview')}>{t.preview}</Button> : <>

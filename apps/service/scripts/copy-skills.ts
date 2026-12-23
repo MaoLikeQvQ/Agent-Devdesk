@@ -23,3 +23,4 @@ cpSync(join(import.meta.dirname, '../src/engine-harness'), engineHarness, { recu
 for (const file of ['NOTICE-BuiltinSkills.md']) {
   cpSync(join(import.meta.dirname, '..', file), join(import.meta.dirname, '../dist', file))
 }
+cpSync(join(import.meta.dirname, '../src/privacy/spacy_ner.py'), join(import.meta.dirname, '../dist/spacy_ner.py'))

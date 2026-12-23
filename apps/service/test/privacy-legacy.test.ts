@@ -63,6 +63,13 @@ test("protected text uses only the confirmed copy across three protocols and nev
   const preview = () => post("preview", { text: "联系人：陈小星\nAPI_TOKEN=synthetic-secret-33992", source: "chat" });
   assert.equal((await preview()).json().action, "mask");
   assert.equal((await preview()).json().target, undefined);
+  const bilingual = (await post("preview", {
+    source: "chat", text: "📎张晓岚请联系 Alice Walker，再请张晓岚签字。",
+  })).json<PrivacyPreview>();
+  assert.equal(bilingual.action, "mask");
+  assert.equal(bilingual.counts.PERSON, 3);
+  assert.doesNotMatch(bilingual.safeText!, /张晓岚|Alice Walker/);
+  assert.equal(requests.length, 0);
   const other = { ...scope, sessionId: store.createSession(null).id };
   for (const protocol of ["anthropic-messages", "openai-completions", "openai-responses"] as const) {
     store.setModel({ protocol, baseUrl: "http://127.0.0.1:" + address.port + "/v1", modelId: "fixture", apiKey: "local-example-auth" });

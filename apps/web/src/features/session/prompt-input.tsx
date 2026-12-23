@@ -62,7 +62,7 @@ export function PromptInput({ value, privacyScope, files, onFilesChange, onValue
   const composing = useRef(false)
   const stopping = !!onStop && (!queue || !canSend)
   const action = stopping ? copy.stop : queue ? copy.queue : copy.submit
-  const refocus = useRef(false)
+  const refocus = useRef(!!props.autoFocus && !!disabled)
 
   useLayoutEffect(() => {
     if (!disabled && refocus.current) {

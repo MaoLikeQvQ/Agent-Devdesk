@@ -4,6 +4,14 @@
 
 判断「Worker 已完成，为什么还不能合入」时，先查分工结果，再查交付版本。监控负责展示运行事实，审批权限和检查有效性由交付服务核验。
 
+## 主会话工具摘要
+
+连续的命令、读取、搜索和编辑折叠为一行。展开后按实际调用顺序查看项目相对路径、搜索词、范围和文件筛选。目录未传时显示实际默认范围。长内容可以用 Tab 聚焦，再用 Enter 或空格展开。缺少详情的旧记录不推断搜索条件。
+
+两套主会话共用 [ActivityRecorder](../../../../apps/service/src/activity-trace.ts) 和 [SessionActivity](../../../../apps/web/src/features/session/session-trace.tsx)。服务发布前分别检查路径、搜索词和筛选值，凭据、项目外链接和无法确认的目标显示为已隐藏。调用标识关联开始与结束，公开记录不附带整份参数或工具结果。本机命令详情继续使用独立授权接口。
+
+服务回归见 [主会话记录](../../../../apps/service/tests/main-file-trace.test.ts) 与 [公开字段测试](../../../../apps/service/tests/activity-trace.test.ts)。在 Web 开发服务打开 `/test/session-trace.html?targets&dark&narrow` 可检查窄屏下的键盘操作与换行。
+
 ## 从页面定位记录
 
 [任务客户端](../../../../apps/web/src/engine/project.ts) 以下列路径读取 Git 工程任务。路径相对 `/api/v2/projects/:projectId/tasks/:id`。先核对工程与任务，再核对下表中的标识。

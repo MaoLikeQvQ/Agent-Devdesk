@@ -12,7 +12,7 @@ export const missing = () => new AppError(404, "KNOWLEDGE_MISSING", "资料不�
 const now = () => new Date().toISOString();
 
 export function publicHit(row: KnowledgeRow): KnowledgeHit {
-  const { fingerprint, evidence, ...hit } = row;
+  const { fingerprint, evidence, deliverySeq, review, ...hit } = row;
   return hit;
 }
 
@@ -82,7 +82,11 @@ export function queryTerms(q: string) {
     .normalize("NFKC")
     .toLowerCase()
     .replace(/为什么|怎么样|怎么|如何|是什么|请问|是否|可以|哪个|有没有|哪些|能否/g, " ");
-  const groups = synonyms.filter((group) => group.some((term) => cleaned.includes(term)));
+  // "检查磁盘空间" is an action on a named object, not a synonym for a test suite.
+  // Keep literal matches, but don't let expansion alone corroborate a shared module name.
+  const namedCheck = /检查(?!项|的|有|要|应|需|流程|规范|标准|叫|名称|结果|什么|哪)\p{Script=Han}{2}/u.test(cleaned);
+  const groups = synonyms.filter(group => !(namedCheck && group.includes("检查")) &&
+    group.some(term => cleaned.includes(term)));
   const original = terms(cleaned)
     .filter((t) => !stop.has(t) && (t.length > 1 || /[a-z0-9_]/.test(t)))
     .slice(0, 32);

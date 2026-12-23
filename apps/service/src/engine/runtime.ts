@@ -1,6 +1,7 @@
 import { requestLogFetch } from "../privacy/request-log-fetch.js";
 import { BrowserSessions, browserResumeMessage } from "../browser/sessions.js";
 import { SessionEditing } from "../workspace/session-edits.js";
+import { workspaceWorkerTools, type WorkspaceJob } from "./workspace-workers.js";
 import { defaultRoles } from "../domain/domain.js";
 import { PrototypeFiles, FileMoves, fingerprint } from "./prototype-files.js";
 import { prototypeSlug, type PrototypeReference } from "@agent-devdesk/contracts/engine/prototype.js";
@@ -1184,14 +1185,37 @@ export class Runtime {
         return this.engineering.cli("", cwd, args as string[], signal, true);
       });
   }
+  private async runWorkspaceWorker(sessionId: string, job: WorkspaceJob) {
+    const { signal, root, instructions, prompt, tools } = job;
+    const name = newId("workspace-worker");
+    const actor = await this.factory.createActor({
+      role: "worker", taskId: null, sessionId, name, cwd: root, tools,
+      workspaceWorker: { instructions }, publicAssignment: "共享工作区分工",
+      resources: { role: "worker", key: name, instruction: "", instructionVersion: "", skillIds: [], skillDirs: [] },
+    });
+    let stopping: Promise<void> | undefined;
+    const abort = () => { stopping ??= actor.abort().catch(() => {}); };
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      signal.throwIfAborted();
+      return await actor.run(prompt);
+    } finally {
+      signal.removeEventListener("abort", abort);
+      await stopping;
+      await actor.dispose();
+    }
+  }
   private mainTools(sessionId: string) {
     const grants = this.config.workspacePolicy?.tools("main") ?? defaultRoles.find(role => role.id === "main")!.tools;
+    const worker = this.config.workspacePolicy?.tools("worker") ?? defaultRoles.find(role => role.id === "worker")!.tools;
     const requirePlanning = () => {
       if (this.edits.blocksPlanning(sessionId)) throw new AppError(409, "SESSION_EDIT_ACTIVE", "请先汇报会话变更，等用户明确转为任务后再提交");
       this.edits.finish(sessionId, "proposed");
     };
     return [
       ...this.edits.tools(sessionId, grants),
+      ...workspaceWorkerTools(this.edits, sessionId, grants, worker,
+        job => this.trackOperation(this.runWorkspaceWorker(sessionId, job))),
       ...this.memoryTools("main"),
       this.browsers.tool(sessionId, this.titleAbort.signal, this.config.workspacePolicy?.capabilities?.web, this.browserAccess),
       ...(this.config.workspacePolicy?.previews?.(this.titleAbort.signal, () => this.edits.fullSignal(sessionId)) ?? []),

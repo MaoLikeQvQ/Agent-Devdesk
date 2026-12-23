@@ -1,4 +1,5 @@
 import { discussionTimeout } from "./discussion-timeout.js";
+import { publicMainTool } from "../activity-trace.js";
 import { updateMainTrace } from "@agent-devdesk/contracts/engine/trace.js";
 import type { ChatReference } from "@agent-devdesk/contracts/engine/contracts.js";
 import { BrowserSessions, browserResumeMessage } from "../browser/sessions.js";
@@ -24,6 +25,7 @@ import { AppError, errorMessage, now } from "../domain/domain.js";
 import type { Store } from "../storage/store.js";
 import { git, openSpec } from "../workspace/commands.js";
 import { SessionEditing } from "../workspace/session-edits.js";
+import { workspaceWorkerTools } from "../engine/workspace-workers.js";
 import { proposalFiles, readText, within } from "../workspace/files.js";
 import { resolveRoleModel, resolveRoleRun } from "./role-run.js";
 import { compactError } from "../agent/session-context.js";
@@ -78,7 +80,7 @@ function trackTools(activity: MainActivity, progress: (checking?: boolean) => vo
     if (kind !== "agent.tool_started" || !data || typeof data !== "object" || !("tool" in data)) return;
     if (typeof data.tool !== "string" || !/^[a-zA-Z0-9_.-]{1,128}$/.test(data.tool)) return;
     activity.total = (activity.total ?? 0) + 1;
-    activity.tools.push(data.tool);
+    activity.tools.push(publicMainTool(data.tool));
     if (activity.tools.length > 12) activity.tools.shift();
   };
 }
@@ -155,6 +157,9 @@ export class Discussions {
   detail(id: string): MainDetail {
     const job = this.jobs.get(id);
     const detail = this.store.mainDetail(id);
+    for (const message of detail.messages) {
+      if (message.activity) message.activity.tools = message.activity.tools.map(publicMainTool);
+    }
     const mainActor = this.store.roles(detail.session.projectId ?? undefined).find(role => role.id === "main");
     const modelId = mainActor?.modelId || (mainActor?.connectionId ? this.store.connection(mainActor.connectionId) : this.store.effectiveModel()).modelId;
     const result: MainDetail = { ...detail, defaults: { modelId, thinkingLevel: mainActor?.thinkingLevel }, busy: job?.kind, activity: job?.activity };
@@ -363,10 +368,22 @@ export class Discussions {
       let preview: MainActivity["preview"];
       const editable = !session.archived && text !== browserResumeMessage;
       if (editable) this.edits.begin(id, message.id);
+      const worker = this.store.roles(project.id).find(role => role.id === "worker");
+      const delegation = editable && worker ? workspaceWorkerTools(this.edits, id, input.tools, worker.tools, job => {
+        const { model, thinkingLevel } = resolveRoleModel(this.store, worker);
+        return this.agent({
+          role: "worker", workspaceWorker: true, cwd: job.root, model, thinkingLevel,
+          sessionDir: join(this.data, "sessions", id, randomUUID()),
+          instructions: job.instructions, prompt: job.prompt, tools: [], extraTools: job.tools,
+          writePaths: [], workerShell: false, extensionPaths: [], skillPaths: [],
+          compute: this.compute, projectId: project.id, onModelProgress: progress,
+          recordUsage: this.store.usage.record, prices: this.store.prices,
+        }, job.signal, () => {});
+      }, signal) : [];
       const promptPrefix = ["本会话任务进度（只读，以最新状态为准）", JSON.stringify(taskProgress), prototypeContext(this.store, id), "历史对话", history, previous ? "上轮待审范围 " + JSON.stringify(previous) : "", editable ? this.edits.prompt(id) : "", "当前用户消息", ""].join("\n");
       const output = await this.agent({ ...input, cwd: project.path,
         extraTools: [...input.extraTools, ...mainPreviewTools(this.store, this.data, project.id, signal, () => this.edits.fullSignal(id)),
-          ...(editable ? this.edits.tools(id, input.tools, signal) : [])],
+          ...(editable ? this.edits.tools(id, input.tools, signal) : []), ...delegation],
         requestProjectPreview: action => {
           if (scope || preview || this.edits.blocksPlanning(id)) throw new Error("一次只处理一份范围或项目操作");
           this.edits.finish(id, "completed");
@@ -388,6 +405,8 @@ export class Discussions {
         this.store.setDiscussion(id, { scope });
         return saved;
       })();
+      // The learning queue must observe this turn's final checks and file state.
+      this.edits.finish(id, "completed");
       admit?.(message.id, response.id);
     });
   }

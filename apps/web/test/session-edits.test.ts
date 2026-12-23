@@ -19,21 +19,40 @@ test('workspace and runtime edits preserve session scope, exact paths and approv
     await edits.diff(file, 'r#1', signal)
     await edits.diff(file, undefined, signal)
     await edits.act({ action: 'mode', mode: 'smart' })
+    await edits.act({ action: 'workspace', workspaceMode: 'isolated' })
+    await edits.act({ action: 'workspace', workspaceMode: 'shared' })
     await edits.act({ action: 'decide', id: 'approval1', allow: false })
     await edits.act({ action: 'undo', runId: 'r#1', path: file })
     await edits.act({ action: 'undo', runId: 'r#1' })
     assert.deepEqual(calls.map(c => c.path), [
       base, base + '/diff?' + new URLSearchParams({ path: file, runId: 'r#1' }),
-      base + '/diff?' + new URLSearchParams({ path: file }), base, base, base, base,
+      base + '/diff?' + new URLSearchParams({ path: file }), base, base, base, base, base, base,
     ])
     assert.ok(calls.slice(0, 3).every(c => c.init.signal === signal))
     assert.ok(calls.slice(3).every(c => c.init.method === 'POST'))
     assert.deepEqual(calls.slice(3).map(c => JSON.parse(String(c.init.body))), [
-      { action: 'mode', mode: 'smart' }, { action: 'decide', id: 'approval1', allow: false },
+      { action: 'mode', mode: 'smart' },
+      { action: 'workspace', workspaceMode: 'isolated' }, { action: 'workspace', workspaceMode: 'shared' },
+      { action: 'decide', id: 'approval1', allow: false },
       { action: 'undo', runId: 'r#1', path: file }, { action: 'undo', runId: 'r#1' },
     ])
     calls.length = 0
   }
+})
+
+test('workspace verification and workers remain visible after command receipts are deduplicated', () => {
+  const trace = { id: 'cmd', kind: 'tool' as const, name: 'run_check', status: 'completed' as const }
+  const messages = [{ id: 'u', role: 'user' }, { id: 'a', role: 'assistant', activity: { trace: [trace] } }]
+  const run: EditRun = {
+    id: 'r', messageId: 'u', startedAt: '1', status: 'completed', files: [],
+    checks: [{ command: 'pnpm test', exitCode: 0, success: true, traceId: trace.id }],
+  }
+  const verified: EditRun = { ...run, branch: 'master', verification: 'stale' }
+  const team: EditRun = { ...run, checks: [], workers: [{ name: 'A', paths: ['app.ts'], status: 'interrupted' }] }
+  assert.deepEqual(editTimeline(messages, [verified]).groups.get('a'), [{ ...verified, checks: [] }])
+  const work = editTimeline(messages, [team])
+  assert.deepEqual(work.groups.get('a'), [team])
+  assert.equal(work.checkOnly, false)
 })
 
 test('each edit follows its final reply, interruptions survive missing replies, and plain chat stays clear', () => {

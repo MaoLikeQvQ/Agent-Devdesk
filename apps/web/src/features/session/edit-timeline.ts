@@ -37,19 +37,20 @@ export function editTimeline(messages: readonly TimelineMessage[], runs: readonl
     const id = anchors.get(run.messageId)
     if (!id) continue
     if (run.messageId === userId && (!latest || run.startedAt >= latest.startedAt)) latest = run
-    if (!run.files.length && !run.checks.length && !run.reason &&
+    const hasDetails = !!run.files.length || !!run.reason || !!run.workers?.length || !!run.verification
+    if (!hasDetails && !run.checks.length &&
       (run.status === 'running' || run.status === 'completed' || run.status === 'proposed')) continue
     // Older receipts may outlive the recent trace window. Keep them as a
     // fallback, without repeating commands already shown alongside the text.
     const checks = run.checks.filter(check => !check.traceId || (run.status !== 'running' && !displayed.has(check.traceId)))
     // A stopped or timed-out command may have a visible trace but no exit receipt.
     if ((run.checks.length || lastOperation.get(run.messageId) === 'run_check') &&
-        !checks.length && !run.files.length && !run.reason) continue
+        !checks.length && !hasDetails) continue
     const group = groups.get(id) ?? []
     group.push(checks.length === run.checks.length ? run : { ...run, checks })
     groups.set(id, group)
   }
-  const checkOnly = !!latest && !latest.files.length &&
+  const checkOnly = !!latest && !latest.files.length && !latest.workers?.length &&
     (lastOperation.get(latest.messageId) === 'run_check' || (!lastOperation.has(latest.messageId) && latest.checks.length > 0))
   return { groups, latest, checkOnly }
 }

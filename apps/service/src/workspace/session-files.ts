@@ -200,9 +200,13 @@ export class SessionFiles {
     });
   }
 
-  async prepare(root: string, path: string, edit: Edit): Promise<Change> {
+  current(root: string, path: string) {
     const { target } = this.target(root, path);
-    const before = checked(() => read(target));
+    return checked(() => read(target));
+  }
+
+  async prepare(root: string, path: string, edit: Edit): Promise<Change> {
+    const before = this.current(root, path);
     let after: string;
     if ("content" in edit) {
       if (before !== null) throw conflict();

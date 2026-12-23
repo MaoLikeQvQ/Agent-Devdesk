@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type { PrivacyAnalysis, PrivacyPreview } from "@agent-devdesk/contracts";
 import { credentialFilter } from "../engine/model-credentials.js";
+import type { NerWorker } from "./ner-worker.js";
 import { detectEntities } from "./entities.js";
 import { scanRules } from "./rules.js";
 import type { Finding, TextInput } from "./types.js";
@@ -34,7 +35,7 @@ function merged(found: Finding[], length: number) {
   return result;
 }
 
-export function prepare(input: TextInput, keys: readonly string[] = []): Prepared {
+export async function prepare(worker: NerWorker, input: TextInput, keys: readonly string[] = [], signal?: AbortSignal): Promise<Prepared> {
   const values = new Map<string, string>();
   const blocked = (reasonCode: string): Prepared => ({
     action: "block", reasonCode, counts: { [reasonCode]: 1 }, values: new Map(),
@@ -54,7 +55,7 @@ export function prepare(input: TextInput, keys: readonly string[] = []): Prepare
         rules.push({ start: at, end: at + value.length, kind: "MANUAL", action: "drop", detector: "user" });
       }
     }
-    const findings = merged([...rules, ...detectEntities(text)], text.length);
+    const findings = merged([...rules, ...await detectEntities(worker, text, signal)], text.length);
     const counts: Record<string, number> = {};
     const aliases = new Map<string, string>();
     const parts: string[] = [];

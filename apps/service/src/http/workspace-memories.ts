@@ -42,6 +42,7 @@ export class WorkspaceMemories {
   private connect(config: ServerConfig, projectId: string | null) {
     config.workspaceMessage = workspaceMessage(this.store, projectId);
     if (!projectId) return;
+    config.workspaceReview = { db: this.store.db, projectId };
     // The original records stay authoritative, including disables and revocations.
     config.workspaceMemories = target => {
       const origin = { projectId, target };
@@ -52,6 +53,17 @@ export class WorkspaceMemories {
 
   remove(projectId: string) {
     for (const [id, handle] of this.idle) if (handle.projectId === projectId) this.release(id);
+  }
+
+  // A task event must not register a new memory scope or create databases.
+  // Closed projects resume from the durable cursor on their next open.
+  wake(projectId: string) {
+    const path = this.store.project(projectId).path;
+    const root = process.platform === "darwin" && /^\/(var|tmp)\//.test(path) ? "/private" + path : path;
+    const id = this.projects.registry.memoryBindings().scopes.get(root);
+    if (!id) return;
+    const memory = this.projects.runningMemory(id) ?? this.idle.get(id)?.memory;
+    memory?.knowledge?.learning.workspaceChanged();
   }
 
   private release(id: string) {

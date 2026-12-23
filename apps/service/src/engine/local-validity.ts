@@ -3,8 +3,9 @@ import { normalize, sep } from "node:path";
 import type { KnowledgeDocument } from "@agent-devdesk/contracts/engine/knowledge.js";
 import type { Store } from "../storage/store.js";
 import { currentDocument } from "./knowledge-documents.js";
-import { messageInput, sensitive, taskInput, workspaceMessage } from "./knowledge-events.js";
+import { deliveryStillValid, messageInput, sensitive, taskInput, workspaceMessage } from "./knowledge-events.js";
 import { bypassesControls } from "./knowledge-statements.js";
+import { workEvidence } from "./work-evidence.js";
 import type { KnowledgeRow } from "./knowledge-types.js";
 
 type Environment = {
@@ -18,13 +19,13 @@ type Environment = {
 
 // No role means user-only, not revoked. Role grants and model permissions
 // are independent of user lookup. Fail closed on stale projection metadata.
-function current(row: KnowledgeRow, env: Environment) {
+function current(row: KnowledgeRow, env: Environment, manage = false) {
   const { source } = row;
   if (!source?.id || !source.version || !Number.isSafeInteger(row.version) || row.version < 1 ||
-      (row.status !== "active" && row.status !== "conflict") ||
+      (row.status !== "active" && row.status !== "conflict" && !(manage && ["pending", "disabled"].includes(row.status))) ||
       !Array.isArray(row.roles) || !row.roles.every(role => role === "main" || role === "taskLead" || role === "worker")) return false;
   const now = Date.now();
-  if ([row.reviewAt, row.expiresAt].some(at => at !== undefined && !(Date.parse(at) > now))) return false;
+  if (!manage && [row.reviewAt, row.expiresAt].some(at => at !== undefined && !(Date.parse(at) > now))) return false;
   const text = [row.title, row.content, row.topic, row.module, row.applicableVersion, ...row.tags, source.excerpt].join("\n");
   if (sensitive([row.id, source.id, source.label, text].join("\n")) || (source.kind === "message" && bypassesControls(text))) return false;
   return !!env.db.prepare(`
@@ -112,26 +113,41 @@ function parentCase(id: string, env: Environment) {
   if (parent.id === id && parent.kind === "case" && parent.status === "active" && current(parent, env)) return parent;
 }
 
-function validExperience(row: KnowledgeRow, env: Environment) {
+function validExperience(row: KnowledgeRow, env: Environment, manage: boolean) {
+  if (row.review) {
+    if (env.workspaceId === null || row.kind !== "procedure" || row.autoCheck || row.evidence ||
+        row.source.id !== "review:" + row.fingerprint || row.source.kind !== ("turn" in row.review ? "message" : "task")) return false;
+    const workspace = env.workspaceId ? { db: env.store.db, projectId: env.workspaceId } : undefined;
+    const local = "turn" in row.review ? row.review.turn.startsWith("workspace:") : row.review.scope === "workspace";
+    const work = workEvidence({
+      knowledge: env.db, engine: local ? undefined : env.engine(), workspace,
+      message: workspace ? workspaceMessage(env.store, workspace.projectId, true) : undefined,
+    }, row.review);
+    return work?.version === row.source.version && work.outcome === row.outcome && work.sessionId === row.source.sessionId;
+  }
   if (row.kind !== "procedure" || row.evidence || (row.outcome !== "success" && row.outcome !== "failure") ||
       row.source.kind !== (row.autoCheck ? "task" : "manual")) return false;
-  if (row.autoCheck) {
+  if (row.autoCheck && !manage) {
     const settings = env.db.prepare("SELECT value FROM knowledge_state WHERE key='settings'").pluck().get();
     if (typeof settings !== "string" || JSON.parse(settings)?.shareChecks !== true || !row.roles.includes("taskLead")) return false;
   }
   // Only the separately published lesson is public. The private check must
   // still exist; a manual lesson does not inherit its Agent grants.
   const parent = parentCase(row.source.id, env);
+  if (row.deliverySeq !== undefined) {
+    const raw = env.engine();
+    if (!raw || !parent || !row.autoCheck || !deliveryStillValid(raw, row.deliverySeq, parent.source)) return false;
+  }
   return !!parent && parent.source.kind === "task" && !!parent.source.taskId &&
     !!parent.source.attemptId?.startsWith("check:") && (!row.autoCheck || parent.roles.includes("taskLead")) &&
     parent.source.version === row.source.version && parent.outcome === row.outcome && validLeaf(parent, env);
 }
 
 /** Called with a fresh authoritative row on selection and again before returning. */
-export function validKnowledge(row: KnowledgeRow, env: Environment): boolean {
+export function validKnowledge(row: KnowledgeRow, env: Environment, mode: "answer" | "manage" = "answer"): boolean {
   env.check();
-  if (row.source?.taskId !== undefined || !current(row, env)) return false;
-  if (row.experience) return validExperience(row, env);
+  if (row.source?.taskId !== undefined || !current(row, env, mode === "manage")) return false;
+  if (row.experience) return validExperience(row, env, mode === "manage");
   if (row.kind !== "summary") return validLeaf(row, env);
   if (row.autoCheck || row.source.kind !== "summary" || !Array.isArray(row.evidence) ||
       !row.evidence.length || row.evidence.length > 20) return false;

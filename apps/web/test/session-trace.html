@@ -24,6 +24,11 @@
   const entries = ['README.md', 'apps/web/src/features/session/session-trace.tsx'].map(path => ({
     kind: 'tool', name: 'read', id: path, path, status: 'completed', offset: 1, limit: 80,
   }))
+  if (params.has('targets')) entries.push(
+    { kind: 'tool', name: 'grep', id: 'query', scope: 'default', path: '.', pattern: 'render.*'.repeat(45), glob: '**/*.tsx', status: 'completed', count: 2 },
+    { kind: 'tool', name: 'grep', id: 'private', scope: 'explicit', path: 'src', hiddenFields: ['pattern'], glob: '*.ts', status: 'completed' },
+    { kind: 'tool', name: 'ls', id: 'directory', path: 'docs', scope: 'explicit', status: 'completed' },
+  )
   const root = createRoot(sample)
   flushSync(() => root.render(createElement(SessionActivity, { entries, live: false })))
 

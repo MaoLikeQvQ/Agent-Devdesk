@@ -3,14 +3,10 @@ import { Button, TextArea, TextField } from '@radix-ui/themes'
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import { copy, date } from '../../../shared/i18n/zh-CN'
-import { Choice, ErrorBox, Field, Loading, LoadingLabel, Modal } from '../../../shared/ui/ui'
-import { t as labels } from '../settings/zh-CN'
-import { libraryKey, Roles, useUpdate, type ProjectView } from './common'
+import { ErrorBox, Field, Loading, LoadingLabel, Modal } from '../../../shared/ui/ui'
+import { Description, libraryKey, Roles, useUpdate, type ProjectView } from './common'
 import { canPublishExperience, isExpired, isTaskCheck, localTime, parseSchedule } from './lifecycle'
 import { t } from './zh-CN'
-
-type CreateKind = Extract<KnowledgeMutation, { action: 'create' }>['kind']
-const manualKinds: CreateKind[] = ['qa', 'fact', 'decision', 'preference', 'procedure']
 
 type FormActions = {
   pending: boolean
@@ -19,25 +15,22 @@ type FormActions = {
 }
 
 function Edit({ entry, check, pending, save, cancel, ungrouped }: FormActions & { entry?: KnowledgeHit; check?: KnowledgeHit; ungrouped?: boolean }) {
-  const [kind, setKind] = useState<CreateKind>('qa')
   const [title, setTitle] = useState(entry?.title ?? '')
   const [content, setContent] = useState(entry?.content ?? '')
-  const [topic, setTopic] = useState(entry?.topic ?? '')
   const [module, setModule] = useState(entry?.module ?? '')
   const [applicableVersion, setApplicableVersion] = useState(entry?.applicableVersion ?? '')
-  const [tags, setTags] = useState(entry?.tags.join(', ') ?? '')
   const [roles, setRoles] = useState(entry?.roles ?? [])
-  const cleanTags = [...new Set(tags.split(/[,，]/).map(tag => tag.trim()).filter(Boolean))]
-  const invalid = cleanTags.length > 30 || cleanTags.some(tag => tag.length > 100)
-  const ready = !pending && !invalid && !!title.trim() && !!content.trim()
-  const qa = !check && (entry?.kind ?? kind) === 'qa'
+  const ready = !pending && !!title.trim() && !!content.trim()
   return <form onSubmit={event => {
     event.preventDefault()
     if (!ready) return
-    const fields = { title, content, topic, tags: cleanTags, roles, module: module.trim(), applicableVersion: applicableVersion.trim() }
+    const fields = {
+      title, content, topic: entry?.topic ?? '', tags: entry?.tags ?? [], roles,
+      module: module.trim(), applicableVersion: applicableVersion.trim(),
+    }
     if (check) return save({ ...fields, action: 'publishExperience', id: check.id, expectedVersion: check.version })
     save(entry ? { ...fields, action: 'edit', id: entry.id, expectedVersion: entry.version }
-      : { ...fields, action: 'create', kind })
+      : { ...fields, action: 'create', kind: 'qa' })
   }}>
     <fieldset className="kb-fields" disabled={pending}>
       {check && <div>
@@ -45,25 +38,21 @@ function Edit({ entry, check, pending, save, cancel, ungrouped }: FormActions & 
         <Description item={check} />
         <p>{t.publishHint}</p>
       </div>}
-      {!entry && !check && <Field label={t.kind}>
-        <Choice label={t.kind} value={kind} options={manualKinds.map(id => [id, t.kinds[id]])}
-          onChange={value => setKind(value as CreateKind)} />
-      </Field>}
-      <Field label={qa ? t.question : t.title}>
+      <Field label={t.title}>
         <TextField.Root autoFocus value={title} required maxLength={500} onChange={e => setTitle(e.target.value)} />
       </Field>
-      <Field label={qa ? t.answer : t.content}>
+      <Field label={t.content}>
         <TextArea rows={6} value={content} required maxLength={50000} onChange={e => setContent(e.target.value)} />
       </Field>
-      <Field label={t.topic}><TextField.Root maxLength={500} value={topic} onChange={e => setTopic(e.target.value)} /></Field>
-      <div className="kb-row">
-        <Field label={t.module}><TextField.Root maxLength={120} value={module} onChange={e => setModule(e.target.value)} /></Field>
-        <Field label={t.applicableVersion}>
-          <TextField.Root maxLength={120} value={applicableVersion} onChange={e => setApplicableVersion(e.target.value)} />
-        </Field>
-      </div>
-      <Field label={t.tags}><TextField.Root value={tags} onChange={e => setTags(e.target.value)} /></Field>
-      {invalid && <ErrorBox error={t.errorTags} />}
+      <details open={!!(entry?.module || entry?.applicableVersion)}>
+        <summary>{t.conditions}</summary>
+        <div className="kb-row">
+          <Field label={t.module}><TextField.Root maxLength={120} value={module} onChange={e => setModule(e.target.value)} /></Field>
+          <Field label={t.applicableVersion}>
+            <TextField.Root maxLength={120} value={applicableVersion} onChange={e => setApplicableVersion(e.target.value)} />
+          </Field>
+        </div>
+      </details>
       <Roles roles={roles} change={setRoles} ungrouped={ungrouped} />
       <div className="dialog-actions">
         <Button type="button" variant="soft" onClick={cancel}>{copy.cancel}</Button>
@@ -102,17 +91,6 @@ function Schedule({ item, pending, save, cancel }: FormActions & { item: Knowled
   </form>
 }
 
-export function Description({ item }: { item: KnowledgeHit }) {
-  const { source, kind, status, outcome, version } = item
-  return <small>
-    {item.experience ? t.views.experience : t.kinds[kind]} · {source.label || t.sources[source.kind]} · {t.version} {version}
-    {item.module && ' · ' + t.module + ' ' + item.module}
-    {item.applicableVersion && ' · ' + t.applicableVersion + ' ' + item.applicableVersion}
-    {outcome && ' · ' + t.outcomes[outcome]}
-    {status !== 'active' && <span className="kb-warning"> · {status === 'pending' && isExpired(item) ? t.expired : t.statuses[status]}</span>}
-  </small>
-}
-
 type Selection = Pick<KnowledgeHit, 'id' | 'version'>
 export function Detail({ selected, project, revision, learning, go, snapshot, close, open, similar }: ProjectView & {
   selected: Selection | 'new'
@@ -120,7 +98,7 @@ export function Detail({ selected, project, revision, learning, go, snapshot, cl
   learning: boolean
   close: () => void
   open: (item: Selection) => void
-  similar: (topic: string) => void
+  similar?: (topic: string) => void
 }) {
   const [form, setForm] = useState<'edit' | 'publish' | 'schedule'>()
   const [confirm, setConfirm] = useState(false)
@@ -166,8 +144,7 @@ export function Detail({ selected, project, revision, learning, go, snapshot, cl
           <div>
             <h3>{item.title}</h3>
             <Description item={item} />
-            <small>{date(item.updatedAt)} · {item.roles.map(role => labels.roles[role]).join('、') || t.private}</small>
-            {!!item.tags.length && <small>{item.tags.join(' · ')}</small>}
+            <small>{date(item.updatedAt)}{!item.roles.length && ' · ' + t.private}</small>
           </div>
           <div className="kb-content">{item.content}</div>
           {(item.reviewAt || item.expiresAt || item.lastVerifiedAt) && <div>
@@ -177,16 +154,16 @@ export function Detail({ selected, project, revision, learning, go, snapshot, cl
             {pendingReview && <small className="kb-warning">{expired ? t.expiredHint : t.verifyHint}</small>}
           </div>}
           <div>
-            <small>{t.source} · {t.sources[source.kind]} · {source.label} · {source.version}</small>
+            <small>{t.source} · {source.id.startsWith('review:') ? source.label : t.sources[source.kind]}</small>
             {source.excerpt && <blockquote>{source.excerpt}</blockquote>}
           </div>
           <div className="kb-row">
             {session && source.kind === 'message' && <Button size="1" variant="soft"
-              onClick={() => go({ page: 'chat', id: session.id, messageId: project.runtimeId ? source.id : undefined })}>
+              onClick={() => go({ page: 'chat', id: session.id, messageId: project.runtimeId && !source.id.startsWith('review:') ? source.id : undefined })}>
               {project.runtimeId ? t.openChat : t.openSession}
             </Button>}
             {task && <Button size="1" variant="soft" onClick={() => go({ page: 'task', id: task.id })}>{t.openTask}</Button>}
-            {item.topic && <Button size="1" variant="soft" onClick={() => similar(item.topic)}>{t.similar} · {item.topic}</Button>}
+            {similar && item.topic && <Button size="1" variant="soft" onClick={() => similar(item.topic)}>{t.similar}</Button>}
           </div>
           {!!detail.data?.evidence.length && <details>
             <summary>{t.evidence} · {detail.data.evidence.length}</summary>
@@ -204,7 +181,7 @@ export function Detail({ selected, project, revision, learning, go, snapshot, cl
             {detail.data.history.map(hit => <div key={hit.version}>
               <strong>{hit.title}</strong>
               <Description item={hit} />
-              <small>{date(hit.updatedAt)} · {hit.roles.map(role => labels.roles[role]).join('、') || t.private}</small>
+              <small>{date(hit.updatedAt)}</small>
               <div className="kb-content">{hit.content}</div>
             </div>)}
           </details>}

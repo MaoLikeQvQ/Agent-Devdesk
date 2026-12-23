@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { ToolTrace } from '@agent-devdesk/contracts/engine/trace.js'
-import { summarizeTools, traceGroups } from '../src/features/session/trace-groups'
+import { fileToolTarget, summarizeTools, traceGroups } from '../src/features/session/trace-groups'
 
 test('group by start order, separate compactions and stop unfinished calls after a reply ends', () => {
   const first = { id: 'a', kind: 'tool', name: 'bash', status: 'running' } as const
@@ -20,6 +20,19 @@ test('group by start order, separate compactions and stop unfinished calls after
 function tools(...names: string[]): ToolTrace[] {
   return names.map((name, i) => ({ id: String(i), kind: 'tool', name, status: 'completed' }))
 }
+
+test('file previews preserve public fields and distinguish a real default from hidden or older values', () => {
+  const [read, grep, find, ls] = tools('read', 'grep', 'find', 'ls')
+  assert.equal(fileToolTarget({ ...read, path: 'src/file.ts' }), 'src/file.ts')
+  assert.equal(fileToolTarget({ ...read, path: 'test/file.ts' }), 'test/file.ts')
+  assert.equal(fileToolTarget({ ...ls, scope: 'default', path: '.' }), '默认范围 项目根目录')
+  assert.equal(fileToolTarget({ ...ls, scope: 'explicit', path: '.' }), '目录 项目根目录')
+  assert.equal(fileToolTarget({ ...grep, scope: 'explicit', path: 'src', hiddenFields: ['pattern'], glob: '*.ts' }),
+    '搜索词 参数已隐藏 · 范围 src · 筛选 *.ts')
+  assert.equal(fileToolTarget({ ...find, scope: 'explicit', pattern: '*.ts', hiddenFields: ['path'] }), '匹配 “*.ts” · 范围 参数已隐藏')
+  assert.equal(fileToolTarget({ ...grep, path: '.' }), '范围 项目根目录')
+  assert.equal(fileToolTarget(read), '未记录详情')
+})
 
 test('a passage of alternating commands, reads and searches folds into one ordered activity', () => {
   const entries = tools('bash', 'bash', 'bash', 'bash', 'read', 'read', 'read', 'run_check', 'grep',

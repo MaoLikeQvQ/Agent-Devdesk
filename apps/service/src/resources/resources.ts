@@ -1,3 +1,4 @@
+import { workspaceMemorySchema } from '@agent-devdesk/contracts/engine/memory-management.js'
 import type { ChatReference } from '@agent-devdesk/contracts/engine/contracts.js'
 import type { AgentHarness, AgentTarget, MemoryEntry, MemoryProposal, ResourceUse, Skill } from '@agent-devdesk/contracts'
 import { randomUUID } from 'node:crypto'
@@ -8,27 +9,22 @@ import { AppError, now } from '../domain/domain.js'
 import type { Store } from '../storage/store.js'
 import { readText } from '../workspace/files.js'
 import { MemoryContext } from './memory-context.js'
+import { owner, registerMemoryTransfer } from './memory-transfer.js'
 import { registerSkillRoutes } from './skills.js'
 import { workspaceProposal, type ProposalLink } from './workspace-proposal.js'
 import type { MemoryProposal as EngineProposal } from '@agent-devdesk/contracts/engine/memory.js'
 import type { MemoryService } from '../engine/memory.js'
 
-const target = z.enum(['main', 'taskLead', 'worker'])
-const scope = z.object({ projectId: z.string().uuid().nullable(), target })
-const version = z.number().int().nonnegative()
-export const memory = scope.extend({
-  id: z.string().uuid().optional(), version,
-  createdAt: z.string().optional(), updatedAt: z.string().optional(),
-  title: z.string().trim().min(1).max(500), content: z.string().max(50000),
-  category: z.enum(['fact', 'decision', 'preference', 'procedure']), enabled: z.boolean(),
-}).strict()
+export const memory = workspaceMemorySchema
+const scope = z.object({ projectId: memory.shape.projectId, target: memory.shape.target })
+const version = memory.shape.version
 const ids = z.array(z.string().min(1)).max(100).refine(values => new Set(values).size === values.length)
 const harness = scope.extend({
   version, instructions: z.string().max(16000), globalMemory: z.boolean(), projectMemory: z.boolean(),
   inheritSkills: z.boolean(), skillIds: ids, delegatedSkillIds: ids,
 }).strict()
 type Scope = z.infer<typeof scope>
-export const owner = (input: Scope) => (input.projectId ?? 'global') + '/' + input.target
+export { owner }
 
 function records<T>(store: Store, kind: string, key: string, limit = -1) {
   const rows = store.db.prepare('SELECT body FROM records WHERE kind=? AND owner=? ORDER BY rowid DESC LIMIT ?')
@@ -80,6 +76,7 @@ export function roleMemoryEntry(entry: MemoryEntry): import('@agent-devdesk/cont
 
 export function registerResourceRoutes(app: FastifyInstance, store: Store, data: string) {
   registerSkillRoutes(app, store, data)
+  registerMemoryTransfer(app, store)
   function validate(input: Scope) {
     if (input.projectId) store.project(input.projectId)
     return owner(input)

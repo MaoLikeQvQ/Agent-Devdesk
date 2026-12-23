@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { SessionEdits } from "@agent-devdesk/contracts/engine/session-edits.js";
+import type { EditRun, SessionEdits } from "@agent-devdesk/contracts/engine/session-edits.js";
 import type { AgentInput } from "../src/agent/agent.js";
 import { createApi } from "../src/http/api.js";
 import { Store } from "../src/storage/store.js";
@@ -52,6 +52,28 @@ function fixture(t: TestContext, behavior: (run: (name: string, args: object) =>
   const idle = () => until(() => !workflow.discussions.busySessionIds().includes(id));
   return { app, root, post, send, idle, state, store, url, workflow, id };
 }
+
+test("workspace preferences are session-local, independent from access grants and enforced by the service", async t => {
+  const f = fixture(t, async (run, input) => {
+    assert.match(input.prompt, /已选择隔离工作区/);
+    await assert.rejects(run("session_create", { path: "reject.txt", content: "x" }), { code: "ISOLATED_WORKSPACE" });
+  });
+  const before = await f.app.inject({ url: f.url + "/edits" });
+  assert.equal(before.json().workspaceMode, "shared");
+  assert.equal((await f.post({ action: "workspace", workspaceMode: "invalid" })).statusCode, 400);
+  const result = await f.post({ action: "workspace", workspaceMode: "isolated" });
+  assert.equal(result.statusCode, 200);
+  assert.equal(result.json().workspaceMode, "isolated");
+  assert.equal(result.json().mode, "ask");
+  assert.equal((await f.post({ action: "mode", mode: "full" })).json().workspaceMode, "isolated");
+  const other = f.store.createSession(f.store.session(f.id).projectId!);
+  assert.equal((await f.app.inject({ url: "/api/sessions/" + other.id + "/edits" })).json().workspaceMode, "shared");
+  await f.send();
+  await f.idle();
+  assert.equal(f.store.mainDetail(f.id).messages.at(-1)?.text, "已处理");
+  assert.equal(existsSync(join(f.root, "reject.txt")), false);
+  assert.equal(f.store.tasks().length, 0);
+});
 
 test("project Main writes after one exact approval, exposes a scoped diff and undoes only its turn", async t => {
   const f = fixture(t, async run => { await run("session_edit", { path: "a.css", oldText: "red", newText: "blue" }); });
@@ -103,6 +125,54 @@ test("full access executes even large changes, project scripts and custom comman
   assert.equal(existsSync(join(f.root, "package.json")), false);
   assert.equal(readFileSync(join(f.root, "other.txt"), "utf8"), "demo-output");
   assert.equal(f.store.tasks().length, 0);
+});
+
+test("unrelated successful commands preserve the failed turn and its redacted evidence in the next prompt", async t => {
+  const prompts: string[] = [];
+  const f = fixture(t, async (run, input) => {
+    prompts.push(input.prompt);
+    if (prompts.length > 1) return;
+    await run("session_check", { command: 'node -e "process.exit(17)"' });
+    for (let i = 0; i < 5; i++) await run("session_check", { command: "node --version" });
+  });
+  await f.post({ action: "mode", mode: "full" });
+  await f.send();
+  await f.idle();
+  const [run] = (await f.app.inject({ url: f.url + "/edits" })).json<SessionEdits>().runs;
+  assert.deepEqual(run.checks.map(check => check.exitCode), [17, 0, 0, 0, 0, 0]);
+  assert.equal(run.status, "failed");
+  await f.send();
+  await f.idle();
+  assert.match(prompts[1], /上轮未完成/);
+  assert.match(prompts[1], /"exitCode":17/);
+  assert.doesNotMatch(JSON.stringify([run, prompts[1]]), /process\.exit|node --version/);
+});
+
+test("each failed check needs its own successful retry before the final files are verified", async t => {
+  const verification: EditRun["verification"][] = [];
+  const custom = `node -e "require('node:fs').accessSync('fixed.txt')"`;
+  const f = fixture(t, async run => {
+    await run("session_create", { path: "start.txt", content: "start" });
+    await run("session_check", { command: custom });
+    await run("session_check", { command: "npm test" });
+    await run("session_check", { command: "npm run lint" });
+    verification.push(f.state().runs[0].verification);
+    await run("session_create", { path: "fixed.txt", content: "fixed" });
+    await run("session_check", { command: custom });
+    await run("session_check", { command: "npm run lint" });
+    verification.push(f.state().runs[0].verification);
+    await run("session_check", { command: "npm test" });
+  });
+  writeFileSync(join(f.root, "package.json"), JSON.stringify({ scripts: { test: custom, lint: "node --version" } }));
+  await f.post({ action: "mode", mode: "full" });
+  await f.send();
+  await f.idle();
+  const [run] = f.state().runs;
+  assert.deepEqual(run.checks.map(check => check.success), [false, false, true, true, true, true]);
+  assert.deepEqual(verification, ["unchecked", "unchecked"]);
+  assert.equal(run.status, "completed");
+  assert.equal(run.verification, "current");
+  assert.doesNotMatch(f.workflow.discussions.edits.prompt(f.id), /上轮未完成/);
 });
 
 test("smart mode combines changed lines and distinct files, rejection and stop leave prior writes intact", async t => {
@@ -182,12 +252,20 @@ test("restart preserves the user's mode and prior changes but never resumes an o
   await assert.rejects(addFile, { code: "SESSION_EDIT_STALE" });
   edits.begin("one", "message-1");
   await addFile();
+  writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: { test: "node --version" } }));
+  const check = edits.tools("one", ["write"]).find(tool => tool.name === "session_check")!;
+  await check.execute("test", { command: "npm test" }, undefined, undefined, {} as never);
+  assert.equal(edits.state("one").runs[0].verification, "current");
+  await check.execute("fail", { command: 'node -e "process.exit(1)"' }, undefined, undefined, {} as never);
+  assert.equal(edits.state("one").runs[0].verification, "unchecked");
   store.db.close();
   store = new Store(db);
   edits = open();
   const state = edits.state("one");
   assert.equal(state.mode, "full");
   assert.equal(state.runs[0].status, "interrupted");
+  assert.equal(state.runs[0].verification, "unchecked");
+  assert.deepEqual(state.runs[0].checks.map(check => check.success), [true, false]);
   assert.equal(state.pending, undefined);
   assert.match(edits.prompt("one"), /file.md/);
   const undo = { action: "undo" as const, runId: state.runs[0].id };

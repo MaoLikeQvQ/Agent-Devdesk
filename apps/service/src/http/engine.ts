@@ -7,6 +7,7 @@ import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { AppError, activeStates } from "../domain/domain.js";
+import { registerMemoryOverview } from "../resources/memory-overview.js";
 import { WorkspaceMemories } from "./workspace-memories.js";
 import { registerKnowledgeRoutes } from "../engine/knowledge-routes.js";
 import { localQuestionSchema } from "@agent-devdesk/contracts/engine/knowledge.js";
@@ -43,6 +44,7 @@ export function registerProjectEngine(
 ) {
   const { store, data } = workflow;
   let currentRegistry: ProjectRegistry | undefined;
+  registerMemoryOverview(app, store, () => currentRegistry);
   const lookup = new LocalLookup();
   // Inherits the workspace host, origin and token checks; no project lease or model transport.
   app.post("/api/knowledge/ask-local", { bodyLimit: 8192 }, async (request, reply) => {
@@ -256,6 +258,7 @@ export function registerProjectEngine(
     let registry: ProjectRegistry | undefined;
     const cleanup = async () => {
       store.workspaceMemory = undefined;
+      store.wakeWorkspaceLearning = undefined;
       try { await memories?.close(); registry?.close(); await logs.close(); }
       finally { release(); }
     };
@@ -276,6 +279,7 @@ export function registerProjectEngine(
       }, requireIdle);
       memories = new WorkspaceMemories(store, projects);
       store.workspaceMemory = id => memories!.get(id);
+      store.wakeWorkspaceLearning = id => memories!.wake(id);
       await logs.init();
       // Use route templates only. Never capture query strings, headers or request bodies.
       scoped.addHook("onResponse", async (request, reply) => {

@@ -7,6 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { KnowledgePanel, LocalResult } from '../src/features/knowledge/local-knowledge'
 import { localQuestions, type LocalState } from '../src/features/knowledge/local-question'
 import { ProjectKnowledge, WorkspaceKnowledge } from '../src/features/knowledge/workspace-knowledge'
+import { Description, Roles } from '../src/features/runtime/knowledge/common'
 import { rememberKnowledge, restoringKnowledge } from '../src/features/runtime/views/navigation'
 import { useUi } from '../src/features/workbench/workbench-state'
 import { api } from '../src/shared/api/client'
@@ -122,6 +123,30 @@ test('工作台、刷新和运行中工程首页忽略旧范围，不预载资�
     home.questions.dispose()
   }
   assert.equal(calls.length, 3)
+})
+
+test('本机问答隐藏依据中的内部角色，保留项目、版本、条目和引用原文', () => {
+  const citations = answer.citations.map(item => ({ ...item, source: '角色记忆 · taskLead、worker', quote: '执行 worker.test.ts' }))
+  const markup = html(h(LocalResult, { state: { phase: 'answered', q, answer: { ...answer, citations } }, retry() {} }))
+  assert.doesNotMatch(markup, /角色记忆|taskLead、worker/)
+  assert.match(markup, /库存服务 · 发布[\s\S]*K-1[\s\S]*版本 3 · 记忆[\s\S]*执行 worker.test.ts/)
+})
+
+test('来源保留版本和状态，不显示内部分类，未分组仅允许授权给未分组对话', () => {
+  const controls = html(h(Roles, { roles: ['taskLead'], change() {} }))
+  assert.match(controls, /使用范围 · 已授权/)
+  assert.match(controls, /任务安排/)
+  const ungrouped = html(h(Roles, { roles: [], change() {}, ungrouped: true }))
+  assert.match(ungrouped, /仅自己/)
+  assert.match(ungrouped, /未分组对话/)
+  assert.doesNotMatch(ungrouped, /任务安排|分工执行/)
+  const description = html(h(Description, { item: {
+    id: 'M-1', version: 4, title: '发布', content: '部署检查', kind: 'preference', status: 'disabled',
+    source: { id: 'M-1', kind: 'memory', label: '全局 · taskLead', version: '4' },
+    tags: ['内部标签'], roles: ['taskLead'], topic: '', updatedAt: '',
+  } }))
+  assert.match(description, /记忆 · 版本 4[\s\S]*已停用/)
+  assert.doesNotMatch(controls + description, /角色记忆|长期记忆|短期记忆|内部标签|taskLead|worker|偏好|决策/)
 })
 
 test('刷新只恢复页面标记，旧范围、提问、管理状态不写入导航记录', t => {

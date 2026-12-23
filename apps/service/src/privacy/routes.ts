@@ -5,6 +5,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { PrivacyScope, PrivacyPreview } from "@agent-devdesk/contracts";
 import { AppError, type ModelSettings } from "../domain/domain.js";
+import { NerWorker } from "./ner-worker.js";
 import { prepare, renderDraft, restoreDraft, type Prepared } from "./session.js";
 import { analyzeCopy, destination } from "./outbound.js";
 
@@ -40,6 +41,7 @@ function fingerprint({ model, revision, keys }: Binding) {
 }
 
 export function registerPrivacyRoutes(app: FastifyInstance, resolve: (scope: PrivacyScope) => Binding, logs?: RequestLogs) {
+  const worker = new NerWorker();
   const tickets = new Map<string, Ticket>();
   function clear(id: string) {
     const ticket = tickets.get(id);
@@ -51,6 +53,7 @@ export function registerPrivacyRoutes(app: FastifyInstance, resolve: (scope: Pri
     for (const [id, item] of tickets) if (item.expires <= Date.now()) clear(id);
   }, 30_000).unref();
   app.addHook("onClose", async () => {
+    worker.close();
     clearInterval(timer);
     for (const id of tickets.keys()) clear(id);
   });
@@ -59,10 +62,16 @@ export function registerPrivacyRoutes(app: FastifyInstance, resolve: (scope: Pri
     catch { throw stale(); }
   }
 
-  app.post("/api/privacy/preview", async (request): Promise<PrivacyPreview> => {
+  app.post("/api/privacy/preview", async (request, reply): Promise<PrivacyPreview> => {
     const input = previewSchema.parse(request.body);
     const binding = access(input.scope);
-    const { values, ...preview } = prepare(input, binding.keys);
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    reply.raw.once("close", cancel);
+    const prepared = await prepare(worker, input, binding.keys, controller.signal)
+      .finally(() => reply.raw.off("close", cancel));
+    const { values, ...preview } = prepared;
+    if (controller.signal.aborted || fingerprint(access(input.scope)) !== fingerprint(binding)) throw stale();
     if (preview.action === "block") return preview;
     const target = destination(binding.model);
     if (!target) return preview;

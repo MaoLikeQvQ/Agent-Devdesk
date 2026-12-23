@@ -6,7 +6,7 @@ import { copy, toolLabel } from '../../shared/i18n/zh-CN'
 import { traceCopy as t } from './trace-zh-CN'
 import { ActivityDisclosure } from './activity-disclosure'
 import { CommandProgress, CommandTrace, useTraceDisclosure } from './command-trace'
-import { summarizeTools, traceGroups } from './trace-groups'
+import { fileToolTarget, summarizeTools, traceGroups } from './trace-groups'
 import './session-trace.css'
 
 function StatusIcon({ status }: Pick<SessionTrace, 'status'>) {
@@ -31,8 +31,10 @@ function target(item: ToolTrace) {
   if (item.name === 'browser') return item.browserAction ? t.browserAction[item.browserAction] : t.hidden
   if (item.skill) return item.skill
   if (item.command) return item.command
-  if (item.path) return [item.pattern && '“' + item.pattern + '”', item.path, item.glob].filter(Boolean).join(' · ')
-  if (['bash', 'read', 'edit', 'write', 'ls', 'grep', 'find'].includes(item.name)) return t.hidden
+  const target = fileToolTarget(item)
+  if (target) return target
+  if (item.path) return item.path
+  if (['bash', 'edit', 'write'].includes(item.name)) return t.hidden
   return ''
 }
 
@@ -103,7 +105,7 @@ function ToolDetail({ item }: { item: ToolTrace }) {
     item.elapsedMs !== undefined && t.elapsed(item.elapsedMs)].filter(Boolean)
   const trigger = <>
     <Icon size={14} aria-hidden /><span data-status={status === 'failed' ? status : undefined}>{label}</span>
-    {preview && preview !== t.hidden && <span className="trace-target" title={preview}>{preview}</span>}
+    {preview && <span className="trace-target" title={preview}>{preview}</span>}
     {status !== 'completed' && <span data-status={status}>{t.status[status]}</span>}
   </>
   return <ActivityDisclosure className="session-trace-group" label={trigger} {...disclosure}>

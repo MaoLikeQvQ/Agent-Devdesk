@@ -8,6 +8,7 @@ import { copy } from '../../../shared/i18n/zh-CN'
 import { ImagePreview } from '../../session/attachments'
 import { ActivityDisclosure, ThinkingLabel } from '../../session/activity-disclosure'
 import { SessionActivity } from '../../session/session-trace'
+import { traceCopy } from '../../session/trace-zh-CN'
 import { chat } from './zh-CN'
 
 export const ReplyLog = memo(function ReplyLog({ activity, writing }: { activity: Omit<ReplyActivity, 'message'>; writing?: boolean }) {
@@ -29,6 +30,7 @@ export const ReplyLog = memo(function ReplyLog({ activity, writing }: { activity
       {events.map((event, i) => !event.trace && <li key={i}>
         {chat.progress[event.kind]}
         {event.tool && ' · ' + chat.tools[event.tool]}
+        {event.kind === 'tool_start' && ' · ' + traceCopy.missing}
         {event.reason && ' · ' + chat.reasons[event.reason]}
       </li>)}
     </ol>
