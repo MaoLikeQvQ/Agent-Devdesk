@@ -82,8 +82,15 @@ async function terminateTree(child: ChildProcess) {
   // A checkout driver can close its pipes and outlive Git. Join the group
   // termination before releasing the index lock used for recovery.
   const deadline = Date.now() + 1500;
-  while (send(0)) {
-    if (Date.now() >= deadline) { send("SIGKILL"); break; }
+  for (;;) {
+    const expired = Date.now() >= deadline;
+    try { if (!send(0)) return; }
+    catch (error) {
+      // macOS can briefly deny a group probe as the last member exits.
+      // Recheck within the grace period, without hiding a failed kill.
+      if (expired || (error as NodeJS.ErrnoException).code !== "EPERM") throw error;
+    }
+    if (expired) { send("SIGKILL"); return; }
     await delay(25);
   }
 }

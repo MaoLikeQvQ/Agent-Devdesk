@@ -76,6 +76,35 @@ it("keeps command timeout and cancellation distinct", async () => {
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
+it.skipIf(process.platform === "win32").for(["transient", "persistent"] as const)(
+  "handles %s EPERM when checking a terminating Git process group", async mode => {
+    const cwd = await mkdtemp(join(tmpdir(), "devdesk-git-signal-"));
+    const controller = new AbortController();
+    const run = spawnGit(["hash-object", "--stdin"], { cwd, signal: controller.signal });
+    const kill = process.kill;
+    let probes = 0;
+    const denied = Object.assign(new Error("group probe denied"), { code: "EPERM" });
+    const spy = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+      if (pid === -run.child.pid! && signal === 0) {
+        probes++;
+        if (probes === 1 || mode === "persistent") throw denied;
+      }
+      return kill(pid, signal);
+    });
+    try {
+      await once(run.child, "spawn");
+      controller.abort();
+      if (mode === "persistent") await expect(run.closed).rejects.toBe(denied);
+      else expect(await run.closed).toBe(130);
+      expect(probes).toBeGreaterThan(1);
+    } finally {
+      spy.mockRestore();
+      run.child.stdin.end();
+      await rm(cwd, { recursive: true, force: true });
+    }
+  },
+);
+
 it("keeps binary content and diffs larger than the former command buffer intact", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "PiDone 二进制 "));
   try {
