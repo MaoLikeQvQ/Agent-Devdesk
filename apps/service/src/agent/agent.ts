@@ -32,7 +32,7 @@ import { delegationParameters, prepareDelegation } from '../workflow/orchestrati
 import { permittedTools } from '../domain/roles.js';
 import { meteredUsage, type MeteredUsage } from './model-usage.js';
 import type { ModelPrices } from './model-prices.js';
-import { closePiSession } from '../pi/session.js';
+import { closePiSession, promptPiSession } from '../pi/session.js';
 import { createModelRuntime } from './model-runtime.js';
 import { isGitPath, scopedFileTools, within, workspaceTools } from './agent-workspace.js';
 
@@ -711,7 +711,7 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
           signal.throwIfAborted();
           await session.steer("用户补充（限已批准范围）\n" + text, images);
         });
-        await session.prompt(await expandUserPrompt(input, resourceLoader.getPrompts().prompts), {
+        await promptPiSession(session, await expandUserPrompt(input, resourceLoader.getPrompts().prompts), {
           images: input.images,
           expandPromptTemplates: false,
           preflightResult: () => signal.throwIfAborted(),
@@ -745,7 +745,9 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
       const files = [...promptPaths, ...themePaths, ...extensionPaths, ...extensionPaths.map(path => join(dirname(path), 'instructions.md')),
         ...skillPaths.map(path => join(path, 'SKILL.md'))];
       const signature = createHash('sha256').update(JSON.stringify([
-        input.sessionDir, cwd, input.model, input.instructions, input.thinkingLevel, tools, capabilities?.revision, writeRoot, input.sourceProject, stageFile,
+        input.sessionDir, cwd, input.model, input.instructions, input.thinkingLevel, tools,
+        // The transcript may continue across runs, but Pi tools capture the usage owner when registered.
+        capabilities?.scope, capabilities?.revision, writeRoot, input.sourceProject, stageFile,
         input.extensionPaths, agentsFiles, files.map(path => [path, statSync(path, { throwIfNoEntry: false })?.mtimeMs]),
         customTools.map(({ name, parameters, description }) => [name, parameters, description]),
       ])).digest('hex');

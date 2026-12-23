@@ -10,6 +10,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { PiScope, PiServer, PiSnapshot } from "@agent-devdesk/contracts";
 import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { createModelRuntime } from "../src/agent/model-runtime.js";
+import { actorSession } from "../src/agent/actor-session.js";
+import { runAgent } from "../src/agent/agent.js";
+import { ProjectRuntimeManager } from "../src/agent/project-runtime.js";
 import { closePiSession } from "../src/pi/session.js";
 import { codeModeTool } from "../src/pi/code-mode.js";
 import { createApi } from "../src/http/api.js";
@@ -452,6 +455,35 @@ test("MCP OAuth uses a local callback, saves only scoped credentials and forgets
   await request("/api/pi/mcp", { scope, revision: authorized.revision, action: "logout", name: server.name });
   assert.equal((await state(scope)).servers[0].signedIn, false);
   assert(!service.db.secret("workspace/" + scope.projectId, "oauth", "oauth"));
+});
+
+test("TaskLead resumes its transcript but accounts for web tools under the current run", async t => {
+  const { baseUrl, dir, scope, store, workflow, responses, seen } = await setup(t);
+  const service = workflow.capabilities!;
+  const projectId = scope.projectId!;
+  const runtime = new ProjectRuntimeManager();
+  t.mock.method(service.web, "fetch", async () => new Response("<p>Public reference</p>", {
+    headers: { "Content-Type": "text/html" },
+  }));
+  try {
+    for (const run of ["first-run", "second-run"]) {
+      responses.push(anthropicToolResponse("web_fetch", { url: "https://public.example.org/" + run })
+        .replace("toolu_fixture", "toolu_" + run), anthropicTextResponse("done"));
+      const result = await runAgent({
+        role: "taskLead", projectId, cwd: join(dir, "folder"), runtime: runtime.get(projectId),
+        ...actorSession(store, join(dir, "data"), "task", "lead-1-1"),
+        pi: { service, scope: { projectId, sessionId: run } },
+        instructions: "test", prompt: "inspect " + run, tools: ["read"], skillPaths: [], extensionPaths: [],
+        model: { protocol: "anthropic-messages", baseUrl, modelId: "test-model", apiKey: "local" },
+      }, AbortSignal.timeout(12_000), () => {});
+      assert.equal(result, "done");
+      assert.equal(service.db.usage("workspace/" + projectId, run).total.count, 1, run);
+    }
+    assert.match(JSON.stringify(seen.at(-1)?.messages), /inspect first-run/);
+    assert.equal(service.db.usage("workspace/" + projectId).total.count, 2);
+  } finally {
+    await runtime.close();
+  }
 });
 
 test("project usage counts task calls without mixing sessions, roles or unrelated projects", async t => {

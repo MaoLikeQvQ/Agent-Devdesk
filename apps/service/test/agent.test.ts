@@ -10,6 +10,41 @@ import { Store } from "../src/storage/store.js";
 import { runAgent } from "../src/agent/agent.js";
 import { actorSession } from "../src/agent/actor-session.js";
 import { resolveHarness } from "../src/agent/harness.js";
+import { anthropicTextResponse } from "../tests/model-http.js";
+
+test("Main cancellation during Pi startup settles without a request and allows the next turn", { timeout: 12_000 }, async t => {
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), "devdesk-main-stop-")));
+  const runtime = new ProjectRuntimeManager();
+  const store = new Store(join(cwd, "trial.sqlite"));
+  let requests = 0;
+  const server = createServer((req, res) => {
+    requests++;
+    req.resume();
+    res.setHeader("content-type", "text/event-stream");
+    res.end(anthropicTextResponse("next turn"));
+  }).listen(0, "127.0.0.1");
+  t.after(async () => {
+    server.closeAllConnections();
+    server.close();
+    await runtime.close();
+    store.db.close();
+    await rm(cwd, { recursive: true, force: true });
+  });
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const invoke = (prompt: string, stop?: AbortController) => runAgent({
+    role: "main", cwd, ...actorSession(store, cwd, "one", "main"), instructions: "test", prompt,
+    runtime: runtime.get("project"), tools: ["read"], skillPaths: [], extensionPaths: [],
+    model: { protocol: "anthropic-messages", baseUrl: "http://127.0.0.1:" + address.port, modelId: "test-model", apiKey: "local" },
+  }, stop?.signal ?? t.signal, kind => {
+    if (kind === "agent.session_started") stop?.abort();
+  });
+  await assert.rejects(invoke("cancel", new AbortController()), { name: "AbortError" });
+  assert.equal(requests, 0);
+  assert.equal(await invoke("continue"), "next turn");
+  assert.equal(requests, 1);
+});
 
 test("default Main reads only its active stage independently of optional skills", async t => {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), "devdesk-main-stage-")));
