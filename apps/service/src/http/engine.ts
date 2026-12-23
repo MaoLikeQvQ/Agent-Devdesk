@@ -1,3 +1,6 @@
+import { PiCapabilities } from "../pi/service.js";
+import { mediaSessionAccess } from "../media/index.js";
+import { registerTerminalRoutes } from "../terminal/routes.js";
 import { RequestLogs } from "../privacy/request-logs.js";
 import { lstatSync, realpathSync } from "node:fs";
 import { join } from "node:path";
@@ -36,7 +39,7 @@ type Previews = ReturnType<typeof registerPreviewRoutes>;
 
 /** A project can keep both histories, but only one scheduler may write at a time. */
 export function registerProjectEngine(
-  app: FastifyInstance, workflow: Workflow, previews: Previews, allowedOrigins: ReadonlySet<string>, requireGit?: () => Promise<void>,
+  app: FastifyInstance, workflow: Workflow, previews: Previews, allowedOrigins: ReadonlySet<string>, requireGit?: () => Promise<void>, authenticated = false,
 ) {
   const { store, data } = workflow;
   let currentRegistry: ProjectRegistry | undefined;
@@ -94,6 +97,19 @@ export function registerProjectEngine(
   });
   const writes = new Map<string, number>();
   let projects: ProjectRuntimeManager;
+  const workspaceData = realpathSync.native(data);
+  const root = join(workspaceData, "engine");
+  if (lstatSync(root, { throwIfNoEntry: false })?.isSymbolicLink())
+    throw new Error("项目运行数据目录不能是符号链接");
+  const config = prepareServiceRoot({
+    ...serviceConfig(Number(process.env.AGENT_DEVDESK_PORT ?? 4311), root),
+    workspaceData, requireGit, defaultApproval: "human",
+  });
+  // All external-tool data belongs under the existing non-registerable service root.
+  const capabilities = new PiCapabilities(config.root, mediaSessionAccess(store, () => projects));
+  capabilities.register(app, allowedOrigins, authenticated);
+  workflow.capabilities = workflow.discussions.capabilities = capabilities;
+  const terminals = registerTerminalRoutes(app, workflow, () => projects, allowedOrigins, authenticated);
   let memories: WorkspaceMemories | undefined;
   registerPrivacyRoutes(app, scope => {
     if (scope.runtimeId) {
@@ -143,6 +159,8 @@ export function registerProjectEngine(
     const project = store.projects().find(item => samePath(item.path, path));
     if (!project) return;
     const { id } = project;
+    terminals.assertIdle(id);
+    capabilities.media.assertIdle(id);
     const busy = new Set(workflow.discussions.busySessionIds());
     if (writes.has(id) || previews.active("projects", id) ||
         store.sessions(id).some(s => busy.has(s.id) || previews.generating(s.id) || store.queued(s.id).length) ||
@@ -233,14 +251,6 @@ export function registerProjectEngine(
   }, { prefix: "/api/workspace-knowledge/:scope" });
 
   app.register(async scoped => {
-    const workspaceData = realpathSync.native(data);
-    const root = join(workspaceData, "engine");
-    if (lstatSync(root, { throwIfNoEntry: false })?.isSymbolicLink())
-      throw new Error("项目运行数据目录不能是符号链接");
-    const config = prepareServiceRoot({
-      ...serviceConfig(Number(process.env.AGENT_DEVDESK_PORT ?? 4311), root),
-      workspaceData, requireGit, defaultApproval: "human",
-    });
     const release = acquireServiceOwnership(config);
     const logs = new ServiceLogs(config.root);
     let registry: ProjectRegistry | undefined;
@@ -257,6 +267,7 @@ export function registerProjectEngine(
         const roles = store.roles(id);
         if (id || project.projectId) project.compute = {service: compute, projectId: id ?? project.projectId!};
         project.workspacePolicy = {
+          capabilities,
           tools: role => permittedTools(role, roles.find(item => item.id === role)?.tools ?? []),
           previews: id ? (signal, fullAccess) => mainPreviewTools(store, data, id, signal, fullAccess) : undefined,
           stopPreview: id ? () => previewRuntime(store, data).stop("projects" + id) : undefined,
@@ -299,5 +310,6 @@ export function registerProjectEngine(
   return {
     recentSessions: (workspace: Project[]) => projects.recentSessions(workspace),
     releaseMemories: (id: string) => memories?.remove(id),
+    terminals,
   };
 }

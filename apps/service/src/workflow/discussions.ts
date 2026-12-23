@@ -134,6 +134,7 @@ export class Discussions {
   readonly browsers = new BrowserSessions();
   emit: (event: MainLive) => void = () => {};
   private jobs = new Map<string, Job>();
+  capabilities?: import('../pi/service.js').PiCapabilities;
   compute?: import('../compute/service.js').ComputeService;
   private closing = false;
   constructor(private store: Store, private data: string, private agent: typeof runAgent,
@@ -332,7 +333,9 @@ export class Discussions {
       });
       const input = { ...mainActor, ...actor, images: context.images, userPrompt: text,
         commands: { log: this.store.localCommands, owner: id }, onModelProgress: progress,
-        extraTools: [...mainActor.extraTools, this.browsers.tool(id, signal)] };
+        pi: this.capabilities && { service: this.capabilities, scope: { sessionId: id, projectId: session.projectId } },
+        extraTools: [...mainActor.extraTools, this.browsers.tool(id, signal, this.capabilities?.web,
+          this.capabilities?.networkSignal(session.projectId ? "workspace/" + session.projectId : "ungrouped"))] };
       if (!project) {
         const cwd = join(actor.sessionDir, "workspace");
         mkdirSync(cwd, { recursive: true, mode: 0o700 });

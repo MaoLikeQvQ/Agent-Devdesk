@@ -8,6 +8,7 @@ import type { ServerConfig } from "./config.js";
 import type { Store } from "./store.js";
 
 export interface WorkspacePolicy {
+  capabilities?: import("../pi/service.js").PiCapabilities;
   tools(role: ActorInput["role"]): string[];
   previews?(signal: AbortSignal, fullAccess?: () => AbortSignal | undefined): ToolDefinition[];
   stopPreview?(): Promise<unknown>;
@@ -19,6 +20,7 @@ const denied = { block: true, reason: "当前角色或路径超出本次授权�
 /** Native SDK tools share the desktop role grants. Business tools check their own revisions. */
 export function actorWorkspace(
   config: ServerConfig, store: Store, input: ActorInput, harnessRoot: string | undefined, selectedSkills: (string | undefined)[],
+  projectTools: readonly string[] = [],
 ) {
   const policy = config.workspacePolicy;
   if (!policy) return;
@@ -32,7 +34,7 @@ export function actorWorkspace(
     if (role === "worker" && !input.implementationWorker) return false;
     return !!taskId && store.task(taskId).worktree === cwd;
   });
-  const allowed = new Set([...tools, ...input.tools.map(tool => tool.name)]);
+  const allowed = new Set([...tools, ...input.tools.map(tool => tool.name), ...projectTools]);
   async function check(name: string, args: Record<string, unknown>) {
     if (!allowed.has(name)) return denied;
     if (!tools.includes(name)) return;

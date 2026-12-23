@@ -1,0 +1,70 @@
+.composer-actions .rt-IconButton.terminal-trigger { position: relative; }
+.composer-actions .rt-IconButton.terminal-trigger[data-running]::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  right: 2px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--success);
+}
+
+.radix-themes .modal.terminal-dialog {
+  width: min(96vw, 1040px);
+  display: flex;
+  flex-direction: column;
+  max-height: 92dvh;
+}
+
+.radix-themes .modal.terminal-launch { width: min(94vw, 520px); }
+.terminal-dialog .modal-heading { flex: none; gap: var(--space-3); }
+.terminal-dialog .modal-heading h2 { flex: none; margin: 0; }
+.terminal-dialog .error-box { margin: var(--space-3) var(--space-4); }
+.terminal-tabs { flex: 1; min-width: 0; overflow: auto hidden; }
+.terminal-tabs .rt-TabsList { width: max-content; }
+.terminal-start code, .terminal-status code {
+  font: 12px/1.5 var(--font-mono);
+  color: var(--secondary);
+  overflow-wrap: anywhere;
+}
+.terminal-start .rt-SelectTrigger { max-width: 100%; }
+.terminal-note {
+  display: grid;
+  gap: var(--space-1);
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--secondary);
+}
+.terminal-note p { margin: 0; }
+.terminal-screen {
+  height: min(62dvh, 680px);
+  min-height: 140px;
+  padding: var(--space-3);
+  background: var(--well-inset);
+  overflow: hidden;
+}
+.terminal-screen .xterm { height: 100%; }
+.terminal-screen .xterm textarea { resize: none; }
+.terminal-status {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  color: var(--secondary);
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+}
+.terminal-status code {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 580px) {
+  .terminal-status { flex-wrap: wrap; gap: var(--space-3); }
+  .terminal-status code { flex-basis: 100%; }
+  .terminal-status [role=status] { margin-right: auto; }
+}

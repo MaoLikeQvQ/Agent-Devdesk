@@ -6,6 +6,7 @@ import { runAgent } from "../src/agent/agent.js";
 import { join } from "node:path";
 import { contextPolicy, defaultContext, longContextLimit } from "@agent-devdesk/contracts/engine/model-settings.js";
 import { normalizeContext } from "@earendil-works/pi-ai";
+import { estimateContextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { SettingsManager, shouldCompact } from "@earendil-works/pi-coding-agent";
 import { meteredUsage, quoteRequest } from "../src/agent/model-usage.js";
 import { configureCompaction, requestBudget } from "../src/engine/context-budget.js";
@@ -39,7 +40,9 @@ it("applies the same inclusive trigger to Pi and the last request budget check",
   const settings = SettingsManager.inMemory({}, { projectTrusted: false });
   configureCompaction(settings, sdkModel, defaultContext);
   for (const count of [239_999, 240_000]) {
-    const input = normalizeContext({ messages: [{ role: "user", timestamp: 1, content: "x".repeat(count * 4) }] });
+    const content = "x".repeat(Math.floor(count * 3.5));
+    const input = normalizeContext({ messages: [{ role: "user", timestamp: 1, content }] });
+    expect(estimateContextTokens(input).tokens).toBe(count);
     expect(requestBudget(sdkModel, input, 80).reached).toBe(count === 240_000);
     expect(shouldCompact(count, sdkModel.contextWindow, settings.getCompactionSettings(sdkModel))).toBe(count === 240_000);
     expect(requestBudget(sdkModel, input, 80, false).reached).toBe(false);

@@ -1,3 +1,4 @@
+import { WebSources } from '../web-access'
 import { Button, IconButton } from '@radix-ui/themes'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowUpRight, ChevronRight, FileText, X } from 'lucide-react'
@@ -178,6 +179,7 @@ export function MainConversation({ id, tasks, openTask, openLead, awaiting, conn
       </MessageViewport>
       <div className="composer-wrap" ref={composer}>
         {scroll.control}
+        <WebSources projectId={projectId} sessionId={id} refreshKey={messages.length + String(busy)} />
         <BrowserHandoff id={query.data.browserHandoffId} disabled={pending || queued.length > 0}
           resume={handoffId => mutation.mutate({ action: 'browser-resume', body: { handoffId } })} />
         <ErrorBox error={mutation.error ?? query.error ?? error} />

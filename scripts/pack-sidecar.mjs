@@ -79,7 +79,17 @@ function deployService(temporary) {
   mkdirSync(contracts, { recursive: true });
   copyFileSync(join(root, "packages/contracts/package.json"), join(contracts, "package.json"));
   cpSync(join(root, "packages/contracts/src"), join(contracts, "src"), { recursive: true });
-  for (const file of ["package.json", "NOTICE-BuiltinSkills.md", "NOTICE-Compute.md"]) {
+  // pnpm may hardlink this prebuild into its shared store. Replace the private
+  // deployment copy before fixing the executable bit required by posix_spawn.
+  const pty = join(modules, "node-pty");
+  const helper = ["build/Release", "prebuilds/darwin-arm64"].map(dir => join(pty, dir, "spawn-helper")).find(existsSync);
+  if (!helper) throw new Error("缺少 macOS 终端启动程序");
+  copyFileSync(helper, helper + ".private");
+  chmodSync(helper + ".private", 0o755);
+  renameSync(helper + ".private", helper);
+  accessSync(join(modules, "@earendil-works/pi-coding-agent/dist/bundle/cli.js"));
+  copyFileSync(join(root, "apps/web/src/features/terminal/NOTICE-Terminal.md"), join(deployment, "NOTICE-Terminal.md"));
+  for (const file of ["package.json", "NOTICE-BuiltinSkills.md", "NOTICE-Compute.md", "NOTICE-Pi.md"]) {
     copyFileSync(join(service, file), join(deployment, file));
   }
   cpSync(join(service, "dist"), join(deployment, "dist"), { recursive: true });
@@ -123,7 +133,17 @@ try {
     [
       "--input-type=module",
       "--eval",
-      "import Database from 'better-sqlite3'; const db = new Database(':memory:'); db.prepare('select 1').get(); db.close();",
+      `import Database from 'better-sqlite3';
+       import sharp from 'sharp';
+       import { loadQuickJSWasm } from '@earendil-works/pi-codemode';
+       import { McpClient } from '@earendil-works/pi-mcp';
+       import pty from 'node-pty';
+       const db = new Database(':memory:'); db.prepare('select 1').get(); db.close();
+       await loadQuickJSWasm();
+       await sharp({create:{width:1,height:1,channels:4,background:'black'}}).gif().toBuffer();
+       const term = pty.spawn('/bin/sh', ['-c', 'exit 0'], {env: {}, cwd: process.cwd()});
+       const exit = await new Promise(resolve => term.onExit(resolve));
+       if (exit.exitCode) throw Error('终端启动失败');`,
     ],
     deployment,
   );

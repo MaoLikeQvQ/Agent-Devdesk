@@ -1,3 +1,4 @@
+import { closePiSession } from '../pi/session.js'
 import { statSync } from 'node:fs'
 import type { WorkerPool } from '../workflow/orchestration.js'
 import type { LiveActor } from './agent.js'
@@ -23,32 +24,34 @@ export class ProjectRuntime {
     let actor: LiveActor | undefined
     try {
       const cached = this.actors.get(key)
-      const reuse = !!cached && cached.signature === signature && cached.actor.file === file && cached.stamp === stamp(file)
+      const reuse = !!cached && !cached.actor.capabilities?.closed && cached.signature === signature &&
+        cached.actor.file === file && cached.stamp === stamp(file)
       this.actors.delete(key)
-      if (cached && !reuse) cached.actor.session.dispose()
+      if (cached && !reuse) await closePiSession(cached.actor.session)
       actor = reuse ? cached!.actor : await create()
       const output = await run(actor, reuse)
       const current = stamp(actor.file)
-      if (current && !this.closed) {
+      if (current && !this.closed && !actor.capabilities?.closed) {
         this.actors.set(key, { actor, signature, stamp: current })
         actor = undefined
       }
       return output
     } finally {
       this.busy.delete(key)
-      actor?.session.dispose()
+      if (actor) await closePiSession(actor.session)
     }
   }
 
-  releaseLead(ownerDir: string) {
-    const key = 'taskLead/' + ownerDir
-    this.actors.get(key)?.actor.session.dispose()
+  release(role: 'main' | 'taskLead', ownerDir: string) {
+    const key = role + '/' + ownerDir
+    const actor = this.actors.get(key)?.actor
     this.actors.delete(key)
+    if (actor) return closePiSession(actor.session)
   }
 
   async close() {
     this.closed = true
-    for (const { actor } of this.actors.values()) actor.session.dispose()
+    await Promise.allSettled([...this.actors.values()].map(({ actor }) => closePiSession(actor.session)))
     this.actors.clear()
     const pools = [...this.pools.values()]
     this.pools.clear()
@@ -64,6 +67,10 @@ export class ProjectRuntimeManager {
     let project = this.projects.get(projectId)
     if (!project) this.projects.set(projectId, project = new ProjectRuntime())
     return project
+  }
+
+  releaseMain(projectId: string, ownerDir: string) {
+    return this.projects.get(projectId)?.release('main', ownerDir)
   }
 
   async unload(projectId: string) {

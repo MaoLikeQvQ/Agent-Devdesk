@@ -63,6 +63,7 @@ export interface ServerConfig {
   appRoot?: string;
   workspacePolicy?: import("./workspace-policy.js").WorkspacePolicy;
   projectId?: string;
+  runtimeId?: string;
   port: number;
   host: "127.0.0.1";
   settingsFile: string;

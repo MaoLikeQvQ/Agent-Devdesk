@@ -256,10 +256,11 @@ export class ProjectRuntimeManager {
       await config.projectSkillCache?.read();
       store = new Store(join(config.dataDir, "pidone.sqlite"));
       store.markInterrupted();
+      config.runtimeId = newId("R");
       const runtime = this.createRuntime(config, store);
       slot.runtime = runtime;
       slot.stoppedSessions = undefined;
-      slot.runtimeId = newId("R");
+      slot.runtimeId = config.runtimeId;
       slot.status = "running";
       return runtime;
     } catch (error) {

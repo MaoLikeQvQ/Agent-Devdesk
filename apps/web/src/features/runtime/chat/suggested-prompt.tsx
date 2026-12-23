@@ -141,10 +141,11 @@ export function SuggestedPrompt<T extends Command>({ draft, save, clear, scope, 
         </Button>)}
       </div>}
       <PromptInput key={scope} {...props} maxLength={maxLength} value={draft.text} files={draft.files}
-        onValueChange={(text, node) => {
+        onValueChange={(text, node, caret) => {
           setError('')
-          if (!composing) select(node)
-          save(editText(draft, text, node.selectionStart))
+          if (caret !== undefined) setCaret(-1)
+          else if (!composing) select(node)
+          save(editText(draft, text, caret ?? node.selectionStart))
         }}
         suggestions={{
           onCompositionStart: () => setComposing(true),

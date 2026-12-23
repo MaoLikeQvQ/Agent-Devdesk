@@ -172,6 +172,7 @@ interface Scope {
   leadCwd?: string;
 }
 interface ActorSlot {
+  capabilityRevision?: string;
   prepared: ModelResolution;
   resources: RoleResources;
   cwd?: string;
@@ -1192,7 +1193,7 @@ export class Runtime {
     return [
       ...this.edits.tools(sessionId, grants),
       ...this.memoryTools("main"),
-      this.browsers.tool(sessionId, this.titleAbort.signal),
+      this.browsers.tool(sessionId, this.titleAbort.signal, this.config.workspacePolicy?.capabilities?.web, this.browserAccess),
       ...(this.config.workspacePolicy?.previews?.(this.titleAbort.signal, () => this.edits.fullSignal(sessionId)) ?? []),
       ...(this.config.workspacePolicy ? [this.inspectOpenSpec(sessionId)] : []),
       tool("propose_memory", memoryProposalDescription, memoryProposalInput,
@@ -1573,6 +1574,12 @@ export class Runtime {
       if (!slot.users && (!slot.promise || slot.failed)) forget();
     } };
   }
+  private get capabilityRevision() {
+    return this.config.workspacePolicy?.capabilities?.signature("engine/" + this.config.projectId);
+  }
+  private get browserAccess() {
+    return this.config.workspacePolicy?.capabilities?.networkSignal("engine/" + this.config.projectId);
+  }
   private acquireMain(sessionId: string, validate?: (model: ModelResolution["model"]) => void) {
     return this.prepareActor(`main:${sessionId}`, async () => {
       let slot = this.mainLayer.agents.get(sessionId);
@@ -1581,9 +1588,9 @@ export class Runtime {
       validate?.(prepared.model);
       const resources = slot && this.pinned(slot) ? slot.resources : fresh;
       if (!slot || slot.failed || (!this.pinned(slot) && (
-        prepared.key !== slot.prepared.key || fresh.key !== slot.resources.key
+        prepared.key !== slot.prepared.key || fresh.key !== slot.resources.key || this.capabilityRevision !== slot.capabilityRevision
       ))) {
-        slot?.actor?.dispose(); slot = { prepared, resources, users: 0 };
+        await slot?.actor?.dispose(); slot = { prepared, resources, users: 0, capabilityRevision: this.capabilityRevision };
         this.mainLayer.agents.set(sessionId, slot);
       }
       const selected = slot;
@@ -1616,7 +1623,7 @@ export class Runtime {
     const round = this.collaboration.main(sessionId, slot.prepared, () => slot.actor);
     return slot.promise = this.factory.createActor({
       role: "main", taskId: null, sessionId, name: "Main", cwd: this.config.project,
-      tools: [...this.mainTools(sessionId), ...round.tools], persistConversation: true, preparedModel: slot.prepared,
+      projectTools: true, tools: [...this.mainTools(sessionId), ...round.tools], persistConversation: true, preparedModel: slot.prepared,
       investigations: round, collaborationUpdates: round.updates,
       resources: slot.resources,
       onMainInput: messageId => {
@@ -2360,6 +2367,15 @@ export class Runtime {
       taskId,
     });
   }
+  async archiveMain(sessionId: string) {
+    this.config.workspacePolicy?.capabilities?.end({ sessionId, projectId: this.config.projectId ?? null, runtimeId: this.config.runtimeId });
+    const slot = this.mainLayer.agents.get(sessionId);
+    if (slot && !this.pinned(slot)) {
+      this.mainLayer.agents.delete(sessionId);
+      await slot.actor?.dispose();
+    }
+    await this.browsers.close(sessionId);
+  }
   async stopSession(sessionId: string) {
     const session = this.store.session(sessionId);
     this.edits.finish(sessionId, "stopped");
@@ -2782,7 +2798,7 @@ export class Runtime {
     return [
       ...planningTools,
       ...teamTools,
-      this.browsers.tool(sessionId, this.titleAbort.signal),
+      this.browsers.tool(sessionId, this.titleAbort.signal, this.config.workspacePolicy?.capabilities?.web, this.browserAccess),
       {
         ...tool("run_delivery", "后台交付按当前阶段执行。首次核对计划、验证来源和隔离候选，返回提交证据所需引用。获授权且同步后再次调用可独立复验正式版本。Web 提供预览命令和可选的浏览器断言。遇到阻塞后查看回执，用单步工具续办。",
           deliveryInput, (args, signal) => this.runDelivery(taskId, sessionId, args, signal).catch(gateResult)),
@@ -2878,13 +2894,13 @@ export class Runtime {
       const prepared = slot && (scope.control || this.pinned(slot)) ? slot.prepared : await this.factory.resolveModel("taskLead");
       validate?.(prepared.model);
       if (!slot || slot.failed || (!this.pinned(slot) && !scope.control && (
-        prepared.key !== slot.prepared.key || prepared.profile.harness !== slot.prepared.profile.harness ||
+        prepared.key !== slot.prepared.key || this.capabilityRevision !== slot.capabilityRevision || prepared.profile.harness !== slot.prepared.profile.harness ||
         !!slot.control ||
         slot.cwd !== (task.worktree ?? this.config.project) ||
         fresh.key !== slot.resources.key
       ))) {
-        slot?.actor?.dispose(); scope.lead = undefined;
-        slot = { prepared, resources: fresh, cwd: task.worktree ?? this.config.project, users: 0 };
+        await slot?.actor?.dispose(); scope.lead = undefined;
+        slot = { prepared, resources: fresh, cwd: task.worktree ?? this.config.project, users: 0, capabilityRevision: this.capabilityRevision };
       }
       scope.leadSlot = slot;
       const selected = slot;
@@ -2903,7 +2919,7 @@ export class Runtime {
     const promise = this.factory.createActor({
       role: "taskLead", taskId: task.id, sessionId: session.id, name: "TaskLead",
       cwd: scope.leadCwd,
-      tools: [...this.leadTools(session.id, task.id), ...board.tools], collaborationUpdates: board.updates,
+      projectTools: true, tools: [...this.leadTools(session.id, task.id), ...board.tools], collaborationUpdates: board.updates,
       endWorkerWaitTurn: () => {
         if (scope.endDeliveryTurn) { scope.endDeliveryTurn = false; return true; }
         const call = this.scheduledLead.getStore();
@@ -3110,7 +3126,7 @@ export class Runtime {
       scope.endDeliveryTurn = false;
       if (scope.lead) {
         await scope.lead.abort();
-        scope.lead.dispose();
+        await scope.lead.dispose();
         scope.lead = undefined;
       }
       scope.leadSlot = undefined;
@@ -3536,7 +3552,7 @@ export class Runtime {
       actor = await this.factory.createActor({
         preparedModel, collaborationUpdates: board.updates,
         resources: preload?.resources ?? resources,
-        implementationWorker: true, submission, ownedPaths: work?.item.ownedPaths,
+        implementationWorker: true, projectTools: !!workerBrowser, submission, ownedPaths: work?.item.ownedPaths,
         onWorkerWrite: work?.onWrite,
         publicAssignment: objective,
         role: "worker",
@@ -3548,7 +3564,7 @@ export class Runtime {
         onModelAvailability: this.modelAvailability(workerSession.id, taskId, () => actor, () => !signal.aborted && this.store.task(taskId).status === "running" && this.store.task(taskId).goalRevision === task.goalRevision),
         tools: [
           ...this.memoryTools("worker", taskId), ...board.tools,
-          ...(workerBrowser ? [workerBrowser.tool(workerSession.id, signal)] : []),
+          ...(workerBrowser ? [workerBrowser.tool(workerSession.id, signal, this.config.workspacePolicy?.capabilities?.web, this.browserAccess)] : []),
           ...(submission ? [submission.tool] : []),
           this.scopeTool(taskId, "worker", ensureCurrent),
         ],
@@ -3933,7 +3949,7 @@ export class Runtime {
     await scope.workerJobs.drain();
     await Promise.allSettled(calls.map((call) => call.done));
     await this.takePreparedPreview(scope)?.workspace.release();
-    scope.lead?.dispose();
+    await scope.lead?.dispose();
     scope.lead = undefined;
     scope.leadSlot = undefined;
     if (pauseStatus)
@@ -4445,7 +4461,7 @@ export class Runtime {
           try {
             await stoppingActor;
           } finally {
-            actor.dispose();
+            await actor.dispose();
             scope.lead = undefined;
             scope.leadSlot = undefined;
             scope.leadResources = undefined;
@@ -4568,7 +4584,8 @@ export class Runtime {
     await Promise.allSettled([...this.actorPreparations.values()]);
     await Promise.allSettled([...this.removals.values()].map(removal => removal.job));
     await Promise.allSettled([...this.detachedOperations]);
-    for (const actor of actors) actor.dispose();
+    await Promise.allSettled([...actors].map(actor => actor.dispose()));
+    this.config.workspacePolicy?.capabilities?.refresh("engine/" + this.config.projectId);
     // A late-started job must not leave an unconfirmed tail after shutdown.
     this.store.freezeElapsed();
     await this.config.workspacePolicy?.stopPreview?.();

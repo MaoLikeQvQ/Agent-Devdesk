@@ -8,6 +8,10 @@ const external = [
   "@fission-ai/openspec",
   "@earendil-works/pi-coding-agent",
   "@earendil-works/pi-ai",
+  "@earendil-works/pi-codemode",
+  "@earendil-works/pi-mcp",
+  "node-pty",
+  "sharp",
   "unpdf",
 ];
 

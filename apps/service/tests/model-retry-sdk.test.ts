@@ -7,6 +7,7 @@ import { once } from "node:events";
 import { setTimeout as realDelay } from "node:timers/promises";
 import { compactionThreshold } from "@agent-devdesk/contracts/engine/model-settings.js";
 import { normalizeContext } from "@earendil-works/pi-ai";
+import { estimateContextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { requestBudget } from "../src/engine/context-budget.js";
 import { createAgentSession, ModelRuntime, shouldCompact } from "@earendil-works/pi-coding-agent";
 import { AgentFactory, tool } from "../src/engine/agents.js";
@@ -1007,7 +1008,13 @@ it("checks the final request budget at the exact trigger and after a context edi
   const settings = sdk.settingsManager.getCompactionSettings(model);
   expect(shouldCompact(204799, 256000, settings)).toBe(false);
   expect(shouldCompact(204800, 256000, settings)).toBe(true);
-  const input = (tokens: number) => normalizeContext({ messages: [{ role: "user" as const, timestamp: 1, content: "x".repeat(tokens * 4) }] });
+  const input = (tokens: number) => {
+    // 1.11 estimates ASCII at 3.5 characters per token. Exercise the exact product boundary.
+    const content = "x".repeat(Math.floor(tokens * 3.5));
+    const context = normalizeContext({ messages: [{ role: "user" as const, timestamp: 1, content }] });
+    expect(estimateContextTokens(context).tokens).toBe(tokens);
+    return context;
+  };
   expect(requestBudget(model, input(204799), 80).reached).toBe(false);
   expect(requestBudget(model, input(204800), 80).reached).toBe(true);
   const small = { ...model, contextWindow: 128000 };
@@ -1210,6 +1217,7 @@ it.for(["complete", "stop"] as const)("owns TaskLead preflight compaction before
     expect(history().at(-1)).toMatchObject({ id: active!.id, status: "paused" });
     expect(history().at(-1)?.events.map(e => e.kind)).toEqual(["started", "compaction_start", "paused"]);
     expect(fixture.requests).toHaveLength(3);
+    expect(actor.sdk.isIdle).toBe(true);
     const resumed = lead.run(false, "next question");
     reply(await fixture.request(3), anthropicTextResponse("short summary"));
     reply(await fixture.request(4), anthropicTextResponse("finished"));

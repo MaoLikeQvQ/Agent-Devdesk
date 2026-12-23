@@ -29,7 +29,8 @@ export async function createModelRuntime(input: ModelSettings, signal: AbortSign
       id: modelId, name: modelId, api, reasoning: thinking !== "off", input: ["text", "image"],
       contextWindow, maxTokens: Math.min(contextWindow, known?.maxTokens ?? 16_384),
       thinkingLevelMap: known?.api === api ? known.thinkingLevelMap : undefined,
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      promptCache: known?.api === api ? known.promptCache : undefined,
+      cost: known?.api === api ? known.cost : { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     }],
   });
   await modelRuntime.setRuntimeApiKey(provider, apiKey, { signal });

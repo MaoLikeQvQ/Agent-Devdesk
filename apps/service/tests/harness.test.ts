@@ -104,7 +104,7 @@ it("loads each default Harness before its first real SDK model request without r
       const system = f.system();
       expect(system).toContain(marker);
       expect(system.match(/# Agent-Devdesk \w+ Harness/g)).toHaveLength(1);
-      expect(system).toContain("expert coding assistant");
+      expect(system).toContain("coding assistant running inside pi");
       if (role === "main") {
         for (const tool of ["session_edit", "session_create", "session_check", "propose_small_task", "review_task_scope"]) {
           expect(system).toContain(tool);

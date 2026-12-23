@@ -3,7 +3,7 @@ import { restoringKnowledge } from '../runtime/views/navigation'
 
 type View = 'workspace' | 'skills' | 'knowledge' | 'requestLogs' | 'settings'
 export type TaskTab = 'plan' | 'execution' | 'code' | 'acceptance' | 'archive'
-export type SettingsTab = 'model' | 'requestLogs' | 'compute' | 'globalRoles' | 'projectSettings' | 'memory' | 'harness' | 'skills' | 'archived' | 'trash' | 'runtime' | 'appearance'
+export type SettingsTab = 'model' | 'external' | 'requestLogs' | 'compute' | 'globalRoles' | 'projectSettings' | 'memory' | 'harness' | 'skills' | 'archived' | 'trash' | 'runtime' | 'appearance'
 
 interface WorkbenchState {
   view: View

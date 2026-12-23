@@ -19,6 +19,7 @@ import { createReadStream, existsSync, lstatSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import type { Socket } from "node:net";
 import type { Writable } from "node:stream";
 import { ZodError, z } from "zod";
 import { activeStates, AppError, errorMessage, ModelInput, RoleConfig, TaskInput } from "../domain/domain.js";
@@ -62,6 +63,16 @@ function hasToken(given: string | undefined, expected: string) {
 export function createApi(workflow: Workflow, token?: string, logger: false | Writable = false, requireGit?: () => Promise<void>) {
   const { store, data } = workflow;
   const app = Fastify({ logger: logger ? { level: "info", stream: logger } : false, bodyLimit: 1024 * 1024 });
+  // Aborting a long poll can open a replacement TCP connection with no first request.
+  // Node's idle HTTP connection cleanup does not include these sockets.
+  const awaitingRequest = new Set<Socket>();
+  let stopping = false;
+  app.server.on("connection", socket => {
+    if (stopping) return socket.destroy();
+    awaitingRequest.add(socket);
+    socket.once("close", () => awaitingRequest.delete(socket));
+  });
+  app.server.on("request", request => awaitingRequest.delete(request.socket));
   const clients = new Set<(event: TaskEvent) => void>();
   store.emit = event => clients.forEach(send => send(event));
   app.addHook("onRequest", (request, reply, done) => {
@@ -96,7 +107,7 @@ export function createApi(workflow: Workflow, token?: string, logger: false | Wr
   });
 
   const previews = registerPreviewRoutes(app, workflow);
-  const projectEngine = registerProjectEngine(app, workflow, previews, localOrigin, requireGit);
+  const projectEngine = registerProjectEngine(app, workflow, previews, localOrigin, requireGit, !!token);
   registerResourceRoutes(app, store, data);
   app.get("/api/health", () => ({ ok: true }));
   app.get("/api/snapshot", () => {
@@ -127,6 +138,8 @@ export function createApi(workflow: Workflow, token?: string, logger: false | Wr
   app.post("/api/projects/:id/remove", async request => {
     const { id } = TaskPath.parse(request.params);
     const assertInactive = () => {
+      projectEngine.terminals.assertIdle(id);
+      workflow.capabilities?.media.assertIdle(id);
       const busy = new Set(workflow.discussions.busySessionIds());
       if (store.sessions(id).some(session => busy.has(session.id) || previews.generating(session.id))) {
         throw new AppError(409, "PROJECT_BUSY", "请等待会话或原型生成结束后再移除项目");
@@ -155,8 +168,10 @@ export function createApi(workflow: Workflow, token?: string, logger: false | Wr
   app.put("/api/sessions/:id/archive", async request => {
     const { archived } = z.strictObject({ archived: z.boolean() }).parse(request.body);
     const session = store.setSessionArchived(TaskPath.parse(request.params).id, archived);
-    if (archived) workflow.discussions.edits.finish(session.id, "stopped");
-    if (archived) await workflow.discussions.browsers.close(session.id);
+    if (archived) {
+      workflow.discussions.edits.finish(session.id, "stopped");
+      await workflow.releaseMain(session.projectId, session.id);
+    }
     return session;
   });
   const { discussions } = workflow;
@@ -575,6 +590,8 @@ export function createApi(workflow: Workflow, token?: string, logger: false | Wr
     if (after) for (const event of store.events(undefined, after)) send(event);
   });
   app.addHook("preClose", async () => {
+    stopping = true;
+    for (const socket of awaitingRequest) socket.destroy();
     browserInstall?.abort();
     for (const stop of streams) stop();
   });

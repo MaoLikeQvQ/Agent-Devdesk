@@ -54,6 +54,7 @@ export class Workflow {
   private closing = false;
   readonly discussions: Discussions;
   taskAwake?: TaskAwake;
+  capabilities?: import('../pi/service.js').PiCapabilities;
   compute?: import('../compute/service.js').ComputeService;
   constructor(
     readonly store: Store,
@@ -65,9 +66,17 @@ export class Workflow {
   }
 
   releaseLead(task: Task) {
-    this.runtimes.get(task.projectId).releaseLead(join(this.data, "sessions", task.id));
+    void this.runtimes.get(task.projectId).release("taskLead", join(this.data, "sessions", task.id))?.catch(() => {});
+  }
+  async releaseMain(projectId: string | null, sessionId: string) {
+    this.capabilities?.end({ projectId, sessionId });
+    await Promise.all([
+      projectId && this.runtimes.releaseMain(projectId, join(this.data, "sessions", sessionId)),
+      this.discussions.browsers.close(sessionId),
+    ]);
   }
   async unloadProject(id: string) {
+    this.capabilities?.refresh("workspace/" + id);
     await this.runtimes.unload(id);
     await Promise.all(this.store.sessions(id).map(session => this.discussions.browsers.close(session.id)));
   }
@@ -538,6 +547,8 @@ export class Workflow {
       const output = await this.engines.agent({
         commands: { log: this.store.localCommands, owner: task.id, configuredCommand: () => this.store.task(task.id).testCommand },
         compute: this.compute, projectId: task.projectId,
+        pi: browser && this.capabilities && !conflictPaths && !finish && !verifyOnly && !questionOnly
+          ? { service: this.capabilities, scope: { projectId: task.projectId, sessionId: runId } } : undefined,
         role: id, instructions: [role.instructions, finish || conflictPaths ? "" : resources.instructions].filter(Boolean).join("\n\n"), prompt: prompt + (history ? (questionOnly ? "\n\n当前追问\n" : "\n\n用户补充需求\n") + history : "") + context.text,
         images: context.images,
         cwd, sessionDir, model, proposalDir, ...session, leadTools: turn, runtime,
@@ -547,7 +558,8 @@ export class Workflow {
           ...workspaceKnowledgeTools(this.store, task.projectId, id),
           ...memoryTools(this.store, task.projectId, id, { taskId: task.id, runId })
             .filter(tool => tool.name !== "propose_memory"),
-          ...(browser ? [browser.tool(runId, signal)] : []),
+          ...(browser ? [browser.tool(runId, signal, this.capabilities?.web,
+            this.capabilities?.networkSignal("workspace/" + task.projectId))] : []),
           ...(turn?.tools(verifyOnly) ?? []),
           ...(turn && !verifyOnly ? workerControls(task, pool) : []),
         ],

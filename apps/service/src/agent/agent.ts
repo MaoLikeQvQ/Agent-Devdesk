@@ -1,7 +1,7 @@
 import { requestLogFetch } from "../privacy/request-log-fetch.js";
 import { protectModelPayload } from "../privacy/credentials.js";
 import { compactSession, recentBudget } from './session-context.js';
-import { hasCompactableHistory, localOverflow, preservePendingInput, requestBudget } from '../engine/context-budget.js';
+import { SummaryBudget, hasCompactableHistory, localOverflow, preservePendingInput, requestBudget } from '../engine/context-budget.js';
 import { localModelError, observeModelStream, type WatchModelRequest } from '../engine/model-stream.js';
 import { contextPolicy, defaultContext } from '@agent-devdesk/contracts/engine/model-settings.js';
 import { openAIStandardRate } from '@agent-devdesk/contracts/engine/long-context.js';
@@ -32,6 +32,7 @@ import { delegationParameters, prepareDelegation } from '../workflow/orchestrati
 import { permittedTools } from '../domain/roles.js';
 import { meteredUsage, type MeteredUsage } from './model-usage.js';
 import type { ModelPrices } from './model-prices.js';
+import { closePiSession } from '../pi/session.js';
 import { createModelRuntime } from './model-runtime.js';
 import { isGitPath, scopedFileTools, within, workspaceTools } from './agent-workspace.js';
 
@@ -40,6 +41,7 @@ export type AgentInput = {
   commands?: import('../local-commands.js').CommandScope;
   compute?: import('../compute/service.js').ComputeService;
   projectId?: string;
+  pi?: { service: import('../pi/service.js').PiCapabilities; scope: import('@agent-devdesk/contracts').PiScope };
   manualCompaction?: (result: Awaited<ReturnType<typeof compactSession>>) => void;
   role: Role['id'];
   instructions: string;
@@ -311,6 +313,7 @@ function observeEvents(emit: Emit, apiKey: string, cwd: string, recorder: Activi
 }
 
 export type LiveActor = {
+  capabilities?: import('../pi/session.js').SessionCapabilities;
   id: string;
   file?: string;
   session: Awaited<ReturnType<typeof createAgentSession>>['session'];
@@ -464,11 +467,14 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
       customTools.push(submission.tool);
     }
     if (input.role === 'worker' && tools.includes('bash')) customTools.push(workerShellTool(cwd, signal));
-    for (const tool of input.extraTools ?? []) {
+    const capabilities = input.pi?.service.prepare(input.pi.scope, input.role);
+    const extras = input.extraTools ?? [];
+    for (const tool of capabilities?.filter(extras) ?? extras) {
       if (tools.includes(tool.name)) throw new Error('角色工具名称重复 ' + tool.name);
       tools.push(tool.name);
       customTools.push(tool);
     }
+    tools.push(...(capabilities?.names ?? []));
     const bindings = new Map(customTools.map(tool => [tool.name, tool]));
     const create = async () => {
       const active = { input, signal, tools: bindings };
@@ -485,8 +491,9 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
       let compacted = false;
       let pendingOverflow = false;
       const reserveTokens = model.contextWindow - (threshold ?? model.contextWindow) + 1;
+      const summaryBudget = new SummaryBudget();
       const settingsManager = SettingsManager.inMemory({
-        cacheWarming: 'off',
+        cacheWarming: capabilities?.controls.cacheWarming ?? 'off',
         compaction: { enabled: true, reserveTokens, keepRecentTokens: recentBudget(model.contextWindow) },
       }, { projectTrusted: false });
       const skills = selectedSkills(cwd, agentDir, skillPaths);
@@ -513,7 +520,7 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
           stageFile ? `Main 的 OpenSpec 阶段资源（openspec-${stage}）：${stageFile}` : '',
         ].filter(section => section.trim()),
         agentsFilesOverride: () => ({ agentsFiles }),
-        extensionFactories: [{
+        extensionFactories: [...(capabilities?.factories ?? []), {
           name: 'agent-devdesk-context', hidden: true, factory: pi => {
             if (protect) pi.on('message_start', ({ message }) => {
               if (message.role === 'user' || message.role === 'toolResult') {
@@ -522,14 +529,13 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
               }
             });
             pi.on('session_before_compact', event => {
-              const { preparation } = event;
               if (protect && event.reason !== 'manual') {
                 if (compacted) return { cancel: true };
                 compacted = true;
                 if (pendingOverflow && !preservePendingInput(event)) return { cancel: true };
               }
               // Large windows should not increase the SDK's summary generation budget.
-              preparation.settings = { ...preparation.settings, reserveTokens: Math.min(16_384, reserveTokens) };
+              summaryBudget.prepare(event, Math.min(16_384, reserveTokens));
             });
           },
         }, {
@@ -598,14 +604,25 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
       const { session } = await createAgentSession({
         cwd, agentDir, model, modelRuntime, tools, resourceLoader, settingsManager, sessionManager,
         thinkingLevel: input.thinkingLevel ?? 'off',
-        customTools: customTools.map(tool => ({
+        customTools: [...(capabilities?.tools ?? []), ...customTools.map((tool): ToolDefinition => ({
           ...tool,
           execute: (...args) => {
             active.signal.throwIfAborted();
             return active.tools.get(tool.name)!.execute(...args);
           },
-        })),
+        }))],
       });
+      try {
+        await session.bindExtensions({});
+        capabilities?.bind(session, tools);
+        if (capabilities && capabilities.controls.cacheWarming !== 'off') session.subscribe(event => {
+          if (event.type === 'entry_appended' && event.entry.type === 'usage' && event.entry.kind === 'cache_warm')
+            recordUsage(event.entry);
+        });
+      } catch (error) {
+        await closePiSession(session);
+        throw error;
+      }
       {
         const stream = session.agent.streamFunction;
         const retry = settingsManager.getRetryEnabled();
@@ -626,6 +643,7 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
           const run = (requestSignal = options?.signal, providerEvent?: (data: unknown) => void,
             watch?: WatchModelRequest) => stream(current, context, {
             ...options,
+            ...summaryBudget.limit(current, context, options),
             signal: requestSignal,
             onProviderStreamEvent: providerEvent ? (data, currentModel) => {
               providerEvent(data);
@@ -664,7 +682,7 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
         };
       }
       submission?.bind(session);
-      return { id: randomUUID(), session, sessionManager, file, resourceLoader, active, recordUsage };
+      return { id: randomUUID(), session, sessionManager, file, resourceLoader, active, recordUsage, capabilities };
     };
     const run = async (actor: LiveActor, reused: boolean) => {
       const { session, sessionManager, resourceLoader, recordUsage } = actor;
@@ -727,7 +745,7 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
       const files = [...promptPaths, ...themePaths, ...extensionPaths, ...extensionPaths.map(path => join(dirname(path), 'instructions.md')),
         ...skillPaths.map(path => join(path, 'SKILL.md'))];
       const signature = createHash('sha256').update(JSON.stringify([
-        input.sessionDir, cwd, input.model, input.instructions, input.thinkingLevel, tools, writeRoot, input.sourceProject, stageFile,
+        input.sessionDir, cwd, input.model, input.instructions, input.thinkingLevel, tools, capabilities?.revision, writeRoot, input.sourceProject, stageFile,
         input.extensionPaths, agentsFiles, files.map(path => [path, statSync(path, { throwIfNoEntry: false })?.mtimeMs]),
         customTools.map(({ name, parameters, description }) => [name, parameters, description]),
       ])).digest('hex');
@@ -735,7 +753,7 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
     }
     const actor = await create();
     try { return await run(actor, false); }
-    finally { actor.session.dispose(); }
+    finally { await closePiSession(actor.session); }
   } catch (error) {
     if (input.manualCompaction && error instanceof AppError && error.code.startsWith('COMPACT_')) throw error;
     signal.throwIfAborted();

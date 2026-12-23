@@ -545,7 +545,8 @@ it.each([
     expect(JSON.stringify(await invoke("bash", {
       command: `node -e "process.stdout.write(require('node:fs').readFileSync('capability.txt','utf8'))"`,
     }))).toContain("updated value");
-    expect(actor.sdk.systemPrompt).toContain("expert coding assistant");
+    expect(actor.sdk.systemPrompt).toContain("coding assistant running inside pi");
+    expect(actor.sdk.systemPrompt).toContain("context_ping: Read current context");
     expect(actor.sdk.systemPrompt).toContain("GLOBAL_APPEND_SENTINEL");
     expect(actor.sdk.systemPrompt).toContain("PROJECT_GUIDELINE_SENTINEL");
     expect(actor.sdk.resourceLoader.getSkills().skills.map((skill) => skill.name))

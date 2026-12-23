@@ -19,6 +19,29 @@ export function configureCompaction(settings: SettingsManager, model: Model<Api>
   return original.reserveTokens;
 }
 
+// Pi 1.11 uses the model's full output limit for compaction. Keep Devdesk's smaller
+// limits separate from the trigger. Pi reuses the request context for a retry, and
+// creates a second context for a split turn's prefix, under the same abort signal.
+export class SummaryBudget {
+  private readonly runs = new WeakMap<AbortSignal, { reserve: number; split: boolean; history: boolean; first?: object }>();
+
+  prepare({ signal, preparation }: SessionBeforeCompactEvent, reserve: number) {
+    this.runs.set(signal, {
+      reserve, split: preparation.isSplitTurn && preparation.turnPrefixMessages.length > 0,
+      history: preparation.messagesToSummarize.length > 0,
+    });
+  }
+
+  limit(model: Model<Api>, context: object, options?: { signal?: AbortSignal; maxTokens?: number }) {
+    const run = options?.signal && this.runs.get(options.signal);
+    if (!run) return;
+    run.first ??= context;
+    const prefix = run.split && (!run.history || run.first !== context);
+    const cap = Math.max(1, Math.floor(run.reserve * (prefix ? 0.5 : 0.8)));
+    return { maxTokens: Math.min(cap, model.maxTokens > 0 ? model.maxTokens : cap, options?.maxTokens ?? cap) };
+  }
+}
+
 // A soft threshold has nothing to compress when the entire conversation
 // fits in the retained tail. Don't turn that into an overflow failure.
 export function hasCompactableHistory(manager: SessionManager, keepRecentTokens: number) {
