@@ -4,7 +4,7 @@ import { activeMain } from '../../workbench/session-navigation'
 export type WorkPage = 'board' | 'graph' | 'files'
 export type WorkspaceView = { page: 'chat'; id: string; messageId?: string }
   | { page: 'task'; id: string; revision?: number }
-  | { page: 'settings' | 'inbox' | 'skills' | 'knowledge' | 'requestLogs' | WorkPage }
+  | { page: 'inbox' | 'knowledge' | WorkPage }
 
 type Layout = { chat: string; panel: WorkPage; paired: boolean; showChat: boolean }
 

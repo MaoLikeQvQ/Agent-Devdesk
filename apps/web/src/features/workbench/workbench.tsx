@@ -1,11 +1,11 @@
 import { Button as AnimatedButton } from '@animate-ui/react/primitives/buttons/button'
 import { Button, Dialog, IconButton, Theme, Tooltip } from '@radix-ui/themes'
-import type { RecentEngineSession } from '@agent-devdesk/contracts'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Activity, BookOpen, Boxes, Columns3, FolderClosed, FolderTree, GitBranch, Home, MessageSquare, PanelLeft, Plus, Settings2, X } from 'lucide-react'
+import { Activity, BookOpen, Boxes, Home, PanelLeft, Plus, Settings2, X } from 'lucide-react'
 import { motion, useReducedMotion } from 'motion/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { RuntimeWorkspace, type Destination } from '../runtime'
+import { ProjectContent, type Destination } from './project-content'
+import { PanelButtons, WorkspaceHeader, type Panel } from './workspace-header'
 import { readLayout, readProjectTabs, rememberKnowledge, restoredView, restoringKnowledge, saveProjectTabs } from '../runtime/views/navigation'
 import { ProjectManager, ProjectTabs, projectUrl } from '../runtime/views/projects'
 import { SkillLibrary } from '../runtime/settings/skills'
@@ -37,10 +37,10 @@ import { ProjectSidebar } from './project-sidebar'
 import { SidebarResize } from './sidebar-resize'
 import { useTheme } from './theme'
 import { useUi, type SettingsTab } from './workbench-state'
-import { activeMain } from './session-navigation'
+import { activeMain, type ProjectSession } from './session-navigation'
 import { WorkspaceHome } from './workspace-home'
 
-type OpenProjectOptions = { startNew?: boolean; taskId?: string; recent?: RecentEngineSession }
+type OpenProjectOptions = { startNew?: boolean; launch?: boolean; recent?: ProjectSession }
 
 function handleContextMenu(event: MouseEvent) {
   if (event.defaultPrevented) return
@@ -69,8 +69,8 @@ export function Workbench() {
   const [nativeDragging, setNativeDragging] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [sidebarVisible, setSidebarVisible] = useState(true)
-  const [sidePanel, setSidePanel] = useState<'board' | 'evolution' | 'files' | null>(null)
-  const toggleSidePanel = (target: 'board' | 'evolution' | 'files') => {
+  const [sidePanel, setSidePanel] = useState<Panel | null>(null)
+  const toggleSidePanel = (target: Panel) => {
     ui.set({ panelOpen: false })
     setSidePanel(current => current === target ? null : target)
   }
@@ -84,6 +84,7 @@ export function Workbench() {
   const [restoreId, setRestoreId] = useState(() => new URL(location.href).searchParams.get('project'))
   const [stopped, setStopped] = useState(false)
   function activate(next: Destination) {
+    setSidePanel(null)
     setDestination(next)
     setTabs(list => list.includes(next.workspaceId) ? list : [...list, next.workspaceId])
     ui.selectProject(next.workspaceId)
@@ -124,15 +125,21 @@ export function Workbench() {
     enabled: ready, refetchInterval: 12000,
   })
   const activePaths = new Set(runtimes.data?.filter(item => item.runtimeId).map(item => item.path))
+  async function runningProject(id: string) {
+    const owner = model?.projects.find(item => item.id === id)
+    if (!owner) return null
+    // 常规打开和新建只查询状态，避免轮询缓存把刚停止的工程重新启动。
+    const { data } = await runtimes.refetch({ throwOnError: true })
+    return data?.find(item => item.path === owner.path && item.status === 'running' && item.runtimeId)
+  }
   const enter = useMutation({
-    mutationFn: async ({ id, startNew, taskId, recent }: { id: string } & OpenProjectOptions) => {
-      const summary = await api.engine.openFromWorkspace(id).catch(error => {
-        if (!taskId && !recent && error instanceof ApiError && error.code === 'PROJECT_FOLDER_ONLY') return null
+    mutationFn: async ({ id, startNew, launch, recent }: { id: string } & OpenProjectOptions) => {
+      const summary = launch || recent ? await api.engine.openFromWorkspace(id).catch(error => {
+        if (!recent && error instanceof ApiError && error.code === 'PROJECT_FOLDER_ONLY') return null
         throw error
-      })
+      }) : await runningProject(id)
       if (!summary) return null
       const project = api.engine.project(summary)
-      if (taskId) return { project, workspaceId: id, view: { page: 'task' as const, id: taskId } }
       const snapshot = await project.snapshot()
       if (recent) {
         if (project.id !== recent.engineProjectId || !snapshot.sessions.some(item => item.id === recent.id && activeMain(item))) {
@@ -157,7 +164,7 @@ export function Workbench() {
       if (!next) return openWorkspaceSession(id, startNew)
       activate(next)
     },
-    onSettled: () => { void runtimes.refetch() },
+    onSettled: (_, _error, { launch, recent }) => { if (launch || recent) void runtimes.refetch() },
   })
   function openProject(id: string, options: OpenProjectOptions = {}) {
     if (enter.isPending) return
@@ -166,9 +173,13 @@ export function Workbench() {
     setSidebarOpen(false)
     enter.mutate({ id, ...options })
   }
-  function leaveRuntime() {
+  function clearProjectView() {
+    setRestoreId(null)
     if (!desktop.available()) history.replaceState(null, '', projectUrl())
     setDestination(undefined)
+  }
+  function leaveRuntime() {
+    clearProjectView()
     ui.selectProject(null)
     void runtimes.refetch()
     void snapshot.refetch()
@@ -316,7 +327,6 @@ export function Workbench() {
       event.preventDefault()
       if (projectFormOpen || document.querySelector('[role="dialog"][data-state="open"]')) return
       if (key === 'o') addProject()
-      else if (destination) setDestination({ ...destination, view: { page: 'settings' } })
       else openSettings()
     }
     window.addEventListener('keydown', handleOpen)
@@ -325,7 +335,7 @@ export function Workbench() {
       window.removeEventListener('keydown', handleOpen)
       void listening.then((unlisten) => unlisten?.())
     }
-  }, [ready, addProject, projectFormOpen, openSettings, sidebarOpen, destination])
+  }, [ready, addProject, projectFormOpen, openSettings, sidebarOpen])
   const create = useMutation({
     mutationFn: api.createSession,
     onSuccess: async next => {
@@ -342,8 +352,7 @@ export function Workbench() {
   }
   function openWorkspaceSession(targetId: string | null, startNew = false) {
     enter.reset()
-    if (!desktop.available()) history.replaceState(null, '', projectUrl())
-    setDestination(undefined)
+    clearProjectView()
     const candidates = mainSessions.filter(item => item.projectId === targetId && !item.archived)
     const existing = startNew ? candidates.find(unused) : candidates.find(item => !unused(item)) ?? candidates[0]
     if (existing) {
@@ -396,34 +405,39 @@ export function Workbench() {
   const sidebarProps = {
     ready,
     recentSessions: model?.recentSessions ?? [],
-    openEngineSession: (item: RecentEngineSession) => openProject(item.projectId, { recent: item }),
+    destination, clearProjectView,
+    openEngineSession: (item: ProjectSession) => {
+      if (destination?.project.id === item.engineProjectId && destination.workspaceId === item.projectId) {
+        setDestination({ ...destination, view: { page: 'chat', id: item.id } })
+      } else openProject(item.projectId, { recent: item })
+    },
     projects, sessions: mainSessions.filter(item => item.projectId === null
       ? !emptyIds.has(item.id)
       : item.id === ui.sessionId || !unused(item)), busySessionIds: model?.busySessionIds ?? [],
-    addProject, addProjectSession, openProject, activePaths, footer: sidebarFooter,
+    addProject, addProjectSession, openProject, footer: sidebarFooter,
     openSkills: () => {
+      clearProjectView()
       setSidebarOpen(false)
       useUi.setState({ view: 'skills', detail: null, panelOpen: false })
     },
     openKnowledge: () => {
       setSidebarOpen(false)
+      if (destination) return setDestination({ ...destination, view: { page: 'knowledge' } })
       useUi.setState({ view: 'knowledge', detail: null, panelOpen: false })
     },
     openLogs: () => {
+      clearProjectView()
       setSidebarOpen(false)
       useUi.setState({ view: 'requestLogs', detail: null, panelOpen: false })
     },
     openProjectSettings: (id: string) => {
+      clearProjectView()
       if (id !== ui.projectId) ui.selectProject(id)
       openSettings('globalRoles')
     },
   }
 
   return <Theme appearance={theme} accentColor="gray" grayColor="slate" radius="large" className="workbench-theme">
-    {destination ? <RuntimeWorkspace key={destination.project.runtimeId} destination={destination}
-      projects={projects} compact={compact} back={leaveRuntime} open={openProject} manage={()=>showManager(true)}
-      tabs={<ProjectTabs projects={tabProjects} active={destination.workspaceId} open={openProject} remove={closeTab} />}
-      navigate={view => setDestination(current => current?.project === destination.project ? { ...current, view } : current)} /> :
     <div className="workbench-shell" data-sidebar-visible={visible} data-macos={desktop.macOS}>
       <aside className="project-sidebar" id="project-sidebar" hidden={!visible}>
         <SidebarResize>
@@ -441,79 +455,56 @@ export function Workbench() {
         {model ? <Settings snapshot={model} theme={theme} toggleTheme={toggle} /> : startupState}
       </main>}
       <div hidden={settings} className={'work-area' + (panelOpen && !fullPageView ? ' with-board' : '')}>
-        <main className="workspace" data-session={!!session && !fullPageView}>
-          <header className="workspace-header" data-tauri-drag-region={desktop.dragRegion}>
-            {!sidebarInTitleBar && sidebarToggle}
-            {skillsView
-              ? <div className="workspace-title"><Boxes size={18} /><strong>{copy.skills}</strong></div>
-              : knowledgeView
-                ? <div className="workspace-title"><BookOpen size={18} /><strong>{copy.knowledgeBase}</strong></div>
-              : logsView
-                ? <div className="workspace-title"><Activity size={18} /><strong>{copy.requestLog.title}</strong></div>
-              : <>
-                <div className="workspace-title">{!session && <Home size={20} />}<strong>{session?.name ?? copy.home}</strong></div>
-                <Button type="button" variant="soft" color="gray" className="workspace-project" onClick={() => setSidebarOpen(true)}>
-                  {session?.projectId === null
-                    ? <><MessageSquare size={15} /><span>{copy.ungrouped}</span></>
-                    : <><FolderClosed size={15} /><span>{project?.name ?? copy.allProjects}</span></>}
-                </Button>
-                <div className="workspace-controls">
-                  {ready && !session && <Button variant="soft" size="1" onClick={()=>showManager(true)}>{work.projects}</Button>}
-                  {ready && !session && <Button variant="soft" size="1" onClick={()=>showLibrary(true)}>{work.library}</Button>}
-                  {session?.projectId && <div className="workspace-side-group" role="group" aria-label={copy.board}>
-                    <Tooltip content={sidePanel === 'board' ? copy.closeBoard : copy.openBoard}>
-                      <IconButton type="button" variant="ghost" aria-label={sidePanel === 'board' ? copy.closeBoard : copy.openBoard}
-                        aria-pressed={sidePanel === 'board'} onClick={() => toggleSidePanel('board')}>
-                        <Columns3 size={16} />
-                      </IconButton>
-                    </Tooltip>
-                    <Tooltip content={sidePanel === 'evolution' ? copy.closeEvolution : copy.openEvolution}>
-                      <IconButton type="button" variant="ghost" aria-label={sidePanel === 'evolution' ? copy.closeEvolution : copy.openEvolution}
-                        aria-pressed={sidePanel === 'evolution'} onClick={() => toggleSidePanel('evolution')}>
-                        <GitBranch size={16} />
-                      </IconButton>
-                    </Tooltip>
-                    <Tooltip content={sidePanel === 'files' ? copy.closeProjectFiles : copy.openProjectFiles}>
-                      <IconButton type="button" variant="ghost" aria-label={sidePanel === 'files' ? copy.closeProjectFiles : copy.openProjectFiles}
-                        aria-pressed={sidePanel === 'files'} onClick={() => toggleSidePanel('files')}>
-                        <FolderTree size={16} />
-                      </IconButton>
-                    </Tooltip>
-                  </div>}
-                  {session && <Tooltip content={copy.newSession}><IconButton type="button" variant="ghost" aria-label={copy.newSession} onClick={addSession}><Plus size={19} /></IconButton></Tooltip>}
-                  {selected && <Tooltip content={panelOpen ? copy.hideTaskDetails : copy.showTaskDetails}>
-                    <AnimatedButton ref={panelToggle} type="button" className="animated-icon-button" tapScale={0.94} aria-controls="task-panel" aria-expanded={panelOpen}
-                      aria-label={panelOpen ? copy.hideTaskDetails : copy.showTaskDetails} onClick={() => ui.set({ panelOpen: !panelOpen })}>
-                      <PanelRight size={19} aria-hidden="true" animateOnHover={!reduceMotion} />
-                    </AnimatedButton>
-                  </Tooltip>}
-                </div>
+        <main className="workspace" data-session={destination ? destination.view.page === 'chat' : !!session && !fullPageView}>
+          {destination ? <ProjectContent key={destination.project.runtimeId} destination={destination}
+            toggle={!sidebarInTitleBar && sidebarToggle} projectName={project?.name ?? copy.allProjects}
+            chooseProject={() => setSidebarOpen(true)} manage={() => showManager(true)} library={() => showLibrary(true)}
+            open={openProject}
+            tabs={<ProjectTabs projects={tabProjects} active={destination.workspaceId} open={openProject} remove={closeTab} />}
+            navigate={view => setDestination(current => current?.project === destination.project ? { ...current, view } : current)} /> : <>
+            <WorkspaceHeader toggle={!sidebarInTitleBar && sidebarToggle}
+              title={skillsView ? copy.skills : knowledgeView ? copy.knowledgeBase : logsView ? copy.requestLog.title : session?.name ?? copy.home}
+              icon={skillsView ? <Boxes size={18} /> : knowledgeView ? <BookOpen size={18} /> : logsView ? <Activity size={18} /> : !session && <Home size={20} />}
+              chooseProject={fullPageView ? undefined : () => setSidebarOpen(true)}
+              projectName={project?.name} ungrouped={session?.projectId === null}>
+              {!fullPageView && <>
+                {ready && !session && <Button variant="soft" size="1" onClick={()=>showManager(true)}>{work.projects}</Button>}
+                {ready && !session && <Button variant="soft" size="1" onClick={()=>showLibrary(true)}>{work.library}</Button>}
+                {session?.projectId && <PanelButtons active={sidePanel} toggle={toggleSidePanel} />}
+                {session && <Tooltip content={copy.newSession}><IconButton type="button" variant="ghost" aria-label={copy.newSession} onClick={addSession}><Plus size={19} /></IconButton></Tooltip>}
+                {selected && <Tooltip content={panelOpen ? copy.hideTaskDetails : copy.showTaskDetails}>
+                  <AnimatedButton ref={panelToggle} type="button" className="animated-icon-button" tapScale={0.94} aria-controls="task-panel" aria-expanded={panelOpen}
+                    aria-label={panelOpen ? copy.hideTaskDetails : copy.showTaskDetails} onClick={() => ui.set({ panelOpen: !panelOpen })}>
+                    <PanelRight size={19} aria-hidden="true" animateOnHover={!reduceMotion} />
+                  </AnimatedButton>
+                </Tooltip>}
               </>}
-          </header>
-          <div className="workspace-content">
-            <ErrorBox error={create.error} />
-            {!ready && !settings && startupState}
-            {ready && snapshot.isError && <ErrorBox error={snapshot.error} retry={() => void snapshot.refetch()} />}
-            {model && (skillsView
-              ? <SkillsPage skills={model.skills} projects={projects} />
-              : knowledgeView
-                ? <WorkspaceKnowledge projects={projects} sessions={sessions} initialProjectId={ui.projectId} openSession={ui.selectSession} />
-              : logsView ? <RequestLogs />
-              : session?.target === 'main' ? <MainConversation key={session.id} id={session.id} tasks={tasks} openTask={ui.openTask}
-                  board={sessionBoard} taskPanelOpen={panelOpen}
-                  onReviewOpen={() => { setSidePanel(null); ui.set({ panelOpen: false, detail: null }) }}
-                  openLead={id => {
-                    const target = sessions.find(item => item.taskId === id)
-                    if (target?.target === 'task') ui.openTaskRecord(target.id, target.projectId)
-                    else ui.openTask(id, 'execution')
-                  }}
-                  awaiting={model.awaitingAnswerTaskIds ?? []} connections={model.connections} openModels={() => openSettings('model')} />
-              : session ? <ChatWindow key={session.id} board={sessionBoard}>
-                <Conversation key={session.id} id={session.taskId} openDetails={() => ui.openTask(session.taskId)}
-                  onOrigin={selected?.originMainSessionId ? () => ui.selectSession(selected.originMainSessionId!, selected.projectId) : undefined} />
-              </ChatWindow>
-              : <WorkspaceHome tasks={tasks} projects={projects} usage={model.usage} showProject={!ui.projectId} awaitingAnswerTaskIds={model.awaitingAnswerTaskIds ?? []} openTask={ui.openTask} boardHeading={boardHeading} />)}
-          </div>
+            </WorkspaceHeader>
+            <div className="workspace-content">
+              <ErrorBox error={create.error} />
+              {!ready && !settings && startupState}
+              {ready && snapshot.isError && <ErrorBox error={snapshot.error} retry={() => void snapshot.refetch()} />}
+              {model && (skillsView
+                ? <SkillsPage skills={model.skills} projects={projects} />
+                : knowledgeView
+                  ? <WorkspaceKnowledge projects={projects} sessions={sessions} initialProjectId={ui.projectId} openSession={ui.selectSession} />
+                : logsView ? <RequestLogs />
+                : session?.target === 'main' ? <MainConversation key={session.id} id={session.id} tasks={tasks} openTask={ui.openTask}
+                    board={sessionBoard} taskPanelOpen={panelOpen}
+                    onReviewOpen={() => { setSidePanel(null); ui.set({ panelOpen: false, detail: null }) }}
+                    openLead={id => {
+                      const target = sessions.find(item => item.taskId === id)
+                      if (target?.target === 'task') ui.openTaskRecord(target.id, target.projectId)
+                      else ui.openTask(id, 'execution')
+                    }}
+                    awaiting={model.awaitingAnswerTaskIds ?? []} connections={model.connections} openModels={() => openSettings('model')} />
+                : session ? <ChatWindow key={session.id} board={sessionBoard}>
+                  <Conversation key={session.id} id={session.taskId} openDetails={() => ui.openTask(session.taskId)}
+                    onOrigin={selected?.originMainSessionId ? () => ui.selectSession(selected.originMainSessionId!, selected.projectId) : undefined} />
+                </ChatWindow>
+                : <WorkspaceHome tasks={tasks} projects={projects} usage={model.usage} showProject={!ui.projectId} awaitingAnswerTaskIds={model.awaitingAnswerTaskIds ?? []} openTask={ui.openTask} boardHeading={boardHeading} />)}
+            </div>
+          </>}
         </main>
         <aside className="task-panel" id="task-panel" hidden={!panelOpen || fullPageView} aria-label={copy.taskSections}>
           <motion.div className="task-panel-content" initial={false}
@@ -535,10 +526,10 @@ export function Workbench() {
             : <ProjectSidebar {...sidebarProps} onChoose={() => setSidebarOpen(false)} />}
         </Dialog.Content>
       </Dialog.Root>
-    </div>}
+    </div>
       {trashGroup && <TaskTrashDialog selection={{ action: 'trash', tasks: trashGroup }} onClose={() => ui.set({ trashTaskId: undefined })} />}
       {manager && <ProjectManager projects={projects} runtimes={runtimes.data ?? []} current={destination?.workspaceId}
-        close={() => {showManager(false);setStopped(false)}} open={openProject} error={runtimes.error ?? (stopped ? work.stopped : null)}
+        close={() => {showManager(false);setStopped(false)}} open={id => openProject(id, { launch: true })} error={runtimes.error ?? (stopped ? work.stopped : null)}
         add={() => {showManager(false);addProject()}} stopped={id => closeTab(id,false)} />}
       {library && <Modal title={work.library} className="skill-library-modal" onClose={() => showLibrary(false)}>
         <div className="skill-library-body"><SkillLibrary refresh={()=>void snapshot.refetch()} /></div>

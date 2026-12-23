@@ -363,6 +363,7 @@
 }
 .workspace-project svg { color: var(--muted); }
 .workspace-controls { display: flex; align-items: center; margin-left: auto; gap: 4px; }
+.workspace-controls .rt-IconButton { box-sizing: border-box; }
 .workspace-controls > .rt-IconButton {
   margin: 0;
   width: 30px;
@@ -558,6 +559,8 @@
   .project-sidebar { display: none; }
   .workspace-header { padding: 0 12px; }
   .workspace-header .workspace-project { display: none; }
+  .workspace-controls .preview-trigger span { display: none; }
+  .workspace-controls .preview-trigger { margin: 0; }
 }
 @media (max-width: 350px) {
   .workspace-header { padding-inline: 6px; gap: 4px; }

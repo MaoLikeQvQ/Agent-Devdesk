@@ -65,8 +65,15 @@ flowchart TD
     Valid -->|是| Home["首页汇总项目、最近会话和任务"]
     Home --> Events["订阅工作台事件并定期刷新"]
     Home --> Pick{"用户进入哪里"}
-    Pick -->|原会话或未分组| Session["工作台会话"]
-    Pick -->|打开工程| Runtime["检查目录与运行实例"]
+    Pick -->|首页新建会话| Free["未分组会话"]
+    Pick -->|项目菜单打开项目或项目行新建会话| Running{"该目录有运行中的工程吗"}
+    Running -->|否| Session["工作台项目会话"]
+    Running -->|是| Runtime["复用现有工程实例"]
+    Pick -->|选择最近会话| Source{"会话来源"}
+    Source -->|工作台| Existing["按原会话 ID 打开"]
+    Source -->|工程| Bridge["启动或复用对应工程实例"]
+    Bridge --> Target["有指定会话时核对原会话 ID"]
+    Pick -->|项目控制面板打开工程| Bridge
     Pick -->|全局管理| Settings["设置、技能、记忆与请求日志"]
 ```
 
@@ -78,7 +85,8 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    Work["从工作台项目打开"] --> Bridge["POST /api/projects/:id/engine"]
+    Work["从项目控制面板启动或打开工程"] --> Bridge["POST /api/projects/:id/engine"]
+    History["定位指定的工程历史会话"] --> Bridge
     Bridge --> Lookup{"真实目录已有工程登记吗"}
     Lookup -->|是| Start["请求启动或复用实例"]
     Lookup -->|否| Git{"目录绑定有效且有 Git 标记吗"}
@@ -97,40 +105,42 @@ flowchart TD
     Open --> Page
 ```
 
-- 打开普通目录时，只有一般打开操作收到 `PROJECT_FOLDER_ONLY` 才转入原会话。带指定任务或最近工程会话时要保留原身份，不能随意改投另一个会话。
+- 在项目控制面板点「打开」时，普通目录返回 `PROJECT_FOLDER_ONLY`，工作台转入该目录的会话。指定的工程历史会话无法打开时要保留原身份，不能改投其他会话。
 - 原会话、排队消息、任务、咨询、预览、终端或媒体作业可能占用目录。工程接管后，原入口受保护的写请求会被拦截。只读浏览项目文件可以单独执行。
-- 从首页打开时，前端按目标任务、指定历史、已保存布局或最近可用 Main 定位。请求新会话时会检查空会话是否已有草稿、未决问题或其他活动。
+- 项目菜单的「打开项目」和项目行的「新建会话」只查运行状态，不调用启动接口。请求新会话时会检查空会话是否已有草稿、未决问题或其他活动。
 
 定位 [工程登记](../../../apps/service/src/engine/project-registry.ts)、[实例管理](../../../apps/service/src/engine/project-runtime.ts)、[工程客户端](../../../apps/web/src/engine/index.ts)和[运行时手册](../modules/runtime/projects.md)。
 
 ## 1.5 工作台怎样组织页面
 
-页面状态决定“现在看什么”，服务快照决定“现在有什么”。例如，重新打开上次的分栏布局时，客户端仍要确认原 Main 会话有效。
+首页、会话和工程内容共用同一套工作台和项目侧栏。切换项目时，客户端根据来源选择会话接口。重新打开上次的分栏布局时，客户端仍要确认原 Main 会话有效。
 
 ```mermaid
 flowchart TD
-    Workbench["工作台根组件"] --> Destination{"已进入 Git 工程吗"}
-    Destination -->|否| Home["首页、原会话和原任务视图"]
-    Destination -->|是| Project["按运行实例读取工程快照"]
+    Workbench["工作台根组件"] --> Sidebar["共用项目侧栏与最近会话"]
+    Sidebar --> Destination{"内容来源"}
+    Destination -->|工作台快照| Home["首页、工作台会话与任务"]
+    Destination -->|工程实例| Project["按运行实例读取工程快照"]
     Project --> Page{"导航目标"}
     Page -->|会话或工作页| Layout["恢复该工程的布局偏好"]
     Layout --> Dual{"启用分栏且有足够宽度和会话吗"}
     Dual -->|是| Pair["会话与看板、演进图或文件并排"]
     Dual -->|否| One["显示当前选择的页面"]
     Page -->|任务或通知| Detail["定位原消息、任务或交付版本"]
-    Page -->|管理| Settings["设置、技能、知识库与请求日志"]
+    Page -->|工程操作| Settings["会话列表、消息中心、运行设置和项目控制面板"]
+    Sidebar --> Global["工作区设置、技能、知识库与请求日志"]
 ```
 
 工程标签和布局写入浏览器会话存储。明确打开的任务详情只作为当次导航目标。刷新时优先核对有效 Main 和工作页，避免把一次查看任务当作默认会话。页面查询缓存按实例区分，事件到达后按需更新，具体见[会话与事件流](02-sessions.md)。
 
-定位[工作台状态](../../../apps/web/src/features/workbench/workbench-state.ts)、[工程页面组合](../../../apps/web/src/features/runtime/index.tsx)、[导航与恢复](../../../apps/web/src/features/runtime/views/navigation.ts)和[布局测试](../../../apps/web/test/runtime-navigation.test.ts)。
+定位[工作台状态](../../../apps/web/src/features/workbench/workbench-state.ts)、[项目侧栏](../../../apps/web/src/features/workbench/project-sidebar.tsx)、[共用标题栏](../../../apps/web/src/features/workbench/workspace-header.tsx)、[工程内容区](../../../apps/web/src/features/workbench/project-content.tsx)、[导航与恢复](../../../apps/web/src/features/runtime/views/navigation.ts)和[布局测试](../../../apps/web/test/runtime-navigation.test.ts)。
 
 ## 1.6 离开、停止、退出分别做什么
 
 ```mermaid
 flowchart TD
-    Action{"用户操作"} -->|返回工作台| Leave["取消当前视图订阅，工程继续运行"]
-    Action -->|停止工程| Confirm{"有活动且未确认吗"}
+    Action{"用户操作"} -->|切回首页或其他项目| Leave["取消当前视图订阅，工程继续运行"]
+    Action -->|项目控制面板停止工程| Confirm{"有活动且未确认吗"}
     Confirm -->|有| Wait["提示确认，保留实例"]
     Confirm -->|无或已确认| Stop["进入 stopping，取消请求并等待释放"]
     Stop --> Close["标记中断、关闭工程库"]

@@ -2,11 +2,31 @@
 
 [开发文档](README.md) · [工程身份和本地存储](modules/runtime/projects.md) · [会话与事件](modules/runtime/sessions.md) · [任务开发](modules/tasks/dispatch.md)
 
-Agent-Devdesk 的本机服务保留原工作台接口，同时在同一端口注册 `/api/v2`。添加 Git 项目、在 Git 项目中新建会话或选择「打开项目」都会启动新版运行时。所有会话入口使用[统一知识库](knowledge.md)。未绑定过运行时且没有 .git 的普通文件夹直接进入原会话。原有会话和任务也保留各自的入口。新版功能可通过 [Web 客户端](../../apps/web/src/engine/index.ts) 和 [服务端入口](../../apps/service/src/http/engine.ts) 使用。
+Agent-Devdesk 的本机服务在同一端口提供工作台接口和工程接口 `/api/v2`。所有会话入口使用[统一知识库](knowledge.md)。原有会话和任务保留各自的入口。详见 [Web 客户端](../../apps/web/src/engine/index.ts) 和 [服务端入口](../../apps/service/src/http/engine.ts)。
+
+## 新建会话与打开工程
+
+[工作台](../../apps/web/src/features/workbench/workbench.tsx)始终使用同一个[项目侧栏](../../apps/web/src/features/workbench/project-sidebar.tsx)。项目菜单的「打开项目」和项目行的「新建会话」都会检查工程是否已运行。前者优先打开已有内容，后者进入空白会话。两者都不会启动已停止的工程。
+
+```mermaid
+flowchart TD
+    A[首页顶部新建会话] --> B[工作台未分组会话]
+    C[添加项目或在项目行新建会话] --> D{该目录有运行中的工程吗}
+    J[项目菜单打开项目] --> D
+    D -->|没有| E[工作台项目会话]
+    D -->|有| F[复用当前工程实例]
+    G[在项目控制面板打开 Git 工程] --> H[启动或复用工程实例]
+    K[选择工程历史会话] --> H
+    H --> I[核对工程和会话身份]
+    I --> L[在工作台内显示工程内容]
+    F --> L
+```
+
+浏览最近会话列表不会启动工程。点击其中一条工程会话时，工作台按原工程和会话 ID 查找记录。切换到首页或其他项目后，已启动的工程继续运行。要恢复同一目录的工作台会话写入，先确认没有需要继续执行的任务，再到「项目控制面板」选择「停止」并确认。
 
 ## 普通文件夹与工程项目
 
-| 操作 | 当前工作台 | 新版工程引擎 |
+| 操作 | 工作台接口 | 工程接口 |
 | --- | --- | --- |
 | 登记与讨论 | 允许普通文件夹 | 登记时核验 Git 根目录、元数据归属和系统 Git 2.43 以上版本 |
 | 按范围拟提案 | 没有分支或提交时，在服务数据目录生成只供审阅的草稿。原项目仅供读取。已有基线时用独立工作树 | 从已提交版本读取 OpenSpec 配置、schema 和正式规格，在会话规划区生成 change |
@@ -17,7 +37,7 @@ Agent-Devdesk 的本机服务保留原工作台接口，同时在同一端口注
 
 ## 接入一个已登记的工程
 
-前端通过已有的桌面连接发起请求。开发浏览器通过 Vite 代理连接。以下片段的 workspaceProjectId 来自原工作台快照。
+前端通过已有的桌面连接发起请求。开发浏览器通过 Vite 代理连接。以下片段演示从项目控制面板打开工程，`workspaceProjectId` 来自工作台快照。
 
 ```ts
 const summary = await api.engine.openFromWorkspace(workspaceProjectId)
@@ -34,7 +54,7 @@ const events = project.subscribe(controller.signal, snapshot.lastSeq, onEvent)
 
 ## 从工作台使用项目运行时
 
-首页打开「项目控制面板」，选择已登记的 Git 项目并点击「打开」。原有会话仍可从侧栏进入，在原会话中查看项目文件不会启动运行时。
+首页打开「项目控制面板」，选择已登记的 Git 项目并点击「打开」。在[工程内容区](../../apps/web/src/features/workbench/project-content.tsx)顶部切换任务看板、任务演进和项目文件。点右上角「工程操作」可查看会话列表、消息中心和运行设置，也可打开项目控制面板。工作台会话仍可从同一侧栏进入，在其中查看项目文件不会启动运行时。
 
 | 入口 | 可以做什么 | 使用范围 |
 | --- | --- | --- |

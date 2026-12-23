@@ -30,7 +30,7 @@ type Props = {
   project: EngineProject
   snapshot: Snapshot
   sessionId: string
-  model?: string
+  model?: string | null
   refresh: () => void
   messageId?: string
   onNew: () => void

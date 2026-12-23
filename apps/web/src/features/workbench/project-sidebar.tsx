@@ -2,31 +2,34 @@ import { Button, DropdownMenu, IconButton, TextField, Tooltip } from '@radix-ui/
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { BookOpen, Boxes, ChevronDown, ChevronsDownUp, ChevronsUpDown, Ellipsis, FolderClosed, FolderCog, FolderMinus, FolderOpen, FolderPlus, House, LoaderCircle, Plus, Search, SquarePen, X } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import type { Project, ChatSession, RecentSession, RecentEngineSession } from '@agent-devdesk/contracts'
+import type { Project, ChatSession, RecentSession } from '@agent-devdesk/contracts'
 import { copy } from '../../shared/i18n/zh-CN'
 import { desktop } from '../../shared/platform/desktop'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../shared/api/client'
 import { DesktopContextMenu, ErrorBox, LoadingLabel, Modal } from '../../shared/ui/ui'
 import { runtime as labels } from '../runtime/zh-CN'
 import { ArchiveButton } from './session-archive'
 import { RequestLogLink } from '../request-logs/request-logs'
 import { useUi } from './workbench-state'
-import { sidebarSessions } from './session-navigation'
+import { sidebarSessions, type ProjectSession } from './session-navigation'
+import type { Snapshot as ProjectSnapshot } from '@agent-devdesk/contracts/engine/contracts.js'
+import type { Destination } from './project-content'
 
-type SidebarSession = ChatSession | RecentEngineSession
+type SidebarSession = ChatSession | ProjectSession
 
-export function ProjectSidebar({ ready, projects, sessions, recentSessions, openEngineSession, busySessionIds, addProject, addProjectSession, openProject, activePaths: _activePaths, openSkills, openKnowledge, openLogs, openProjectSettings, footer, onChoose }: {
+export function ProjectSidebar({ ready, projects, sessions, recentSessions, openEngineSession, busySessionIds, addProject, addProjectSession, openProject, destination, clearProjectView, openSkills, openKnowledge, openLogs, openProjectSettings, footer, onChoose }: {
   ready: boolean
   projects: Project[]
   sessions: ChatSession[]
   recentSessions: RecentSession[]
-  openEngineSession: (item: RecentEngineSession) => void
+  openEngineSession: (item: ProjectSession) => void
   busySessionIds: string[]
   addProject: () => void
   addProjectSession: (id: string | null) => void
   openProject: (id: string) => void
-  activePaths: Set<string>
+  destination?: Destination
+  clearProjectView: () => void
   openSkills: () => void
   openKnowledge: () => void
   openLogs: () => void
@@ -71,8 +74,17 @@ export function ProjectSidebar({ ready, projects, sessions, recentSessions, open
     disabled: archive.isPending,
     change: (id: string, archived: boolean) => archive.mutate({ id, archived }),
   }
+  // 订阅当前工程已有的快照，侧栏本身不启动工程或建立第二条事件流。
+  const { data: running } = useQuery<ProjectSnapshot>({
+    queryKey: ['runtime', destination?.project.runtimeId],
+    queryFn: skipToken,
+  })
+  const activeChat = destination?.view.page === 'chat' ? destination.view.id : undefined
   const projectNames = new Map(projects.map(item => [item.id, item.name]))
-  const { recent: ordered, remaining } = sidebarSessions(sessions, recentSessions)
+  const { recent: ordered, remaining, projectDrafts } = sidebarSessions(sessions, recentSessions,
+    destination && running ? {
+      projectId: destination.workspaceId, engineProjectId: destination.project.id, sessions: running.sessions,
+    } : undefined)
   const sessionsByProject = new Map(projects.map(item => [item.id, [] as SidebarSession[]]))
   const recent: SidebarSession[] = []
   for (const item of ordered) {
@@ -86,29 +98,36 @@ export function ProjectSidebar({ ready, projects, sessions, recentSessions, open
   for (const item of remaining.values()) {
     if (item.projectId) sessionsByProject.get(item.projectId)?.push(item)
   }
+  for (const item of projectDrafts.values()) sessionsByProject.get(item.projectId)?.push(item)
   const groups = projects.flatMap((project) => {
     const items = sessionsByProject.get(project.id) ?? []
     if (!needle || project.name.toLocaleLowerCase().includes(needle)) return [{ project, items }]
-    const matches = items.filter((item) => item.name.toLocaleLowerCase().includes(needle))
+    const matches = items.filter(item => [item.name, item.id].some(value => value.toLocaleLowerCase().includes(needle)))
     return matches.length ? [{ project, items: matches }] : []
   })
 
   function sessionRows(items: SidebarSession[], showProject = false) {
     return items.map(item => {
       const engine = 'engineProjectId' in item
+      const currentEngine = engine && destination?.project.id === item.engineProjectId
+      const selected = engine ? currentEngine && activeChat === item.id : sessionId === item.id
+      const busy = engine ? currentEngine && running?.busySessionIds.includes(item.id) : busySessionIds.includes(item.id)
       const projectName = showProject && item.projectId ? projectNames.get(item.projectId) : undefined
       return <div className="sidebar-project-line" key={engine ? item.engineProjectId + '/' + item.id : item.id}>
         <Button type="button" variant="ghost" className="sidebar-row sidebar-session" title={item.name}
-          aria-current={!engine && view === 'workspace' && sessionId === item.id ? 'page' : undefined}
+          aria-current={view === 'workspace' && selected ? 'page' : undefined}
           onClick={() => {
             if (engine) openEngineSession(item)
-            else selectSession(item.id, item.projectId)
+            else {
+              clearProjectView()
+              selectSession(item.id, item.projectId)
+            }
             setSearch('')
             setSearchOpen(false)
             onChoose?.()
           }}>
           <span>{item.name}{projectName && <small>{projectName}</small>}</span>
-          {!engine && busySessionIds.includes(item.id) && <LoaderCircle className="spinner" size={14} role="img" aria-label={copy.runningAgent} />}
+          {busy && <LoaderCircle className="spinner" size={14} role="img" aria-label={copy.runningAgent} />}
         </Button>
         {!engine && <>
           <Tooltip content={copy.renameSession}>
@@ -123,7 +142,10 @@ export function ProjectSidebar({ ready, projects, sessions, recentSessions, open
 
   function chooseProject(id: string | null) {
     if (id) openProject(id)
-    else selectProject(null)
+    else {
+      clearProjectView()
+      selectProject(null)
+    }
     setSearch('')
     setSearchOpen(false)
     onChoose?.()
@@ -197,7 +219,7 @@ export function ProjectSidebar({ ready, projects, sessions, recentSessions, open
       </Button>
       <Button variant="ghost" className="sidebar-row" aria-current={view === 'skills' ? 'page' : undefined}
         onClick={() => { openSkills(); onChoose?.() }}><Boxes size={16} /><span>{copy.skills}</span></Button>
-      <Button variant="ghost" className="sidebar-row" aria-label={copy.knowledgeBase} aria-current={view === 'knowledge' ? 'page' : undefined}
+      <Button variant="ghost" className="sidebar-row" aria-label={copy.knowledgeBase} aria-current={view === 'knowledge' || destination?.view.page === 'knowledge' ? 'page' : undefined}
         onClick={() => { openKnowledge(); onChoose?.() }}><BookOpen size={16} /><span>{copy.knowledgeBase}</span></Button>
       {ready && <RequestLogLink active={view === 'requestLogs'} open={() => { openLogs(); onChoose?.() }} />}
     </nav>
@@ -231,7 +253,7 @@ export function ProjectSidebar({ ready, projects, sessions, recentSessions, open
           const Folder = open ? FolderOpen : FolderClosed
           const actions = [
             { label: labels.open, icon: <FolderOpen size={15} />, onSelect: () => chooseProject(project.id) },
-            { label: labels.history, icon: <House size={15} />, onSelect: () => { selectProject(project.id); onChoose?.() } },
+            { label: labels.history, icon: <House size={15} />, onSelect: () => { clearProjectView(); selectProject(project.id); onChoose?.() } },
             { label: copy.projectSettingsEntry, icon: <FolderCog size={15} />, onSelect: () => openProjectSettings(project.id) },
             { label: copy.removeProject, icon: <FolderMinus size={15} />, onSelect: () => setRemoving(project) },
           ]
@@ -239,7 +261,7 @@ export function ProjectSidebar({ ready, projects, sessions, recentSessions, open
             <DesktopContextMenu label={copy.projectActions(project.name)} actions={actions}>
               <div className="sidebar-project-line">
                 <Button type="button" variant="ghost" className="sidebar-row sidebar-project-button" title={project.path}
-                  aria-current={project.id === projectId && !sessionId ? 'page' : undefined}
+                  aria-current={project.id === projectId && !sessionId && !destination ? 'page' : undefined}
                   aria-controls={open ? sessionsId : undefined} aria-expanded={needle ? undefined : open}
                   onClick={() => needle ? chooseProject(project.id) : setExpanded(state => ({ ...state, [project.id]: !open }))}>
                   <Folder size={16} /><span>{project.name}</span>

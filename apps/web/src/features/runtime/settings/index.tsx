@@ -4,20 +4,17 @@ import { useState } from 'react'
 import { Read, type Props } from './common'
 import { Memory } from './memory'
 import { KnowledgeSettings } from '../knowledge/settings'
-import { RequestLogSetting } from '../../request-logs/request-logs'
-import { ComputeSettings } from '../../compute/compute-settings'
 import { Models } from './models'
 import { Roles } from './roles'
 import { t } from './zh-CN'
-import { SkillLibrary } from './skills'
 import { Records } from './records'
 import { Alerts } from './alerts'
 import { work } from '../zh-CN'
 import type { ModelUsageTotals } from '@agent-devdesk/contracts/engine/model-usage.js'
 import './settings.css'
 
-export function RuntimeSettings({ project, snapshot, refresh, initial }: Props & { snapshot: Snapshot; initial:string }) {
-  const [tab, select] = useState(initial)
+export function ProjectSettings({ project, snapshot, refresh }: Props & { snapshot: Snapshot }) {
+  const [tab, select] = useState('models')
   return <div className="runtime-settings" key={project.runtimeId}>
     <nav aria-label={t.section} className="runtime-row">
       {Object.entries(t.tabs).map(([id, label]) =>
@@ -27,10 +24,7 @@ export function RuntimeSettings({ project, snapshot, refresh, initial }: Props &
       {tab === 'models' && <Read project={project} name={['models']} load={project.models.settings}>{settings =>
         <Models project={project} settings={settings} refresh={refresh} />
       }</Read>}
-      {tab === 'compute' && <ComputeSettings active />}
       {tab === 'roles' && <Roles project={project} refresh={refresh} />}
-      {tab === 'skills' && <SkillLibrary refresh={refresh} />}
-      {tab === 'requestLogs' && <RequestLogSetting />}
       {tab === 'alerts' && <Alerts />}
       {(tab === 'records' || tab === 'logs' || tab === 'trash') && <Records project={project} snapshot={snapshot} refresh={refresh} tab={tab} />}
       {tab === 'memory' && <Memory project={project} refresh={refresh} />}

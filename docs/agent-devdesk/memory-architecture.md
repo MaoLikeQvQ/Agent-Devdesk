@@ -200,7 +200,7 @@ flowchart LR
 
 ## 5. 快速搜索与直接问答
 
-工程侧栏提供独立的「知识库」入口。一个输入框完成查找与提问，默认只搜当前工程的授权资料与允许使用的全局记忆。可按模块、经验类型、来源、适用版本筛选，任务范围的记录需显式选中任务或历史范围。
+工作台侧栏提供统一的「知识库」入口。当前首页在本机全部获准来源中查找依据，按归属分别回答。管理页按范围查找资料。下文描述 V1 的单范围问答设计，当前各入口使用的接口见[检索与问答实现](modules/memory/retrieval.md)。
 
 ### 输入即搜，回车提问
 
@@ -269,7 +269,7 @@ Agent 先对照当前目标、代码版本、依赖环境和实际症状。历�
 | [上下文注入](../../apps/service/src/engine/memory-context.ts) | 在已有注入和实际接收记录之前接入选择器，保留原始证据语义 |
 | [原工作台](../../apps/service/src/resources/memory-context.ts) | [工作台适配器](../../apps/service/src/http/workspace-memories.ts)按真实目录预留工程编号。已启动时复用运行实例，未启动时仅打开知识服务。按原角色和开关读取历史记忆，保留会话与任务归属 |
 | [共享契约](../../packages/contracts/src/engine/memory.ts)和[工程客户端](../../apps/web/src/engine/resources.ts) | 知识检索与问答单独定义契约，避免把片段、引用强塞进现有记忆条目 |
-| [工程工作台](../../apps/web/src/features/runtime/index.tsx) | 新增知识库视图。设置保留模型、自动学习和资料范围，查询不改变当前会话草稿或任务状态 |
+| [工作台知识库](../../apps/web/src/features/knowledge/workspace-knowledge.tsx) | 工作台会话和工程会话共用问答首页，管理资料时按来源加载。设置保留模型、自动学习和资料范围，查询不改变当前会话草稿或任务状态 |
 
 ### 服务边界
 

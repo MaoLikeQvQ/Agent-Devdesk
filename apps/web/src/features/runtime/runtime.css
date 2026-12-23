@@ -1,5 +1,4 @@
-.runtime-shell .runtime-setup { margin: var(--space-2) auto; }
-.runtime-shell .sidebar-row small { color: var(--attention); white-space: nowrap; }
+.modal.project-settings-dialog { max-width: min(820px, 94vw); }
 .runtime-board { max-width: 840px; padding: var(--space-5); margin-inline: auto; }
 .runtime-board h2, .runtime-board p {
   margin-block: var(--space-5) var(--space-2);
@@ -18,23 +17,10 @@
 }
 .runtime-board small { color: var(--muted); white-space: nowrap; }
 
-.runtime-shell .sidebar-session-list .sidebar-row > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 0;
-}
-.runtime-shell .sidebar-session-list > button { width: 100%; }
-.runtime-shell .sidebar-session-list > button > svg { flex: none; }
-
 .project-panes { display:grid; height:100%; min-height:0; }
 .project-pane { min-width:0; min-height:0; overflow:auto; container: workspace / inline-size; }
 .project-grip { cursor: col-resize; touch-action:none; background:linear-gradient(to right,transparent 3px,var(--line) 3px 4px,transparent 4px); }
 .project-grip:is(:hover,:focus-visible,:active) { background:var(--selected); outline:1px solid var(--focus); }
-.runtime-shell .workspace-title strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.runtime-shell .workspace-title { overflow:hidden; }
-.runtime-shell .sidebar-projects { min-height:120px; }
-.runtime-shell .project-sidebar-content { overflow:auto; }
 .project-browser { display:grid; grid-template-columns: minmax(170px,27%) minmax(0,1fr); height:100%; font-size:13px; }
 .project-browser aside { display:flex; flex-direction:column; gap:12px; padding:12px; border-right:1px solid var(--line); min-height:0; }
 .project-browser aside > div { overflow:auto; }

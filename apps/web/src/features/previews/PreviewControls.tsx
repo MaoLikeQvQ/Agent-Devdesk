@@ -29,8 +29,8 @@ function PreviewDialog({ title, children, prototype, sessionId }: {
   }, [sessionId, prototype])
   return <Dialog.Root open={open} onOpenChange={value => { setOpen(value); if (!value) setIntent(undefined) }}>
     <Dialog.Trigger>
-      <Button type="button" variant="ghost" color="gray" size="1">
-        {prototype ? <AppWindow size={14} /> : <Play size={14} />}{title}
+      <Button type="button" variant="ghost" color="gray" size="1" className="preview-trigger" aria-label={title}>
+        {prototype ? <AppWindow size={14} /> : <Play size={14} />}<span>{title}</span>
       </Button>
     </Dialog.Trigger>
     <Dialog.Content maxWidth="min(92vw, 960px)" aria-describedby={undefined}>

@@ -77,12 +77,12 @@ flowchart TD
 
 ## 第三层 · 请求实际走哪一套服务
 
-同一个 Git 目录可能有两份会话历史。首页把最近会话放在一起，点开后按来源定位。判断调用链时先找请求前缀，再看项目和会话身份。
+同一个 Git 目录可能有两份会话历史。工作台用同一个侧栏列出最近会话，点开后按来源定位。判断调用链时先找请求前缀，再看项目和会话身份。
 
 ```mermaid
 flowchart TD
-    UI["首页与项目工作台"] --> API["同一 Fastify 服务"]
-    API --> Old["原工作台 /api"]
+    UI["工作台与项目侧栏"] --> API["同一 Fastify 服务"]
+    API --> Old["工作台接口 /api"]
     API --> Engine["工程引擎 /api/v2"]
     Old --> Discussions["Discussions 与 Workflow"]
     Old -->|从已有项目打开工程| Bridge["按真实目录查登记"]
@@ -100,7 +100,7 @@ flowchart TD
 | 追踪对象 | Web 入口 | 服务入口 | 核对重点 |
 | --- | --- | --- | --- |
 | 首页、普通项目、未分组和原有任务 | [工作台](../../../apps/web/src/features/workbench/workbench.tsx) · [客户端](../../../apps/web/src/shared/api/client.ts) | [工作台路由](../../../apps/service/src/http/api.ts) · [流程](../../../apps/service/src/workflow/) | 原项目 ID、会话 ID、任务 ID |
-| Git 工程 | [工程视图](../../../apps/web/src/features/runtime/) · [工程客户端](../../../apps/web/src/engine/) | [桥接](../../../apps/service/src/http/engine.ts) · [项目路由](../../../apps/service/src/engine/routes.ts) | 工程 ID、运行实例 ID、会话或任务 ID |
+| Git 工程 | [工程内容区](../../../apps/web/src/features/workbench/project-content.tsx) · [工程客户端](../../../apps/web/src/engine/) | [桥接](../../../apps/service/src/http/engine.ts) · [项目路由](../../../apps/service/src/engine/routes.ts) | 工程 ID、运行实例 ID、会话或任务 ID |
 | 跨层字段、事件、状态 | [共享契约](../../../packages/contracts/src/) | [工程契约](../../../packages/contracts/src/engine/) | 同名字段要按所属 API 解释 |
 
 图册记录当前工作区的实现。核对预期行为见[正式规格](../../../openspec/specs/)，查一次实测的环境和局限见[验收记录](../live-acceptance.md)。[持续演进规划](../project-evolution.md)和[记忆升级路线](../modules/memory/roadmap.md)单独维护。修改业务入口时，先更新对应章节的分支与源码链接，再检查本页的跨模块关系。

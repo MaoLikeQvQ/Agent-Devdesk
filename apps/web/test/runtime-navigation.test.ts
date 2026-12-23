@@ -61,3 +61,17 @@ test('restored project tabs preserve order and never reopen archived conversatio
   assert.deepEqual(readProjectTabs(), [])
   assert.deepEqual(restoredView('a', []), { page: 'board' })
 })
+
+test('a live project shares the sidebar without mixing drafts, archived sessions or IDs from other projects', () => {
+  const origin = { projectId: 'p', engineProjectId: 'engine' }
+  const first = { ...origin, id: 'same', name: '原名', target: 'main' as const, lastMessageAt: '3' }
+  const other = { ...first, projectId: 'other', engineProjectId: 'second' }
+  const { recent, projectDrafts } = sidebarSessions([], [first, other, { ...first, id: 'archived' }], {
+    ...origin, sessions: [
+      { ...first, name: '新标题' }, { ...first, id: 'archived', archived: true },
+      { ...first, id: 'draft' }, { ...first, id: 'task', target: 'task' },
+    ],
+  })
+  assert.deepEqual(recent, [{ ...origin, id: 'same', name: '新标题' }, other])
+  assert.deepEqual([...projectDrafts.keys()], ['draft'])
+})

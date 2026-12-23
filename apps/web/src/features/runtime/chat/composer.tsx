@@ -19,7 +19,7 @@ type Props = {
   snapshot: Snapshot
   draftKey: string
   session: ChatSession
-  model?: string
+  model?: string | null
   pending: boolean
   accessControl: ReactNode
   onStop?: () => void
@@ -67,7 +67,9 @@ export function Composer({ project, snapshot, session, model, pending, accessCon
 
   const current = settings.data
   const level = current?.effectiveThinkingLevel
-  const control = <DropdownMenu.Root open={thinking} onOpenChange={setThinking}>
+  const control = model === null && !thinking
+    ? <Button type="button" variant="ghost" className="composer-model" onClick={onModel}>{copy.chooseModel}</Button>
+    : <DropdownMenu.Root open={thinking} onOpenChange={setThinking}>
     <DropdownMenu.Trigger>
       <Button type="button" variant="ghost" className="composer-model" disabled={pending || change.isPending}
         title={chat.thinkingScope} aria-label={copy.thinking + (level ? ' · ' + copy.thinkingLevels[level] : '')}>
