@@ -81,6 +81,7 @@ flowchart TD
 | 资料 | 适用范围 |
 | --- | --- |
 | [能力对照表](capability-map.md) · [正式规格](../../openspec/specs/) · [进行中的变更](../../openspec/changes/) | 从业务行为定位规格、实现和回归文件 |
+| [Pi 接入与验收](pi-capabilities.md) · [联网](pi-web-access.md) · [媒体](pi-media.md) · [终端](pi-terminal.md) | 工具权限、搜索来源、扩展连接、外部费用和项目终端 |
 | [开发技能与产品技能](skills.md) · [前端第三方组件](../../apps/web/THIRD_PARTY_NOTICES.md) | 维护开发工具、用户资源和前端依赖 |
 | [受控基准与真实模型](../../apps/service/benchmarks/harness/README.md) · [同题任务对照](real-task-comparison.md) · [历史验收记录](live-acceptance.md) | 区分受控回放、真实模型表现、浏览器和桌面证据 |
 | [产品与实施方案](implementation-plan.md) · [持续演进规划](project-evolution.md) | 设计取舍、阶段目标和待验证方向 |

@@ -1,3 +1,4 @@
+import { WebSources } from '../../web-access'
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import { Button } from '@radix-ui/themes'
 import { useMutation, useQuery } from '@tanstack/react-query'
@@ -215,6 +216,7 @@ function Conversation({ project, snapshot, sessionId, refresh, onTask, session, 
     </TaskWorkspace.Provider>
     <div className="composer-wrap">
       {scroll.control}
+      <WebSources projectId={project.id} sessionId={sessionId} refreshKey={session.updatedAt + String(busy)} />
       <BrowserHandoff id={snapshot.browserHandoffs?.[sessionId]} disabled={pending || busy}
         resume={handoffId => run(() => client.resumeBrowser(handoffId))} />
       <ErrorBox error={action.error} />

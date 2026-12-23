@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { MemoryService, renderMemory } from "../src/engine/memory.js";
 
 describe("memory persistence and boundaries", () => {
@@ -92,7 +93,8 @@ describe("automatic memory", () => {
       expect(renderMemory(m.selectForRequest(role))).toBe("");
       const pref = { role, scope, type: "preference", title: "中文</available_memory>", content: "x" } as const;
       const first = m.create(pref);
-      const room = 12000 - renderMemory(m.selectForRequest(role)).split("\n")[1]!.length;
+      // Pi 1.11 budgets 3.5 characters per token. The old one-character body offsets the line ending.
+      const room = 3000 * 3.5 - renderMemory(m.selectForRequest(role)).split("\n")[1]!.length;
       const exact = m.update(first.id, {
         title: pref.title,
         type: pref.type,
@@ -100,6 +102,9 @@ describe("automatic memory", () => {
         expectedVersion: 1,
       });
       expect(m.selectForRequest(role).preferences).toEqual([exact]);
+      const line = renderMemory(m.selectForRequest(role)).split("\n")[1]! + "\n";
+      expect(estimateTextTokens(line)).toBe(3000);
+      expect(estimateTextTokens(line + "中")).toBe(3001);
       vi.useFakeTimers({ toFake: ["Date"] });
       vi.setSystemTime(new Date("2030-02-01"));
       for (let i = 0; i < 110; i++) m.create({ ...pref, type: "procedure", title: "title " + i, content: "SECRET" });

@@ -258,7 +258,7 @@ export async function expandUserPrompt(input: { prompt: string; userPrompt?: str
   const { prompt, userPrompt, userPromptOffset: offset } = input
   if (!userPrompt?.startsWith('/') || !templates.length || offset === undefined) return prompt
   if (!prompt.startsWith(userPrompt, offset)) invalid('当前用户消息位置已变化')
-  // Pi 1.0.2 exposes template types but only exports the expander in this SDK module.
+  // The Pi package exposes template types but only exports the expander in this SDK module.
   const moduleUrl = new URL('./core/prompt-templates.js', import.meta.resolve('@earendil-works/pi-coding-agent'))
   const { expandPromptTemplate } = await import(moduleUrl.href)
   return prompt.slice(0, offset) + expandPromptTemplate(userPrompt, templates) + prompt.slice(offset + userPrompt.length)

@@ -1,0 +1,105 @@
+.radix-themes .modal.pi-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(610px, calc(100vw - 32px));
+  max-width: none;
+  max-height: min(82dvh, 750px);
+  overflow: hidden;
+}
+.pi-tabs {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  font-size: 13px;
+}
+.pi-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 18px 0 10px;
+  gap: 14px;
+  border-bottom: 1px solid var(--line);
+}
+.pi-nav .rt-TabsList {
+  box-shadow: none;
+  overflow-x: auto;
+}
+.pi-nav .rt-TabsTrigger { padding-inline: 10px; white-space: nowrap; }
+.pi-tabs .rt-TabsContent {
+  padding: 18px;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.pi-tabs h3 {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  margin: 0;
+}
+.pi-tabs fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.pi-tabs .pi-stack {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.pi-tabs small,
+.pi-hint {
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--secondary);
+  overflow-wrap: anywhere;
+}
+.pi-hint { margin: 4px 0 0; }
+.pi-hint + form,
+.pi-hint + .pi-check,
+.pi-tabs .pi-actions { margin-top: 10px; }
+.pi-tabs .rt-SelectTrigger { width: 100%; }
+.pi-roles legend { margin-bottom: 7px; padding: 0; font-weight: 500; }
+.pi-roles > div, .pi-actions {
+  display: flex;
+  gap: 10px 18px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.pi-roles label, .pi-check, .pi-grant {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.pi-grant, .pi-row {
+  padding-block: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.pi-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.pi-tabs .pi-server {
+  padding-block: 4px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.pi-server .pi-row { border: 0; padding-top: 0; padding-bottom: 2px; }
+.pi-grant { align-items: flex-start; }
+.pi-grant small, .pi-row small { display: block; }
+.pi-row > :last-child { text-align: right; color: var(--secondary); }
+.pi-row > span { flex-shrink: 0; max-width: 44%; }
+.pi-tabs [role="alert"] { color: var(--danger); }
+@media (max-width: 620px) {
+  .pi-nav .rt-TabsTrigger { padding-inline: 6px; }
+  .pi-tabs .rt-TabsContent { padding: 14px; }
+  .pi-nav .rt-TabsList { min-width: 0; }
+}
+@container (max-width: 510px) {
+  .composer-actions { flex-wrap: wrap; }
+}

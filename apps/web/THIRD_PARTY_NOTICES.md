@@ -2,6 +2,11 @@
 
 本文件记录本项目改造的组件和设计参考。通过包管理器安装的依赖继续遵循各包随附的许可。
 
+## xterm.js
+
+- 项目终端使用 [@xterm/xterm](https://github.com/xtermjs/xterm.js) 6.0.0 和 [@xterm/addon-fit](https://github.com/xtermjs/xterm.js/tree/master/addons/addon-fit) 0.11.0。两者均直接使用 MIT 许可发行包，未修改上游代码。
+- [原始许可](src/features/terminal/NOTICE-Terminal.md) 随桌面服务分发。宿主集成和校验方法见[终端文档](../../docs/agent-devdesk/pi-terminal.md)。
+
 ## Prompt Kit — Prompt Input
 
 - [Prompt Input](https://github.com/ibelick/prompt-kit/blob/5a9496635cc0e1bf7679fe2a9e35d9b36b99c08a/components/prompt-kit/prompt-input.tsx) 和 [ChatGPT 示例](https://github.com/ibelick/prompt-kit/blob/5a9496635cc0e1bf7679fe2a9e35d9b36b99c08a/app/examples/chatgpt.tsx) 来自 ibelick/prompt-kit 提交 `5a94966`。

@@ -222,5 +222,5 @@ export class BrowserTabs {
 }
 
 export function validateAddress(input: BrowserInput) {
-  if (input.action === 'open' || input.action === 'navigate') address(input.url ?? '')
+  if (input.action === 'open' || input.action === 'navigate') return address(input.url ?? '')
 }

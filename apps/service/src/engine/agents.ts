@@ -1,3 +1,4 @@
+import { closePiSession, promptPiSession } from "../pi/session.js";
 import { requestLogFetch } from "../privacy/request-log-fetch.js";
 import { protectModelPayload } from "../privacy/credentials.js";
 import { compactSession } from "../agent/session-context.js";
@@ -51,7 +52,7 @@ import { managedModelApi } from "./model-runtime.js";
 import { modelRetryFetch, type ModelAvailability, type ModelTransportProgress } from "./model-retry.js";
 import { ModelActivityCollector } from "./model-activity.js";
 import { WorkerActivityCollector } from "./worker-activity.js";
-import { configureCompaction, hasCompactableHistory, localOverflow, preservePendingInput, requestBudget } from "./context-budget.js";
+import { SummaryBudget, configureCompaction, hasCompactableHistory, localOverflow, preservePendingInput, requestBudget } from "./context-budget.js";
 import { isResponsesDisconnect, localModelError, blockedModelStream, observeModelStream, type ModelStreamFailure } from "./model-stream.js";
 import type { ModelAttemptPurpose } from "@agent-devdesk/contracts/engine/contracts.js";
 
@@ -79,9 +80,11 @@ export interface Actor {
   readonly hasHeldInputs?: boolean;
   trackSkillPrompt(text: string, skills: SkillPrompt["skills"], source?: PromptSource): void;
   abort(): Promise<void>;
-  dispose(): void;
+  dispose(): void | Promise<void>;
 }
 export interface ActorInput {
+  /** Opt in only for normal project actors, excluding temporary reviews and isolated work. */
+  projectTools?: boolean;
   onMainInput?: (userMessageId: string | undefined) => void;
   investigation?: { instructions: string; reportTokens(delta: number): void };
   collaborationUpdates?: () => string;
@@ -316,8 +319,13 @@ export class AgentFactory {
         ? resolve(dirname(this.config.settingsFile), source)
         : source;
     const isolated = input.investigation;
+    const policyService = this.config.workspacePolicy?.capabilities;
+    const capabilities = !isolated && input.projectTools && policyService && this.config.projectId
+      ? policyService.prepare({ sessionId: input.sessionId, projectId: this.config.projectId, runtimeId: this.config.runtimeId }, input.role)
+      : undefined;
+    if (capabilities) input = { ...input, tools: [...capabilities.filter(input.tools), ...capabilities.tools] };
     const settingsManager = isolated || this.config.workspacePolicy
-      ? SettingsManager.inMemory({ cacheWarming: "off" }, { projectTrusted: false })
+      ? SettingsManager.inMemory({ cacheWarming: capabilities?.controls.cacheWarming ?? "off" }, { projectTrusted: false })
       : SettingsManager.create(input.cwd, this.config.piDir);
     const harness = profile.harness
       ? localPath(profile.harness)
@@ -381,8 +389,9 @@ export class AgentFactory {
           check: (name: string) => input.tools.some(t => t.name === name)
             ? undefined : { block: true as const, reason: "调查工具未授权" },
         }
-      : actorWorkspace(this.config, this.store, input, harnessRoot, selectedTargets);
+      : actorWorkspace(this.config, this.store, input, harnessRoot, selectedTargets, capabilities?.names);
     const policy = prepared.context ?? defaultContext;
+    const summaryBudget = new SummaryBudget();
     let summaryReserve: number;
     let compacted = false;
     // SDK recovery can remove an attempt from the projection. Keep its
@@ -398,17 +407,14 @@ export class AgentFactory {
     const loader = new RoleResourceLoader(settingsManager, {
       cwd: input.cwd,
       agentDir: this.config.piDir,
-      extensionFactories: [pi => {
-        // The SDK uses reserveTokens for two jobs. Only the trigger depends on
-        // the percentage. Keep both regular and split summaries at their old cap.
+      extensionFactories: [...(capabilities?.factories ?? []), pi => {
         pi.on("session_before_compact", event => {
-          const { preparation } = event;
-          preparation.settings = { ...preparation.settings, reserveTokens: summaryReserve };
           if (event.reason !== "manual") {
             if (compacted || recoveryExhausted()) return { cancel: true };
             compacted = true;
             if (budgetError && !preservePendingInput(event)) return { cancel: true };
           }
+          summaryBudget.prepare(event, summaryReserve);
         });
         if (memoryContext) pi.on("context", (event, ctx) => memoryContext.prepare(event, ctx.signal));
         if (input.collaborationUpdates) pi.on("context", (event, ctx) => {
@@ -537,7 +543,13 @@ export class AgentFactory {
       tools: workspace?.tools,
       customTools: input.tools,
     }));
-    await withModelErrors(() => session.bindExtensions({}));
+    try {
+      await withModelErrors(() => session.bindExtensions({}));
+      capabilities?.bind(session, workspace?.tools ?? []);
+    } catch (error) {
+      await closePiSession(session);
+      throw error;
+    }
     const finishTurn = session.agent.finishTurn;
     session.agent.finishTurn = async (turn, signal) => {
       const decision = await finishTurn?.(turn, signal);
@@ -633,6 +645,7 @@ export class AgentFactory {
       const run = (requestSignal: AbortSignal, progress?: (state: ModelTransportProgress) => void,
         providerEvent?: (data: unknown) => void) => streamFunction(model, context, {
         ...options,
+        ...summaryBudget.limit(model, context, options),
         onPayload: async (payload, currentModel) => {
           const result = await options?.onPayload?.(payload, currentModel);
           const safe = protectModelPayload(result ?? payload, connection?.apiKey ?? options?.apiKey);
@@ -1376,7 +1389,7 @@ export class AgentFactory {
           release();
           await session.sendCustomMessage({ customType: queuedInputWake, content: [], display: false }, { triggerTurn: true });
         } else {
-          await leadInput.run({ foreground: purpose === "foreground", start }, () => session.prompt(text, { streamingBehavior: behavior, images, preflightResult: disposition => {
+          await leadInput.run({ foreground: purpose === "foreground", start }, () => promptPiSession(session, text, { streamingBehavior: behavior, images, preflightResult: disposition => {
             checkAbort();
             if (disposition === "started") start();
             release();
@@ -1449,7 +1462,7 @@ export class AgentFactory {
           if (!workerPreflight && (!ordinary || session.isIdle)) startRun();
           // The SDK decides whether to enqueue or start *after* processing
           // input extensions. Only a started request owns execution lifecycle.
-          await submission.run(dispatch, () => session.prompt(text, {
+          await submission.run(dispatch, () => promptPiSession(session, text, {
             streamingBehavior: behavior, images,
             ...(handoff ? { preflightResult: disposition => {
               dispatch.started = disposition === "started";
@@ -1527,12 +1540,13 @@ export class AgentFactory {
         monitor?.stop();
         workerActivity?.finish();
         unsubscribe();
-        session.dispose();
+        const closing = closePiSession(session);
         if (record.status === "running") {
           record.status = "paused";
           record.updatedAt = now();
           this.store.putExecution(record);
         }
+        return closing;
       },
     };
     return actor;

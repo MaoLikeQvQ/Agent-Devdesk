@@ -1,0 +1,91 @@
+.media-trigger { position: relative; flex: none; }
+.media-trigger > span {
+  position: absolute;
+  inset: 2px 2px auto auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--attention);
+}
+.radix-themes .modal.media-dialog {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  width: min(94vw, 660px);
+  max-width: 660px;
+  color: var(--ink);
+}
+.media-dialog > .modal-heading, .media-dialog > .media-tabs { flex: none; }
+.media-dialog > .modal-heading :is(h1, h2) { margin: 0; }
+.media-dialog > .media-tabs { gap: var(--space-3); padding: var(--space-3) var(--space-4); }
+.media-body {
+  min-height: 0;
+  padding: var(--space-2) var(--space-4) var(--space-4);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.media-stack {
+  display: grid;
+  gap: var(--space-3);
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.media-stack p { margin: 0; color: var(--secondary); }
+.media-stack small { display: block; color: var(--secondary); font-size: 12px; }
+.media-stack .rt-SelectTrigger { max-width: 100%; }
+.media-stack .rt-SelectTriggerInner { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.media-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
+.media-row > label { display: inline-flex; align-items: center; gap: var(--space-1); }
+.media-row > strong:first-child, .media-model-row > div { flex: 1 1 auto; min-width: 0; }
+.media-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: var(--space-3); }
+.media-fit { justify-self: start; }
+.media-model-row, .media-job + .media-job { border-top: 1px solid var(--line); padding-top: var(--space-3); }
+.media-model-info, .media-prompt { border-radius: var(--round-sm); padding: var(--space-2) var(--space-3); background: var(--well); }
+.media-job-status { display: inline-flex; align-items: center; gap: var(--space-1); }
+.media-job[data-status="pending"] .media-job-status { color: var(--attention); }
+.media-job[data-status="succeeded"] .media-job-status { color: var(--success); }
+.media-job[data-status="failed"] .media-job-status { color: var(--risk); }
+.media-job summary { color: var(--secondary); cursor: pointer; list-style: disclosure-closed inside; }
+.media-job details[open] summary { list-style-type: disclosure-open; margin-bottom: var(--space-2); }
+.media-prompt, .media-script li > span { white-space: pre-wrap; }
+.media-script { padding-left: var(--space-5); margin: 0; list-style: decimal; }
+.media-script li + li { margin-top: var(--space-2); }
+.media-result { display: flex; align-items: center; gap: var(--space-3); }
+.media-result .attachment-image {
+  padding: 0;
+  margin: 0;
+  flex: none;
+  width: min(35vw, 144px);
+  height: min(35vw, 144px);
+  overflow: hidden;
+  border: 1px solid var(--line);
+  cursor: zoom-in;
+}
+.media-result .attachment-image img { width: 100%; height: 100%; object-fit: contain; }
+.media-result > div { display: grid; gap: var(--space-1); min-width: 0; justify-items: start; }
+.media-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(115px, 1fr)); gap: var(--space-2); }
+.media-tile { position: relative; min-width: 0; }
+.media-tile > button:first-child {
+  width: 100%; padding: var(--space-1); border: 1px solid var(--line);
+  border-radius: var(--round-sm); background: var(--well); color: var(--ink);
+}
+.media-tile > button:first-child:hover { border-color: var(--line-strong); }
+.media-tile > button:first-child:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.media-tile > button:first-child[aria-pressed=true] { border-color: var(--running); background: var(--running-wash); }
+.media-tile img { width: 100%; height: 84px; object-fit: contain; }
+.media-tile span { display: block; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.media-tile > .rt-IconButton { position: absolute; inset: var(--space-1) var(--space-1) auto auto; }
+.media-frame {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) 114px auto;
+  gap: var(--space-2);
+  align-items: center;
+}
+@media (max-width: 560px) {
+  .media-frame { grid-template-columns: minmax(0, 1fr) auto; }
+  .media-frame > :nth-child(2) { grid-column: 1 / -1; }
+  .media-frame > .media-row { grid-column: 2; grid-row: 1; }
+}

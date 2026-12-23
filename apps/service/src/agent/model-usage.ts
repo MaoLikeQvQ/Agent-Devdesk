@@ -46,7 +46,7 @@ function estimateUsd(usage: RequestTokens, pricing: ModelPricing | undefined, lo
 
 export function meteredUsage(sessionId: string, entry: SessionEntry, pricing?: ModelPricing, model?: RequestModel): MeteredUsage | undefined {
   const usage = entry.type === "message" && entry.message?.role === "assistant" ? entry.message.usage
-    : entry.type === "compaction" || entry.type === "branch_summary" ? entry.usage : undefined;
+    : entry.type === "compaction" || entry.type === "branch_summary" || (entry.type === "usage" && entry.kind === "cache_warm") ? entry.usage : undefined;
   const tokens = usage?.totalTokens;
   const timestamp = Date.parse(entry.timestamp);
   if (!usage || !tokens || !Number.isSafeInteger(tokens) || tokens <= 0 || !Number.isFinite(timestamp) || !entry.id) return;

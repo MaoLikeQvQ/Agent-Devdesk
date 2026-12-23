@@ -395,7 +395,8 @@ export function date(value: string) {
 }
 
 export const toolLabel = {
-  browser: '浏览器',
+  browser: '浏览器', web_search: '联网搜索', web_fetch: '读取网页', tool_search: '查找工具', codemode: '运行 QuickJS',
+  media_catalog: '查看图片模型和素材', generate_image: '生成图片', edit_image: '编辑图片', generate_gif: '制作 GIF',
   spawn_agent: '发起只读调查', list_agents: '查看调查进度', wait_agent: '等待调查结果',
   send_agent_message: '补充调查信息', cancel_agent: '取消调查',
   publish_finding: '分享调查发现', read_shared_context: '查阅共享记录', resolve_finding: '核定调查发现',

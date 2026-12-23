@@ -244,7 +244,7 @@ export function registerRuntimeRoutes(app: FastifyInstance, projects: ProjectAcc
     const runtime = projectRuntime(request);
     const session = runtime.store.setSessionArchived(id, archived);
     if (archived) runtime.edits.finish(id, "stopped");
-    if (archived) await runtime.browsers.close(id);
+    if (archived) await runtime.archiveMain(id);
     return session;
   });
   app.get("/message-center", (request, reply) => {

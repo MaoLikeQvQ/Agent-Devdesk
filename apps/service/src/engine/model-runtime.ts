@@ -98,7 +98,8 @@ export async function createManagedModelRuntime(records: StoredModel[], fallback
         id: record.modelId, name: record.modelId, api, reasoning: true, input: ["text", "image"],
         contextWindow: connectionWindow(record, fallback).effectiveWindow, maxTokens: known?.maxTokens ?? 16_384,
         thinkingLevelMap: sameApi?.thinkingLevelMap, compat: sameApi?.compat,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        promptCache: sameApi?.promptCache,
+        cost: sameApi?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       }],
     });
   }

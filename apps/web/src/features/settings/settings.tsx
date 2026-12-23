@@ -10,6 +10,10 @@ import { desktop } from '../../shared/platform/desktop'
 import { Empty, ErrorBox, LoadingLabel } from '../../shared/ui/ui'
 import { useUi } from '../workbench/workbench-state'
 import { RequestLogSetting } from '../request-logs/request-logs'
+import { WebAccessSettings } from '../web-access'
+import { MediaSettings } from '../media'
+import { piCopy } from '../pi/zh-CN'
+import { Plug } from 'lucide-react'
 import { ComputeSettings } from '../compute/compute-settings'
 import { computeCopy } from '../compute/zh-CN'
 import { KnowledgeScope, useKnowledgeScope, workspaceLibrary } from '../knowledge/workspace-library'
@@ -22,6 +26,7 @@ import { TaskTrashSettings } from './task-trash'
 const navigation = [
   { title: copy.agentSettings, items: [
     { id: 'model', title: copy.modelConnections, icon: KeyRound },
+    { id: 'external', title: piCopy.global, icon: Plug, keywords: piCopy.keywords },
     { id: 'compute', title: computeCopy.title, icon: Network },
     { id: 'globalRoles', title: copy.roles, icon: UserRoundCog },
   ] },
@@ -250,6 +255,10 @@ export function Settings({ snapshot, theme, toggleTheme }: {
     <div className="settings-body">
       {visited.has('model') && <div className="settings-tab" hidden={activeTab !== 'model'}>
         <ModelConnections model={snapshot.model} connections={connections} defaultConnectionId={snapshot.defaultConnectionId ?? null} />
+      </div>}
+      {activeTab === 'external' && <div className="settings-tab">
+        <WebAccessSettings />
+        <MediaSettings />
       </div>}
       {visited.has('compute') && <div className="settings-tab" hidden={activeTab !== 'compute'}>
         <ComputeSettings active={activeTab === 'compute'} />

@@ -5,9 +5,12 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type Text
 import { copy } from '../../shared/i18n/zh-CN'
 import { desktop } from '../../shared/platform/desktop'
 import type { PrivacyScope } from '@agent-devdesk/contracts'
+import { PiButton } from '../pi'
+import { SessionMedia } from '../media'
 import { PrivacyDialog } from './privacy-dialog'
 import { privacyCopy } from './privacy-zh-CN'
 import { DraftAttachments } from './attachments'
+import { TerminalButton } from '../terminal'
 
 const defaultLimits = { count: 8, totalBytes: 12 * 1024 * 1024, message: copy.attachmentLimits }
 
@@ -28,7 +31,7 @@ type PromptInputProps = {
   privacyScope?: PrivacyScope
   files: File[]
   onFilesChange: (files: File[]) => void
-  onValueChange: (value: string, field: HTMLTextAreaElement) => void
+  onValueChange: (value: string, field: HTMLTextAreaElement, caret?: number) => void
   suggestions?: Pick<TextareaHTMLAttributes<HTMLTextAreaElement>,
     'onSelect' | 'onBlur' | 'onKeyDown' | 'onCompositionStart' | 'onCompositionEnd' | 'aria-controls' | 'aria-activedescendant' | 'aria-autocomplete'>
   onSubmit: () => void
@@ -193,6 +196,15 @@ export function PromptInput({ value, privacyScope, files, onFilesChange, onValue
         <IconButton type="button" variant="ghost" aria-label={copy.addAttachments} disabled={disabled || reading}
           onClick={() => fileInput.current?.click()}><Plus size={19} /></IconButton>
       </Tooltip>
+      {privacyScope && <PiButton key={privacyScope.sessionId} scope={privacyScope} />}
+      {privacyScope && <SessionMedia scope={privacyScope} />}
+      {privacyScope?.projectId && <TerminalButton scope={privacyScope} disabled={disabled || reading} draft={value}
+        maxLength={maxLength} onDraft={next => {
+          const field = textareaRef.current
+          if (!field) return
+          onValueChange(next, field, next.length)
+          requestAnimationFrame(() => { field.focus(); field.setSelectionRange(next.length, next.length) })
+        }} />}
       {privacyScope && <Tooltip content={privacyCopy.title}>
         <IconButton ref={privacyTrigger} type="button" variant="ghost" aria-label={privacyCopy.title} aria-haspopup="dialog" onClick={() => setPrivacyOpen(true)}>
           <ShieldCheck size={16} />

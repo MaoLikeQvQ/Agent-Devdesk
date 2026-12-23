@@ -74,13 +74,15 @@ export async function launchBrowser(server: string, timeout: number, signal: Abo
 }
 
 // 空目录参数让 Playwright 为本次会话创建临时配置，绝不附加到用户的日常浏览器。
-export async function launchSessionBrowser(signal: AbortSignal, headless = false) {
+export async function launchSessionBrowser(signal: AbortSignal, headless = false, proxy?: string) {
   const failed: string[] = [];
   for (const channel of candidates()) {
     signal.throwIfAborted();
     try {
       const context = await loadPlaywright().chromium.launchPersistentContext('', {
         channel, headless, viewport: null, timeout: 15000, acceptDownloads: false,
+        proxy: proxy ? { server: proxy, bypass: '<-loopback>' } : undefined,
+        args: ['--disable-quic', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'],
       });
       if (signal.aborted) {
         await context.close();
