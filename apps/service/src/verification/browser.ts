@@ -24,9 +24,17 @@ async function executeStep(page: Page, step: BrowserStep, anchor: URL): Promise<
   if (!step.selector?.trim()) throw new Error('此步骤需要填写元素定位条件');
   const element = page.locator(step.selector);
   switch (step.kind) {
-    case 'click':
+    case 'click': {
+      // Some rows reveal their actions only when a pointer enters the row.
+      // Move there first. The click still has to pass normal hit testing.
+      if (await element.evaluate(node => getComputedStyle(node).pointerEvents === 'none')) {
+        await element.scrollIntoViewIfNeeded();
+        const box = await element.boundingBox();
+        if (box) await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      }
       await element.click();
       break;
+    }
     case 'fill':
       if (step.value === undefined) throw new Error('填写步骤需要提供内容');
       await element.fill(step.value);

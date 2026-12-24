@@ -198,6 +198,8 @@ export class ActivityRecorder {
     if (!call) return;
     this.tools.delete(event.toolCallId);
     const trace: ToolTrace = { ...call.trace, status: event.isError ? "failed" : "completed", elapsedMs: elapsed(call.start) };
+    if (["browser_check", "run_targeted_check"].includes(trace.name) && event.result?.details?.success === false)
+      trace.status = "failed";
     if (trace.name === "browser" && event.result?.details?.requiresHuman === true) trace.browserAction = "handoff";
     const count = !event.isError && countResults(trace.name, event.result);
     if (natural(count)) trace.count = count;

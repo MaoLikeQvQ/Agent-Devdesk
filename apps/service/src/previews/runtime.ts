@@ -16,12 +16,6 @@ type Entry = {
 };
 type Launch = { key: string; cwd: string; command: string; sha?: string; valid?: () => boolean };
 
-// Do not inherit service credentials or Node startup flags in a project command.
-function localEnvironment() {
-  const names = ["PATH", "HOME", "USER", "SHELL", "LANG", "TMPDIR", "SystemRoot", "TEMP", "TMP", "USERPROFILE"];
-  return Object.fromEntries(names.map(name => [name, process.env[name]]));
-}
-
 export class PreviewRuntime {
   private entries = new Map<string, Entry>();
   private grants = new Map<string, string>();
@@ -123,7 +117,7 @@ export class PreviewRuntime {
       if (entry.valid && !entry.valid()) throw new Error("候选提交已更新，请重新打开预览");
       const live = await preview(command, checkout ?? cwd, signal, line => {
         log = (log + line).slice(-1000);
-      }, localEnvironment());
+      });
       try {
         signal.throwIfAborted();
         entry.checkout = checkout;
@@ -133,12 +127,12 @@ export class PreviewRuntime {
           live.child.once("exit", () => done());
           signal.addEventListener("abort", () => done(), { once: true });
         });
-        if (!signal.aborted) throw new Error("预览进程已退出");
+        if (!signal.aborted) throw new Error(["预览进程已退出", log.trim()].filter(Boolean).join("\n"));
       } finally {
         await live.close();
       }
     } catch (error) {
-      if (!signal.aborted) throw new Error([errorMessage(error), log].filter(Boolean).join("\n"));
+      if (!signal.aborted) throw error;
     } finally {
       if (checkout) await rm(checkout, { recursive: true, force: true });
     }

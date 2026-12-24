@@ -1,9 +1,12 @@
+import { childEnvironment } from "./command-environment.js";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createServer } from "node:net";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { existsSync } from "node:fs";
+import { stripVTControlCharacters } from "node:util";
 import { AppError } from "../domain/domain.js";
+import { sensitive } from "../engine/knowledge-events.js";
 
 const require = createRequire(import.meta.url);
 const unix = process.platform !== "win32";
@@ -59,14 +62,23 @@ function stopCheck(child: ChildProcess, signal: AbortSignal) {
   });
 }
 
+export type CommandObserver = {
+  beforeSpawn: () => void;
+  onSpawn: (pid: number) => void;
+  onExit: (code: number | null) => void;
+};
+
 type CommandOptions = {
+  observer?: CommandObserver;
   cwd: string; signal?: AbortSignal; env?: NodeJS.ProcessEnv; timeout?: number; onOutput?: (text: string) => void;
   onChunk?: (text: string) => void;
-  shell?: boolean; outputLimit?: number; replaceEnv?: boolean; cleanupGroup?: boolean;
+  shell?: boolean; safeLines?: boolean; outputLimit?: number; replaceEnv?: boolean; cleanupGroup?: boolean;
 };
 export async function run(program: string, args: string[], options: CommandOptions) {
   const controller = new AbortController();
   const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
+  signal.throwIfAborted();
+  options.observer?.beforeSpawn();
   signal.throwIfAborted();
   const child = spawn(program, args, {
     cwd: options.cwd, env: options.replaceEnv ? options.env ?? {} : { ...process.env, ...options.env }, shell: options.shell,
@@ -87,7 +99,11 @@ export async function run(program: string, args: string[], options: CommandOptio
       child.stdout.destroy();
       child.stderr.destroy();
       child.unref();
-      stopped.reject(signal.reason);
+      // Sending KILL does not prove exit. Give the OS a bounded chance to
+      // report it; observers without an exit must leave the attempt unresolved.
+      if (options.observer && child.exitCode === null && child.signalCode === null)
+        force = setTimeout(() => stopped.reject(signal.reason), 500);
+      else stopped.reject(signal.reason);
     }, 1200);
     if (unix && options.cleanupGroup) stopCheck(child, cleanup.signal);
     else if (ownedAtAbort) stopProcess(child);
@@ -95,26 +111,36 @@ export async function run(program: string, args: string[], options: CommandOptio
   const timeout = options.timeout ?? 120_000;
   const timer = setTimeout(() => controller.abort(new AppError(408, "COMMAND_TIMEOUT", "命令运行超时（" + timeout / 1000 + " 秒）")), timeout);
   signal.addEventListener("abort", abort, { once: true });
+  const collect = (text: string) => {
+    output = (output + text).slice(-outputLimit);
+    options.onChunk?.(text);
+    options.onOutput?.(text.slice(-20_000));
+  };
   for (const pipe of [child.stdout, child.stderr]) {
-    pipe.setEncoding("utf8");
-    pipe.on("data", (text: string) => {
-      output = (output + text).slice(-outputLimit);
-      options.onChunk?.(text);
-      options.onOutput?.(text.slice(-20_000));
-    });
+    if (options.safeLines) safeOutput(pipe, collect, "检查");
+    else {
+      pipe.setEncoding("utf8");
+      pipe.on("data", collect);
+    }
   }
   try {
-    const closed = new Promise<number>((done, reject) => {
+    const closed = new Promise<number | null>((done, reject) => {
       child.once("error", (error: NodeJS.ErrnoException) => {
         if (program === "pnpm" && error.code === "ENOENT" && existsSync(options.cwd)) {
           reject(new AppError(409, "PNPM_NOT_FOUND", "无法启动 pnpm。请确认已安装 pnpm，且服务能在 PATH 中找到它，然后重启工作台并重新验收。"));
         } else reject(error);
       });
-      child.once("close", result => done(result ?? 1));
+      child.once("close", result => done(result));
     });
+    // Keep the actual exit separate from the legacy numeric close fallback.
+    // A failed spawn (ENOENT, EACCES, ...) has neither a pid nor an exit code.
+    if (options.observer && child.pid) {
+      child.once("exit", options.observer.onExit);
+      options.observer.onSpawn(child.pid);
+    }
     const code = await Promise.race([closed, stopped.promise]);
     signal.throwIfAborted();
-    return { code, output };
+    return { code: code ?? 1, output, ...(code === null ? { interrupted: true } : {}) };
   } finally {
     clearTimeout(timer);
     clearTimeout(force);
@@ -152,19 +178,62 @@ function availablePort(): Promise<number> {
   });
 }
 
-export async function preview(command: string, cwd: string, signal: AbortSignal, emit: (text: string) => void, env: NodeJS.ProcessEnv = process.env) {
+// A preview may itself start Devdesk. Never inherit desktop-managed stdin
+// lifecycle, data paths, credentials or Node startup flags.
+function previewEnvironment(env: NodeJS.ProcessEnv, port: number) {
+  return { ...childEnvironment(env), HOST: "127.0.0.1", PORT: String(port) };
+}
+
+// Wait for complete lines before publishing. A credential and its value can
+// arrive in separate writes. Discard oversized lines instead of exposing tails.
+function safeOutput(stream: NodeJS.ReadableStream, emit: (text: string) => void, source = "预览") {
+  let pending = "";
+  let privateKey = false;
+  let oversized = false;
+  const flush = () => {
+    const line = stripVTControlCharacters(pending);
+    if (/-----BEGIN [^-]*PRIVATE KEY-----/.test(line)) privateKey = true;
+    if (oversized) emit(source + "日志过长，已省略该行\n");
+    else if (privateKey || sensitive(line)) emit(source + "日志含敏感信息，已省略该行\n");
+    else if (line) emit(line + "\n");
+    if (/-----END [^-]*PRIVATE KEY-----/.test(line)) privateKey = false;
+    pending = "";
+    oversized = false;
+  };
+  stream.setEncoding("utf8");
+  stream.on("data", (chunk: string) => {
+    const lines = chunk.split(/\r?\n/);
+    for (const [index, line] of lines.entries()) {
+      if (index) flush();
+      if (pending.length + line.length > 20_000) oversized = true;
+      if (!oversized) pending += line;
+    }
+  });
+  stream.once("end", flush);
+  return flush;
+}
+
+export async function preview(command: string, cwd: string, signal: AbortSignal, emit: (text: string) => void,
+  env: NodeJS.ProcessEnv = process.env, onRecover?: () => void) {
   const port = await availablePort();
   signal.throwIfAborted();
   const child = spawn(command, {
-    cwd, env: { ...env, HOST: "127.0.0.1", PORT: String(port) },
+    cwd, env: previewEnvironment(env, port),
     detached: unix, windowsHide: true, shell: true, stdio: ["ignore", "pipe", "pipe"],
   });
   const url = "http://127.0.0.1:" + port;
-  let error: Error | undefined;
+  let error: NodeJS.ErrnoException | undefined;
   const abort = () => stopProcess(child);
   child.once("error", value => { error = value; });
-  child.stdout.on("data", (data: Buffer) => emit(data.toString("utf8").slice(-20_000)));
-  child.stderr.on("data", (data: Buffer) => emit(data.toString("utf8").slice(-20_000)));
+  let log = "";
+  const flush = [child.stdout, child.stderr].map(stream => safeOutput(stream, text => {
+    log = (log + text).slice(-1000);
+    emit(text);
+  }));
+  const failure = (status: number, code: string, message: string) => {
+    for (const drain of flush) drain();
+    return new AppError(status, code, [message, log.trim()].filter(Boolean).join("\n"));
+  };
   signal.addEventListener("abort", abort, { once: true });
   const close = async () => {
     signal.removeEventListener("abort", abort);
@@ -173,10 +242,16 @@ export async function preview(command: string, cwd: string, signal: AbortSignal,
     if (unix) stopProcess(child, "SIGKILL");
   };
   try {
-    for (let attempt = 0; attempt < 50; attempt++) {
+    const started = performance.now();
+    while (performance.now() - started < 60_000) {
       signal.throwIfAborted();
-      if (error) throw error;
-      if (child.exitCode !== null || child.signalCode !== null) throw new AppError(409, "PREVIEW_EXITED", "预览进程提前退出，请检查启动日志");
+      if (error) throw failure(409, "PREVIEW_SPAWN", "无法启动预览进程（" + (error.code ?? "未知错误") + "）");
+      if (child.exitCode !== null || child.signalCode !== null)
+        throw failure(409, "PREVIEW_EXITED", "预览进程提前退出（" + (child.signalCode ?? "退出码 " + child.exitCode) + "）");
+      if (onRecover && performance.now() - started >= 3000) {
+        onRecover();
+        onRecover = undefined;
+      }
       try {
         const response = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(550)]), redirect: "manual" });
         const ready = response.ok || (response.status >= 300 && response.status < 400);
@@ -185,6 +260,7 @@ export async function preview(command: string, cwd: string, signal: AbortSignal,
       } catch { signal.throwIfAborted(); }
       await new Promise(done => setTimeout(done, 280));
     }
-    throw new AppError(408, "PREVIEW_TIMEOUT", "预览未在指定本机端口就绪。启动命令需读取 HOST 和 PORT");
+    signal.throwIfAborted();
+    throw failure(408, "PREVIEW_TIMEOUT", "预览在 60 秒内未就绪。请检查启动命令是否监听 HOST 和 PORT 指定的地址");
   } catch (failure) { await close(); throw failure; }
 }

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -221,6 +222,28 @@ test("Main cancels a quiet command and accepts another check in the same session
   await f.idle();
   assert.equal(f.state().runs[1].status, "completed");
   assert.equal(f.state().runs[1].checks[0].exitCode, 0);
+});
+
+test("branch status uses the restricted Git runner and still waits for approval in ask mode", async t => {
+  const command = "git status --short --branch";
+  for (const mode of ["smart", "ask"] as const) {
+    assert.deepEqual(sessionCommand(command, mode), {
+      git: true, label: command, args: ["status", "--short", "--branch", "--ignore-submodules=all"],
+    });
+    assert.throws(() => sessionCommand(command + " && echo ignored", mode), { code: "SESSION_COMMAND_DENIED" });
+  }
+  const f = fixture(t, async run => { await run("session_check", { command }); });
+  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: f.root });
+  await f.send();
+  await until(() => !!f.state().pending);
+  const { pending } = f.state();
+  assert.equal(pending!.command, command);
+  assert.deepEqual(f.state().runs[0].checks, []);
+  assert.equal((await f.post({ action: "decide", id: pending!.id, allow: true })).statusCode, 200);
+  await f.idle();
+  const [check] = f.state().runs[0].checks;
+  assert.equal(check.command, command);
+  assert.equal(check.exitCode, 0);
 });
 
 test("volume alone never splits delivery and untrusted commands require explicit full access", () => {

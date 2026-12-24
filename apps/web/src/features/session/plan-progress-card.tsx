@@ -4,7 +4,7 @@ import type { BoardTask, MainDetail } from '../../shared/api/types'
 import { copy, displayRole } from '../../shared/i18n/zh-CN'
 import { PreviewControls } from '../previews/PreviewControls'
 import { BoardStatusBadge, TaskMetrics } from '../task-board/task-card'
-import { runningAgents, taskGroup } from '../task-board/task-sections'
+import { runningAgents, taskGroup, taskIssue } from '../task-board/task-sections'
 import type { TaskTab } from '../workbench/workbench-state'
 import { TaskChanges } from './task-changes'
 import { progressCopy } from './plan-progress-zh-CN'
@@ -25,6 +25,7 @@ function ProgressRow({ task, waiting, openTask, openLead }: Pick<Props, 'openTas
   const names = agents.map(agent => agent.name || displayRole(agent.role)).join('、')
   const title = task.plan?.integration ? copy.boardIntegration : task.title
   const hasMetrics = task.progress?.total || task.activity?.workers || task.activity?.passed || task.activity?.failed
+  const issue = taskIssue(task, waiting)
   const reviewing = task.status === 'ready' && (!task.plan || task.plan.integration)
   return <div role="group" aria-label={title} className="plan-progress-row">
     <div className="plan-progress-line">
@@ -38,8 +39,8 @@ function ProgressRow({ task, waiting, openTask, openLead }: Pick<Props, 'openTas
       <Bot size={14} aria-hidden="true" /><span title={names}>{names}</span>
     </div>}
     <TaskChanges task={task} />
-    {task.error && <p className="plan-progress-error" title={task.error}>{task.error}</p>}
-    {reviewing && task.deliveryPolicy && <div className="plan-progress-merge">
+    {issue && <p className="plan-progress-error" title={issue}>{issue}</p>}
+    {reviewing && task.workspaceMode !== 'shared' && task.deliveryPolicy && <div className="plan-progress-merge">
       {copy.approvalMode[task.deliveryPolicy.approval]}
       {task.targetBranch && <code>{task.targetBranch}</code>}
     </div>}

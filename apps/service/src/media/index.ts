@@ -125,7 +125,7 @@ export class MediaService {
     }
   }
 
-  create(scope: MediaScope, request: MediaRequest, initiatedBy: MediaJob["initiatedBy"], signal?: AbortSignal) {
+  create(scope: MediaScope, request: MediaRequest, signal?: AbortSignal) {
     signal?.throwIfAborted();
     const owner = this.owner(scope);
     if (this.active.has(owner)) throw new AppError(409, "MEDIA_ACTIVE", "该会话已有媒体请求，请先完成或取消");
@@ -143,12 +143,12 @@ export class MediaService {
     this.protect(scope, prompts, config.models);
     const preferred = this.store.preferred(owner);
     const model = prompts.length ? selectModel(config.models, request.modelRef ?? preferred, request.kind === "edit") : undefined;
-    if (initiatedBy === "agent" && preferred && model && model.id !== preferred)
+    if (preferred && model && model.id !== preferred)
       throw new AppError(409, "IMAGE_PREFERRED", "当前主会话已指定图片模型，请遵循 media_catalog 返回的 preferredModel");
     if ((!model || model.api === "openai-images") && (request.size || request.aspectRatio))
       throw new AppError(400, "IMAGE_OPTIONS", "仅 Pi 图片模型可指定比例与分辨率");
     const job: MediaJob = {
-      id: randomUUID(), createdAt: new Date().toISOString(), initiatedBy, request, completedCount: 0,
+      id: randomUUID(), createdAt: new Date().toISOString(), initiatedBy: "agent", request, completedCount: 0,
       requestedCount: prompts.length, sentCount: 0, status: model ? "pending" : "running",
       piVersion: model && model.api !== "openai-images" ? PI_AI_VERSION : undefined, encoderVersion,
       model: model && { id: model.id, name: model.name, api: model.api, modelId: model.modelId, baseUrl: model.baseUrl },

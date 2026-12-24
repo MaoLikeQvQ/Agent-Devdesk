@@ -1,7 +1,7 @@
-import { Button, TextArea, TextField } from '@radix-ui/themes'
+import { Button, DropdownMenu, IconButton, TextArea, TextField } from '@radix-ui/themes'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { WorkReviewInput, WorkReviewResult } from '@agent-devdesk/contracts/engine/knowledge.js'
-import { Bookmark, BookmarkCheck } from 'lucide-react'
+import { Bookmark, BookmarkCheck, Ellipsis, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { ErrorBox, LoadingLabel, Modal } from '../../shared/ui/ui'
 import { copy } from '../../shared/i18n/zh-CN'
@@ -13,10 +13,11 @@ type Props = {
   projectId: string
   goalRevision: number
   finished: boolean
+  trash?: { disabled: boolean; select: () => void }
   review: (input: WorkReviewInput, signal?: AbortSignal) => Promise<WorkReviewResult>
 }
 
-export function WorkReview({ projectId, taskId, goalRevision, finished, review }: Props) {
+export function WorkReview({ projectId, taskId, goalRevision, finished, review, trash }: Props) {
   const client = useQueryClient()
   const target = { taskId, goalRevision }
   const key = ['work-review', projectId, taskId, goalRevision]
@@ -56,13 +57,26 @@ export function WorkReview({ projectId, taskId, goalRevision, finished, review }
     mutation.reset()
     setDraft(undefined)
   }
+  const disabled = !!saved || mutation.isPending || (!finished && !status.data)
+  const start = () => mutation.mutate(finished ? { ...target, action: 'preview' }
+    : { ...target, action: 'schedule', enabled: !scheduled })
+  const content = <>
+    {scheduled || saved ? <BookmarkCheck size={15} /> : <Bookmark size={15} />}
+    <LoadingLabel pending={mutation.isPending}>{label}</LoadingLabel>
+  </>
   return <>
-    <Button type="button" variant="soft" disabled={!!saved || mutation.isPending || (!finished && !status.data)}
-      onClick={() => mutation.mutate(finished ? { ...target, action: 'preview' }
-        : { ...target, action: 'schedule', enabled: !scheduled })}>
-      {scheduled || saved ? <BookmarkCheck size={15} /> : <Bookmark size={15} />}
-      <LoadingLabel pending={mutation.isPending}>{label}</LoadingLabel>
-    </Button>
+    {trash ? <DropdownMenu.Root>
+      <DropdownMenu.Trigger>
+        <IconButton type="button" variant="ghost" color="gray" aria-label={copy.taskMore}><Ellipsis size={18} /></IconButton>
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Content align="end">
+        <DropdownMenu.Item disabled={disabled} onSelect={start}>{content}</DropdownMenu.Item>
+        <DropdownMenu.Separator />
+        <DropdownMenu.Item color="red" disabled={trash.disabled} onSelect={trash.select}>
+          <Trash2 size={15} />{copy.taskTrashAction.trash}
+        </DropdownMenu.Item>
+      </DropdownMenu.Content>
+    </DropdownMenu.Root> : <Button type="button" variant="soft" disabled={disabled} onClick={start}>{content}</Button>}
     {!finished && <ErrorBox error={status.error} retry={() => void status.refetch()} />}
     {!draft && <ErrorBox error={mutation.error} />}
     {(preparing || draft) && <Modal title={labels.form} onClose={close}>

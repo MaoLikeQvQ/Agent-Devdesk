@@ -1,5 +1,5 @@
 import {
-  mediaLimits, type MediaActivity, type MediaAsset, type MediaJob, type MediaRequest, type MediaScope,
+  mediaLimits, type MediaActivity, type MediaAsset, type MediaScope,
   type MediaSession, type MediaSettings, type MediaSettingsChange,
 } from '@agent-devdesk/contracts'
 import { json, request, send } from '../../shared/api/client'
@@ -16,7 +16,6 @@ export const media = {
   activity: (scope: MediaScope, signal: AbortSignal) => json<MediaActivity>(path + 'activity', { method: 'POST', signal, body: JSON.stringify({ scope }) }),
   session: (scope: MediaScope, signal: AbortSignal) => json<MediaSession>(path + 'session', { method: 'POST', signal, body: JSON.stringify({ scope }) }),
   prefer: (scope: MediaScope, modelRef?: string) => send(path + 'prefer', { scope, modelRef }),
-  create: (scope: MediaScope, input: MediaRequest) => send<MediaJob>(path + 'jobs', { scope, input }),
   action: (scope: MediaScope, id: string, action: 'confirm' | 'cancel') => send(path + action, { scope, id }),
   remove: (scope: MediaScope, id: string, kind: 'job' | 'upload') => send(path + 'remove', { scope, id, kind }),
   async upload(scope: MediaScope, file: File) {

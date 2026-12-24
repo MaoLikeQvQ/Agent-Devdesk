@@ -11,13 +11,12 @@ flowchart TD
     Entry{"发起者"} -->|用户| UI["工作台直接操作"]
     Entry -->|Agent| Role["按会话角色和工具授权组装"]
     UI --> Terminal["交互终端"]
-    UI --> Manual["手动创作或运行面板"]
+    UI --> Manual["项目运行面板"]
     Role --> Builtin["业务工具"]
     Role --> Pi["Pi 会话能力"]
     Builtin --> Project["受管编辑、项目启动和任务验收"]
     Pi --> Web["网页、会话浏览器、MCP 与脚本"]
     Pi --> Media["图片与 GIF 作业"]
-    Manual -->|创作| Media
     Manual -->|项目启动| Project
 ```
 
@@ -27,23 +26,25 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    Open["项目 Main 打开终端面板"] --> List["服务列出可用根目录和任务工作树"]
-    List --> Start["用户选择目标和终端类型并启动"]
-    Start --> Auth{"会话、实例、目录和目标版本有效吗"}
+    Open["点击会话输入区的终端"] --> Existing{"已有终端标签吗"}
+    Existing -->|有| Toggle["收起或恢复底部面板，保留进程"]
+    Existing -->|无| Root["向服务查询项目根目录和版本，默认本机 Shell"]
+    Root --> Auth{"会话、实例、目录和目标版本有效吗"}
+    New["点击面板中的加号"] --> Root
     Auth -->|否| Deny["拒绝启动或继续控制"]
-    Auth -->|是| Type{"终端类型"}
-    Type -->|本机 Shell| Shell["启动交互式命令行"]
-    Type -->|Pi TUI| Pi["启动独立 Pi 命令行会话"]
+    Auth -->|是| Shell["在项目根目录启动独立的本机 Shell"]
     Shell --> PTY["伪终端收发输入与输出"]
-    Pi --> PTY
     PTY --> Buffer["界面读取并确认输出，服务保留内存缓冲"]
     Buffer -->|选区加入草稿| Draft["用户核对后决定是否发送"]
-    Buffer -->|结束或离开会话| Close["回收受管进程和连接"]
+    Buffer -->|悬停并删除标签| Close["结束对应终端及其命令"]
+    Buffer -->|离开会话| Release["回收本会话的全部终端"]
 ```
 
 用户终端按本机用户权限运行，起始目录可以改变。Agent 没有读取、操作这台终端的工具。收起面板保留当前终端。手动测试输出要由用户选择后才进入草稿，任务验收另有受管检查。
 
-入口见[终端路由](../../../apps/service/src/terminal/routes.ts)、[目录解析](../../../apps/service/src/terminal/workspaces.ts)、[会话缓冲](../../../apps/service/src/terminal/session.ts)和[操作说明](../pi-terminal.md)。
+Agent 调用 `session_check` 时，[命令策略](../../../apps/service/src/workspace/session-policy.ts)先匹配允许的检查。在请求批准和智能模式下，`git status --short`、`git status --short --branch`、`git diff --check` 都通过固定参数执行。请求批准模式还需用户逐次同意。焦点在终端内时，按 Ctrl+C 只会中断当前标签的前台命令。
+
+入口见[底部面板](../../../apps/web/src/features/terminal/index.tsx)、[终端路由](../../../apps/service/src/terminal/routes.ts)、[目录解析](../../../apps/service/src/terminal/workspaces.ts)、[会话缓冲](../../../apps/service/src/terminal/session.ts)和[操作说明](../pi-terminal.md)。
 
 ## 7.3 项目启动、交互原型与交付预览
 
@@ -123,24 +124,31 @@ QuickJS 没有直接的 Node、文件系统、网络或 Shell 接口。已授权
 
 ```mermaid
 flowchart TD
-    Manual["用户从创作面板发起"] --> Job["核对会话归属、素材与请求"]
-    Agent["获准的 Main 查可用模型和素材"] --> Job
+    User["用户在主会话描述需求"] --> Intent{"需要做什么"}
+    Intent -->|看图或分析截图| Vision["由支持视觉的对话模型处理附件"]
+    Intent -->|生图、改图或制作 GIF| Grant{"主会话已授权图片工具吗"}
+    Grant -->|否| Disabled["无法发起新请求，已有记录仍可查看"]
+    Grant -->|是| Catalog["Main 调用 media_catalog 查询本会话素材和可用型号"]
+    Catalog --> Tool["选择 generate_image、edit_image 或 generate_gif"]
+    Tool --> Job["核对会话归属、素材与请求"]
     Job --> Need{"需要外部生成图片吗"}
     Need -->|只用已有帧| Encode["本机编码 GIF"]
     Need -->|需要| Model["按指定偏好或明确型号检查图片能力"]
-    Model --> Pending["列出目标、描述、参考图和请求次数"]
+    Model -->|缺少合适的型号| Config["提示配置或启用图片模型"]
+    Model -->|可用| Pending["列出目标、描述、参考图和请求次数"]
     Pending --> Allow{"用户确认且授权仍有效吗"}
     Allow -->|否| Cancel["取消或过期，不启动生成"]
     Allow -->|是| Request["逐次请求并记录实际发送次数"]
     Request -->|生成帧| Encode
     Request -->|单张图片| Save[("按会话保存成品")]
     Encode --> Save
-    Save --> View["预览、下载、再编辑或删除"]
+    Save --> View["在本会话记录中预览、下载或删除"]
+    View -->|继续编辑| User
 ```
 
 聊天模型和图片模型分别配置。Agent 选择时要遵守用户为本会话指定的型号。生成记录留在应用数据目录，用户项目目录不会自动增加成品文件。停止作业无法撤回已发出的外部请求。
 
-入口见[媒体路由](../../../apps/service/src/media/routes.ts)、[作业生命周期](../../../apps/service/src/media/index.ts)、[素材存储](../../../apps/service/src/media/storage.ts)和[媒体操作说明](../pi-media.md)。
+入口见[Agent 图片工具](../../../apps/service/src/media/tools.ts)、[媒体路由](../../../apps/service/src/media/routes.ts)、[作业生命周期](../../../apps/service/src/media/index.ts)、[素材存储](../../../apps/service/src/media/storage.ts)和[媒体操作说明](../pi-media.md)。
 
 复查入口包括[终端](../../../apps/service/test/terminal.test.ts)、[工程预览](../../../apps/service/tests/preview.test.ts)、[浏览器会话](../../../apps/service/tests/browser-sessions.test.ts)、[网页工具](../../../apps/service/test/web-access.test.ts)、[Pi 权限](../../../apps/service/test/pi-capabilities.test.ts)和[媒体](../../../apps/service/test/pi-media.test.ts)。
 

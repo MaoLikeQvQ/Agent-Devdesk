@@ -254,8 +254,10 @@ export function registerRuntimeRoutes(app: FastifyInstance, projects: ProjectAcc
     reply.header("Cache-Control", "no-store");
     return store.messageCenter(cursor);
   });
-  registerLocalCommands(app, "/sessions", (request, id) => {
-    const store = projectRuntime(request).store;
+  registerLocalCommands(app, "/sessions", (request, id, traceId) => {
+    const { runtime, runtimeId } = projectLease(request);
+    runtime.edits.plans.checkDetail(id, traceId, runtimeId === (request.query as { runtimeId?: string }).runtimeId);
+    const store = runtime.store;
     const session = store.session(id);
     if (session.taskId && store.task(session.taskId).deletedAt)
       throw new AppError(404, "TASK_DELETED", "任务已移入回收站");

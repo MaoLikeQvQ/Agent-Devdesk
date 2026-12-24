@@ -39,6 +39,7 @@ export function TaskReviewSummary({ detail, target, moved, openChecks }: {
   openChecks: () => void
 }) {
   const { task, checks } = detail
+  const shared = task.workspaceMode === 'shared'
   const recovering = task.status === 'failed' || task.status === 'interrupted'
   const candidateSha = task.candidateSha
   const kinds: Check['kind'][] = task.verification === 'non_application' ? ['test', 'review'] : ['test', 'browser', 'review']
@@ -48,18 +49,18 @@ export function TaskReviewSummary({ detail, target, moved, openChecks }: {
   const criteria = task.goal.split('\n\n验收条件\n').at(1)?.trim().split(/(?:^|\n)- /).filter(Boolean) ?? []
   const step = moved ? copy.targetChangedReview : task.mergeSha ? copy.recoveryMerged :
     task.archivePath && candidateSha ? copy.recoveryVerify : task.resumeAt === 'plan' ? copy.recoveryPlan :
-    task.resumeAt === 'implement' ? copy.recoveryImplement : undefined
+    task.resumeAt === 'implement' ? (shared ? copy.sharedRecovery : copy.recoveryImplement) : undefined
   const checksMissing = !task.testCommand || (task.verification !== 'non_application' && (!task.previewCommand ||
     !task.browserSteps?.some(item => item.kind === 'text' || item.kind === 'exactText' || item.kind === 'visible')))
 
   return <section className="task-review panel" aria-label={recovering ? copy.recovery : copy.deliveryReview}>
     <h2>{recovering ? copy.recovery : copy.deliveryReview}</h2>
     {candidateSha && <dl className="metadata">
-      <div><dt>{task.mergeSha ? copy.finalCommit : copy.candidateCommit}</dt><dd><code>{task.mergeSha ?? candidateSha}</code></dd></div>
+      <div><dt>{shared ? copy.sharedSnapshot : task.mergeSha ? copy.finalCommit : copy.candidateCommit}</dt><dd><code>{task.mergeSha ?? candidateSha}</code></dd></div>
       {task.targetBranch && <div><dt>{copy.branch}</dt><dd><code>{task.targetBranch}</code></dd></div>}
-      {!task.mergeSha && <div><dt>{copy.targetSha}</dt><dd>{target ? <code>{target}</code> : copy.unavailable}</dd></div>}
+      {!shared && !task.mergeSha && <div><dt>{copy.targetSha}</dt><dd>{target ? <code>{target}</code> : copy.unavailable}</dd></div>}
     </dl>}
-    {!recovering && candidateSha && <p>{moved ? copy.targetChangedReview : target ? copy.targetMatches : copy.targetUnreadable}</p>}
+    {!shared && !recovering && candidateSha && <p>{moved ? copy.targetChangedReview : target ? copy.targetMatches : copy.targetUnreadable}</p>}
     {recovering && <>
       {!task.mergeSha && task.worktree && <p>{copy.recoveryExistingWork}</p>}
       {task.progress && task.progress.total > 0 && <p>{copy.recoveryChecklist(task.progress.complete, task.progress.total)}</p>}
@@ -76,7 +77,7 @@ export function TaskReviewSummary({ detail, target, moved, openChecks }: {
       })}
     </ul>}
     {!recovering && <ReviewCriteria criteria={criteria} />}
-    {candidateSha && task.worktree && <ReviewDiff key={candidateSha} queryKey={['candidate-diff', task.id, candidateSha]}
+    {!shared && candidateSha && task.worktree && <ReviewDiff key={candidateSha} queryKey={['candidate-diff', task.id, candidateSha]}
       read={signal => json(`/api/tasks/${encodeURIComponent(task.id)}/diff?candidateSha=${encodeURIComponent(candidateSha)}`, { signal })} />}
     <div><Button variant="soft" size="1" onClick={openChecks}>{copy.viewCheckDetails}</Button></div>
   </section>

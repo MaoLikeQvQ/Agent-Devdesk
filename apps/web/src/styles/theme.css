@@ -89,7 +89,8 @@
 }
 
 /* Codex 风格深色主题：无色偏哑光墨黑阶梯、微高光呼吸浮卡、柔雅宝石语义色 */
-:root[data-theme="dark"] {
+:root[data-theme="dark"],
+.terminal-panel {
   color-scheme: dark;
   --ink: #f2f2f4;
   --secondary: #a1a1aa;
@@ -159,6 +160,11 @@
   --code-var: #c8ccd4;
   --code-meta: #8a8d98;
   --code-comment: #6e727e;
+}
+
+/* 终端始终使用黑底，独立于工作台外观。 */
+.terminal-panel {
+  --terminal-background: #000000;
 }
 
 @theme inline {

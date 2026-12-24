@@ -9,15 +9,17 @@ import { sensitive } from "../engine/knowledge-events.js";
 import { SessionFiles } from "./session-files.js";
 import { digest } from "./files.js";
 import { checkout, requireCheckout, WorkspaceWrites } from "./shared-workspace.js";
-import { checkProject, editApproval, sessionCommand, sessionCommandTimeout, sessionScope } from "./session-policy.js";
+import { checkProject, editApproval, needsCommandApproval, sessionCommand, sessionCommandTimeout, sessionScope } from "./session-policy.js";
+import { CheckPlans } from "./check-plans.js";
+import { graphSchema } from "./check-graph.js";
 
-type Access = { root: string; archived?: boolean; busy: boolean; planning?: boolean };
+type Access = { root: string; archived?: boolean; busy: boolean; planning?: boolean; project?: string; grants?: readonly string[] };
 type Pending = NonNullable<SessionEdits["pending"]>;
 type Turn = {
   messageId: string; root: string; mode: EditMode; controller: AbortController;
   workspaceMode: WorkspaceMode; checkout?: ReturnType<typeof checkout>; writes: WorkspaceWrites;
   workers: WorkspaceWorker[]; delegating?: boolean;
-  failedChecks: Set<string>;
+  failedChecks: Set<string>; planId?: string;
   runId?: string; pending?: { request: Pending; decide: (allow: boolean) => void };
   working?: boolean; reviewed?: boolean; blocked?: boolean; failed?: boolean;
 };
@@ -33,6 +35,7 @@ function hasUnresolvedWork(turn: Turn) {
 }
 
 export class SessionEditing {
+  readonly plans: CheckPlans;
   private files: SessionFiles;
   private active = new Map<string, Turn>();
   constructor(private db: Database.Database, protectedRoots: string[], private access: (id: string) => Access,
@@ -51,6 +54,10 @@ export class SessionEditing {
         branch TEXT, workers TEXT NOT NULL DEFAULT '[]', proof TEXT)`);
     db.prepare("UPDATE session_edit_runs SET status='interrupted', endedAt=? WHERE status='running'").run(now());
     db.prepare("DELETE FROM session_edit_runs WHERE endedAt < ?").run(new Date(Date.now() - 30 * 86400_000).toISOString());
+    this.plans = new CheckPlans(db, commands, id => {
+      const context = this.access(id);
+      return { ...context, mode: this.mode(context.root, id), workspaceMode: this.workspaceMode(context.root, id) };
+    });
   }
 
   private mode(root: string, id: string) {
@@ -127,6 +134,8 @@ export class SessionEditing {
       turn.pending.decide(action.allow);
     } else {
       if (busy || turn) throw new AppError(409, "DISCUSSION_BUSY", "请等待本轮结束或先停止会话");
+      if ((action.action === "mode" && this.mode(root, id) !== action.mode) ||
+          (action.action === "workspace" && this.workspaceMode(root, id) !== action.workspaceMode)) this.plans.revoke(id);
       if (action.action === "mode") {
         this.db.prepare(`INSERT INTO session_edit_modes(root,session,mode) VALUES(?,?,?)
           ON CONFLICT(root,session) DO UPDATE SET mode=excluded.mode`).run(root, id, action.mode);
@@ -159,9 +168,14 @@ export class SessionEditing {
       workspaceMode: this.workspaceMode(root, id), checkout: current, writes: new WorkspaceWrites(root, this.db),
       workers: [], failedChecks: new Set() });
   }
+  stopChecks(id: string) {
+    const turn = this.active.get(id);
+    if (turn?.planId) this.plans.stopTurn(id, turn.messageId);
+  }
   finish(id: string, status: Exclude<EditStatus, "running">) {
     const turn = this.active.get(id);
     if (!turn) return;
+    if (status === "stopped") this.stopChecks(id);
     this.active.delete(id);
     turn.controller.abort();
     turn.writes.release();
@@ -171,10 +185,12 @@ export class SessionEditing {
     }
   }
   close() {
+    this.plans.close();
     for (const id of this.active.keys()) this.finish(id, "interrupted");
   }
   blocksPlanning(id: string) {
     const turn = this.active.get(id);
+    if (turn?.planId) return true;
     if (!turn?.runId) return false;
     // A Git check can establish the baseline for a user-requested conversion.
     return !!turn.blocked || !!turn.working || !!turn.delegating || this.files.list(turn.root, id, turn.runId).length > 0;
@@ -201,8 +217,18 @@ export class SessionEditing {
       parent && signal ? AbortSignal.any([parent, signal]) : parent ?? signal);
     const tools = this.fileTools(grants, execute);
     if (tools.length) tools.push(tool("session_check",
-      "在项目根目录执行命令。完全访问支持自定义命令，其他模式支持 git diff --check、git status --short、pnpm 或 npm 的 test、test:web、typecheck、lint、build 等脚本。文件修改优先使用会话编辑工具，命令写入不可由会话撤销。",
+      "在项目根目录执行命令。完全访问支持自定义命令，其他模式支持 git diff --check、git status --short、git status --short --branch、pnpm 或 npm 的 test、test:web、typecheck、lint、build 等脚本。文件修改优先使用会话编辑工具，命令写入不可由会话撤销。",
       z.strictObject({ command: z.string().trim().min(1).max(8192).refine(value => !value.includes("\0")) }), execute));
+    if (tools.length) tools.push(tool("session_check_plan",
+      "仅当用户明确要求多步骤项目检查时，一次提交完整依赖图。用 A、B 等编号，dependsOn 为前置编号数组。服务按权限独立执行 pnpm 脚本或 Git 检查，无需逐步调用或重复运行。不要用于咨询和单条命令。",
+      graphSchema, (input, signal) => {
+        const turn = this.active.get(id);
+        if (!turn || turn.working || turn.delegating || turn.runId) throw stale();
+        parent?.throwIfAborted(); signal?.throwIfAborted();
+        this.validate(id, turn, turn.controller.signal);
+        turn.planId = this.plans.accept(id, turn.messageId, input);
+        return { planId: turn.planId, accepted: true };
+      }));
     return tools;
   }
 
@@ -251,7 +277,7 @@ export class SessionEditing {
       tools: ReturnType<SessionEditing["tools"]>; finish: (success: boolean) => void;
     }[]) => Promise<T>): Promise<T> {
     const turn = this.active.get(id);
-    if (!turn || turn.working || turn.delegating || !grants.includes("read") ||
+    if (!turn || turn.planId || turn.working || turn.delegating || !grants.includes("read") ||
       !grants.some(g => g === "edit" || g === "write")) throw stale();
     const batch = new AbortController();
     const signal = AbortSignal.any([turn.controller.signal, batch.signal, ...(parent ? [parent] : [])]);
@@ -340,7 +366,7 @@ export class SessionEditing {
 
   private async execute(id: string, args: Operation, callId: string, sdkSignal?: AbortSignal, worker = false) {
     const turn = this.active.get(id);
-    if (!turn || turn.working || turn.blocked || !!turn.delegating !== worker) throw stale();
+    if (!turn || turn.planId || turn.working || turn.blocked || !!turn.delegating !== worker) throw stale();
     const { root, controller, mode } = turn;
     const signal = sdkSignal ? AbortSignal.any([sdkSignal, controller.signal]) : controller.signal;
     const validate = () => this.validate(id, turn, signal);
@@ -351,7 +377,7 @@ export class SessionEditing {
       if ("command" in args) {
         const { command } = args;
         const { git, args: scriptArgs } = sessionCommand(command, mode);
-        if (mode === "ask" || (mode === "smart" && !git)) await this.approve(turn, { kind: "command", command }, signal);
+        if (needsCommandApproval(mode, git)) await this.approve(turn, { kind: "command", command }, signal);
         validate();
         const projectCheck = !git && scriptArgs.length > 0;
         const before = projectCheck && this.proof(root, id, runId, turn.checkout!.identity);

@@ -1,5 +1,5 @@
 import type { LocalCommandDetail } from '@agent-devdesk/contracts/engine/trace.js'
-import type { AttachmentUpload, RequestLogEntry, RequestLogSnapshot, ChatCandidate, FileDiff, MainLive, Task, TaskTrashRequest, TrashedTask } from '@agent-devdesk/contracts'
+import type { AttachmentUpload, ExternalReview, ExternalReviewInput, RequestLogEntry, RequestLogSnapshot, ChatCandidate, FileDiff, MainLive, Task, TaskTrashRequest, TrashedTask } from '@agent-devdesk/contracts'
 import { createEngineApi } from '../../engine'
 import { desktop, type Connection } from '../platform/desktop'
 import { copy } from '../i18n/zh-CN'
@@ -135,13 +135,21 @@ export const api = {
     send<MainDetail>('/api/sessions/' + encodeURIComponent(id) + '/' + action, body),
   action: (id: string, input: { name: TaskAction; goalVersion: number; revision?: number; candidateSha?: string; verificationId?: string; targetSha?: string }) => {
     const { name, ...version } = input
+    if (name === 'migrateShared') return send<Task>(taskPath(id) + '/migrate-shared', {
+      revision: input.revision, goalVersion: input.goalVersion,
+    })
     return send<unknown>(taskPath(id) + '/actions', { action: name, ...version })
   },
+  undoShared: (task: Task, path: string, undoVersion: string) => send<Task>(taskPath(task.id) + '/undo-shared', {
+    revision: task.revision, goalVersion: task.goalVersion ?? 1, path, undoVersion,
+  }),
   requestChanges: (task: Task, feedback: string, source: 'workbench' | 'task_chat') =>
     send<Task>(taskPath(task.id) + '/request-changes', {
       source, feedback, goalVersion: task.goalVersion ?? 1, revision: task.revision,
       candidateSha: task.candidateSha, verificationId: task.verificationId,
     }),
+  externalReview: (id: string, signal: AbortSignal) => json<ExternalReview>(taskPath(id) + '/external-review', { signal, cache: 'no-store' }),
+  startExternalReview: (id: string, input: ExternalReviewInput) => send<Task>(taskPath(id) + '/external-review', input),
   delivery: (id: string, signal: AbortSignal) => json<{ targetSha: string; candidateSha?: string; moved: boolean }>(taskPath(id) + '/delivery', { signal }),
   changeGoal: (task: Task, goal: string) => send<Task>(taskPath(task.id) + '/goal', {
     goal, version: task.goalVersion ?? 1, revision: task.revision, updatedAt: task.updatedAt, candidateSha: task.candidateSha ?? null,

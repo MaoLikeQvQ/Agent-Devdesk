@@ -129,7 +129,7 @@ async function fixture(expectFailure = false, askQuestion = false, mode: "normal
     await assert.rejects(tools.submitDelivery({ ...report, candidateSha: "old" }), /最新/);
     if (scope.verification !== "non_application") assert.ok(receipt.evidence.includes('"selector":"main"'));
     const register = input.extraTools!.find(tool => tool.name === "register_delivery_material");
-    if (register && scope.verification === "web" && input.prompt.includes("首页交付")) {
+    if (register && !input.sharedTask && scope.verification === "web" && input.prompt.includes("首页交付")) {
       const result = await register.execute("register", { path: "index.html" }, signal, undefined, {} as never);
       const { materialRef } = result.details as { materialRef: string };
       await tools.submitDelivery({ ...report, usage: "访问首页", unverified: [],
@@ -631,6 +631,7 @@ test("project discussions persist independently and only reviewed proposals crea
     assert.equal(chat.session.name, "项目做了什么");
     assert.equal(chat.scope, undefined);
     assert.equal((await snapshot()).tasks.length, 0);
+    assert.equal((await send("edits", { action: "workspace", workspaceMode: "isolated" })).statusCode, 200);
     await send("messages", { text: "更新首页" });
     const scope = (await wait()).scope;
     assert.equal((await send("plan", { scopeId: session.id })).statusCode, 409);
@@ -1058,5 +1059,100 @@ for (const approval of ["auto", "human"] as const) test("conflict refresh binds 
       assert.equal(await readFile(join(f.project, "index.html"), "utf8"), "<main>Delivered with latest header</main>");
     }
     assert.equal(await readFile(join(f.project, "notes.txt"), "utf8"), "mine");
+  } finally { await f.close(); }
+});
+
+async function discussionDraft(f: Awaited<ReturnType<typeof fixture>>, isolated = false) {
+  const projectId = (await f.send("POST", "/api/projects", { path: f.project })).json().id;
+  const session = f.store.ensureMain(projectId);
+  const url = "/api/sessions/" + session.id;
+  const send = (action: string, body: object) => f.send("POST", url + "/" + action, body);
+  async function wait() {
+    for (let i = 0; i < 1000; i++) {
+      const detail = (await f.send("GET", url)).json();
+      if (!detail.busy) {
+        assert.equal(detail.error, undefined, detail.error);
+        return detail;
+      }
+      await new Promise(done => setTimeout(done, 30));
+    }
+    throw new Error("session timeout");
+  }
+  const mode = (workspaceMode: string) => send("edits", { action: "workspace", workspaceMode });
+  if (isolated) assert.equal((await mode("isolated")).statusCode, 200);
+  await send("messages", { text: "更新首页" });
+  await send("plan", { scopeId: (await wait()).scope.id });
+  const draft = (await wait()).proposal;
+  assert.equal(draft.workspaceMode, isolated ? "isolated" : "shared");
+  const confirm = (approval: string) => send("confirm", {
+    proposalId: draft.id, approval, testCommand: "node --version", previewCommand: "node preview.mjs",
+    browserSteps: [{ kind: "goto", value: "/" }, { kind: "text", selector: "main", value: "Delivered" }],
+  });
+  return { draft, confirm, wait, mode, projectId };
+}
+
+test("shared proposal stays in the current checkout and preserves unrelated changes", async () => {
+  const f = await fixture();
+  try {
+    await writeFile(join(f.project, "staged.txt"), "staged");
+    await git(f.project, ["add", "staged.txt"]);
+    await writeFile(join(f.project, "staged.txt"), "unstaged");
+    const state = () => Promise.all([["worktree", "list"], ["branch", "--list"], ["diff", "--cached"], ["status", "--short", "--", "staged.txt"]].map(args => git(f.project, args)));
+    const before = await state();
+    const d = await discussionDraft(f);
+    assert.deepEqual(await state(), before);
+    assert.doesNotMatch(await git(f.project, ["status", "--short"]), /openspec/);
+    assert.equal((await d.confirm("auto")).statusCode, 409);
+    assert.equal((await d.mode("isolated")).statusCode, 200);
+    assert.equal((await d.confirm("human")).statusCode, 409);
+    assert.equal((await d.mode("shared")).statusCode, 200);
+    assert.equal((await d.confirm("human")).statusCode, 200);
+    await d.wait();
+    const { task } = await f.wait(d.draft.id);
+    assert.equal(task.status, "delivered", task.error);
+    assert.equal(task.worktree, f.store.project(d.projectId).path);
+    assert.equal(task.workspaceMode, "shared");
+    assert.equal(task.mergeSha, undefined);
+    assert.equal(task.archivePath, undefined);
+    assert.deepEqual(await state(), before);
+    assert.equal(await readFile(join(f.project, "staged.txt"), "utf8"), "unstaged");
+    assert.match(await readFile(join(f.project, "index.html"), "utf8"), /Delivered/);
+  } finally { await f.close(); }
+});
+
+test("failed isolated proposal migrates only untouched work and requires fresh review", async () => {
+  const f = await fixture(false, false, "skip");
+  try {
+    const d = await discussionDraft(f, true);
+    assert.equal((await d.confirm("auto")).statusCode, 200);
+    await d.wait();
+    const { task } = await f.wait(d.draft.id);
+    assert.equal(task.status, "failed");
+    const migrate = (goalVersion = 1) => f.send("POST", "/api/tasks/" + task.id + "/migrate-shared", { revision: task.revision, goalVersion });
+    assert.equal((await migrate(2)).statusCode, 409);
+    const unrelated = join(task.worktree!, "other.txt");
+    await writeFile(unrelated, "preserve");
+    assert.equal((await migrate()).statusCode, 409);
+    assert.equal(await readFile(unrelated, "utf8"), "preserve");
+    await rm(unrelated);
+    const path = join("openspec", "changes", task.changeId!, "tasks.md");
+    const existing = join(f.project, "openspec", "changes", task.changeId!);
+    await mkdir(existing, { recursive: true });
+    await writeFile(join(f.project, path), "other proposal");
+    assert.equal((await migrate()).statusCode, 409);
+    assert.equal(await readFile(join(f.project, path), "utf8"), "other proposal");
+    assert.equal(f.store.task(task.id).revision, task.revision);
+    await rm(existing, { recursive: true });
+    const response = await migrate();
+    assert.equal(response.statusCode, 200, response.body);
+    const moved = f.store.detail(task.id);
+    assert.equal(moved.task.previousWorktree, task.worktree);
+    assert.equal(moved.task.status, "review");
+    assert.equal(moved.task.workspaceMode, "shared");
+    assert.equal(moved.task.deliveryPolicy?.approval, "human");
+    assert.equal(moved.task.revision, task.revision + 1);
+    assert.equal(moved.proposal?.approvedAt, undefined);
+    assert.equal(await readFile(join(f.project, path), "utf8"), await readFile(join(task.worktree!, path), "utf8"));
+    assert.equal((await migrate()).statusCode, 409);
   } finally { await f.close(); }
 });

@@ -50,7 +50,7 @@ export function terminalWorkspace(workflow: Workflow, projects: ProjectRuntimeMa
         task.worktree && !task.deletedAt ? [{
           taskId: task.id, revision: task.goalRevision, title: task.title, cwd: task.worktree, branch: taskBranch(task.id),
         }] : []);
-      return store.tasks(projectId).flatMap(task => task.worktree ? [{
+      return store.tasks(projectId).flatMap(task => task.workspaceMode !== "shared" && task.worktree ? [{
         taskId: task.id, revision: task.goalVersion ?? 1, title: task.title, cwd: task.worktree,
         branch: task.worktreeBranch ?? "agent-devdesk/" + task.id,
       }] : []);
@@ -72,7 +72,7 @@ export function terminalWorkspace(workflow: Workflow, projects: ProjectRuntimeMa
         if (current.deletedAt || current.goalRevision !== task.revision || current.worktree !== task.cwd) throw stale();
       } else {
         const current = store.task(task.taskId);
-        if (current.projectId !== projectId || (current.goalVersion ?? 1) !== task.revision || current.worktree !== task.cwd ||
+        if (current.workspaceMode === "shared" || current.projectId !== projectId || (current.goalVersion ?? 1) !== task.revision || current.worktree !== task.cwd ||
           (current.worktreeBranch ?? "agent-devdesk/" + current.id) !== task.branch) throw stale();
       }
     }

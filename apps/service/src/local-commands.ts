@@ -1,6 +1,7 @@
 import type Database from "better-sqlite3";
 import type { LocalCommandDetail } from "@agent-devdesk/contracts/engine/trace.js";
 import { toolText } from "./engine/activity.js";
+import type { ProcessReceipt } from "./workspace/check-process.js";
 
 const limit = 1024 * 1024;
 const retention = 30 * 86400_000;
@@ -30,7 +31,7 @@ export function commandResult(name: string, result: { structuredContent?: Comman
 }
 
 // Raw shell data is separate from both the activity projection and the SDK
-// transcript. Live chunks stay in memory until the command settles.
+// transcript. Only structured check attempts checkpoint live output.
 export class LocalCommands {
   private live = new Map<string, Running>();
   private checks = new Map<string, string>();
@@ -39,7 +40,11 @@ export class LocalCommands {
   constructor(private db: Database.Database) {
     db.exec(`CREATE TABLE IF NOT EXISTS local_commands (
       id TEXT PRIMARY KEY, owner TEXT NOT NULL, created INTEGER NOT NULL, detail TEXT NOT NULL
-    ); CREATE INDEX IF NOT EXISTS local_commands_created ON local_commands(created)`);
+    ); CREATE INDEX IF NOT EXISTS local_commands_created ON local_commands(created);
+    CREATE TABLE IF NOT EXISTS local_check_receipts (
+      id TEXT PRIMARY KEY REFERENCES local_commands(id) ON DELETE CASCADE,
+      owner TEXT NOT NULL, state TEXT NOT NULL, exit_code INTEGER, ended_at INTEGER NOT NULL
+    )`);
     this.cleanup(Date.now());
   }
 
@@ -105,6 +110,59 @@ export class LocalCommands {
     };
   }
 
+  // Reserve before dispatch, then update only that row. Unlike SDK logging,
+  // persistence failures must reach the scheduler, never become a success.
+  reserveCheck(owner: string, id: string, command: string) {
+    const created = Date.now();
+    if (created - this.lastCleanup >= 86400_000) this.cleanup(created);
+    const detail: LocalCommandDetail = { command, output: "" };
+    const progress: Running["progress"] = {};
+    const running = { owner, detail, progress };
+    this.db.prepare("INSERT INTO local_commands (id,owner,created,detail) VALUES (?,?,?,?)")
+      .run(id, owner, created, JSON.stringify(detail));
+    this.live.set(id, running);
+    let dirty = false;
+    const save = () => {
+      const saved = this.db.prepare("UPDATE local_commands SET detail=? WHERE id=? AND owner=? AND created=?")
+        .run(JSON.stringify(detail), id, owner, created);
+      if (saved.changes !== 1) throw new Error("本机检查记录已不可用");
+      dirty = false;
+    };
+    return {
+      started: (timeoutMs: number) => { Object.assign(progress, { startedAt: Date.now(), timeoutMs }); },
+      append: (chunk: string) => {
+        if (!chunk || this.live.get(id) !== running) return;
+        progress.lastOutputAt = Date.now();
+        setOutput(detail, detail.output + chunk);
+        dirty = true;
+      },
+      flush: () => { if (dirty) save(); },
+      finish: this.db.transaction((receipt: ProcessReceipt, error?: string) => {
+        detail.exitCode = receipt.exitCode;
+        if (error) {
+          if (error.length > limit) detail.truncated = true;
+          detail.error = error.slice(-limit);
+        }
+        save();
+        this.db.prepare("INSERT INTO local_check_receipts (id,owner,state,exit_code,ended_at) VALUES (?,?,?,?,?)")
+          .run(id, owner, receipt.state, receipt.exitCode ?? null, receipt.endedAt);
+      }),
+      release: () => { if (this.live.get(id) === running) this.live.delete(id); },
+    };
+  }
+
+  checkReceipt(owner: string, id: string): ProcessReceipt | undefined {
+    const row = this.db.prepare(`SELECT r.state, r.exit_code AS exitCode, r.ended_at AS endedAt
+      FROM local_check_receipts r JOIN local_commands c ON c.id=r.id AND c.owner=r.owner
+      WHERE r.id=? AND r.owner=? AND c.created>=?`).get(id, owner, Date.now() - retention) as
+      { state: ProcessReceipt["state"]; exitCode: number | null; endedAt: number } | undefined;
+    if (!row || !Number.isSafeInteger(row.endedAt) || row.endedAt <= 0 ||
+      !["success", "failed", "timeout", "interrupted", "stopped"].includes(row.state) ||
+      (row.state === "success" && row.exitCode !== 0) ||
+      (row.exitCode !== null && (!Number.isSafeInteger(row.exitCode) || row.exitCode < 0))) return;
+    return row.exitCode === null ? { state: row.state, endedAt: row.endedAt } : { ...row, exitCode: row.exitCode };
+  }
+
   read(owner: string, id: string, view?: "progress" | "live"): LocalCommandDetail | null {
     const running = this.live.get(id);
     if (running?.owner === owner) {
@@ -126,5 +184,7 @@ export class LocalCommands {
 
   purge(owner: string) {
     this.db.prepare("DELETE FROM local_commands WHERE owner=?").run(owner);
+    for (const [id, item] of this.live) if (item.owner === owner) this.live.delete(id);
+    for (const [key, id] of this.checks) if (!this.live.has(id)) this.checks.delete(key);
   }
 }

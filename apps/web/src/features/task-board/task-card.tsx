@@ -5,7 +5,7 @@ import type { BoardTask } from '../../shared/api/types'
 import { copy, displayRole } from '../../shared/i18n/zh-CN'
 import { DesktopContextMenu, Status } from '../../shared/ui/ui'
 import { useUi } from '../workbench/workbench-state'
-import { boardStatus, boardStatusLabel, runningAgents, taskGroup } from './task-sections'
+import { boardStatus, boardStatusLabel, runningAgents, taskGroup, taskIssue } from './task-sections'
 
 export const shortId = (id: string) => 'T-' + id.slice(0, 8)
 
@@ -61,7 +61,9 @@ export function TaskContextMenu({ task, openTask, children }: {
 export function BoardStatusBadge({ task, awaitingAnswer }: { task: BoardTask; awaitingAnswer?: boolean }) {
   const status = boardStatus(task, awaitingAnswer)
   if (status === task.status) return <Status status={task.status} />
-  return <Badge className="status status-waiting" variant="soft">{boardStatusLabel[status]}</Badge>
+  return <Badge className={'status ' + (status === 'retrying' ? 'status-running' : 'status-waiting')} variant="soft">
+    <span aria-hidden="true" />{boardStatusLabel[status]}
+  </Badge>
 }
 
 export function TaskPlan({ plan, planBlockers }: Pick<BoardTask, 'plan' | 'planBlockers'>) {
@@ -108,7 +110,8 @@ export function TaskCard({ task, openTask, project, awaitingAnswer }: {
   const { actions, copyId, notice } = useTaskActions(task.id, openTask)
   const group = taskGroup(task, awaitingAnswer)
   const running = runningAgents(task, group)
-  const summary = task.activity?.latest ?? task.goal
+  const summary = (task.workspaceMode === 'shared' && task.status === 'failed' && taskIssue(task, awaitingAnswer)) ||
+    task.activity?.latest || task.goal
 
   const card = <article
     className="task-card"

@@ -1021,8 +1021,8 @@
   transition: width 260ms ease;
 }
 .stats-project-bar { background: var(--secondary); }
-.status-bar-implementing, .status-bar-verifying, .status-bar-planning, .status-bar-archiving { background: var(--running); }
-.status-bar-review, .status-bar-ready, .status-bar-awaitingAnswer,
+.status-bar-retrying, .status-bar-implementing, .status-bar-verifying, .status-bar-planning, .status-bar-archiving { background: var(--running); }
+.status-bar-verificationBlocked, .status-bar-review, .status-bar-ready, .status-bar-awaitingAnswer,
 .status-bar-awaitingDependency, .status-bar-awaitingIntegration { background: var(--attention); }
 .status-bar-delivered { background: var(--success); }
 .status-bar-failed, .status-bar-interrupted, .status-bar-cancelling { background: var(--risk); }

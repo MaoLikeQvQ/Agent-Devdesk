@@ -510,7 +510,8 @@ export function Workbench() {
           <motion.div className="task-panel-content" initial={false}
             animate={panelOpen ? { opacity: 1, x: 0 } : { opacity: 0, x: reduceMotion ? 0 : 8 }}
             transition={{ duration: reduceMotion ? 0 : 0.16 }}>
-            {selected && <TaskDetails key={selected.id + '/' + (ui.detail?.tab ?? 'plan')} id={selected.id} project={detailProject} initialTab={ui.detail?.tab}
+            {selected && <TaskDetails key={selected.id + '/' + (ui.detail?.tab ?? 'default')} id={selected.id} project={detailProject}
+              initialTab={ui.detail?.tab ?? (selected.workspaceMode === 'shared' && ['failed', 'interrupted', 'implementing', 'verifying'].includes(selected.status) ? 'execution' : 'plan')}
               onBack={closeTaskPanel}
               onOpenSession={taskSession && taskSession.id !== session?.id ? () => ui.openTaskRecord(taskSession.id, selected.projectId) : undefined} />}
           </motion.div>

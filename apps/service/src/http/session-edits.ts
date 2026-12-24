@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
+import { AppError } from "../domain/domain.js";
 import type { SessionEditing } from "../workspace/session-edits.js";
 
 const file = z.string().min(1).max(4096);
@@ -15,6 +16,21 @@ const action = z.discriminatedUnion("action", [
 export function registerSessionEdits(app: FastifyInstance, prefix: string, owner: (request: FastifyRequest) => SessionEditing) {
   const base = prefix + "/sessions/:id/edits";
   const params = z.object({ id: prefix ? z.string().uuid() : z.string().regex(/^[A-Za-z0-9-]+$/) });
+  const control = z.strictObject({ planId: runId, version: z.number().int().positive(), operationId: runId,
+    action: z.enum(["pause", "resume", "stop", "approve", "deny", "retry"]), step: z.string().regex(/^[A-Z]\d?$/).optional() });
+  function plans(request: FastifyRequest) {
+    if (!prefix && (!request.projectLease || request.projectLease.runtimeId !== (request.query as { runtimeId?: string }).runtimeId))
+      throw new AppError(409, "PROJECT_NOT_RUNNING", "项目实例已变化，请重新打开会话");
+    return owner(request).plans;
+  }
+  app.get(base + "/plans", (request, reply) => {
+    reply.header("Cache-Control", "private, no-store");
+    return plans(request).list(params.parse(request.params).id);
+  });
+  app.post(base + "/plans", (request, reply) => {
+    reply.header("Cache-Control", "private, no-store");
+    return plans(request).control(params.parse(request.params).id, control.parse(request.body));
+  });
   app.get(base, (request, reply) => {
     reply.header("Cache-Control", "private, no-store");
     return owner(request).state(params.parse(request.params).id);

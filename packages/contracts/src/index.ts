@@ -21,6 +21,9 @@ export type PlanBlocker = {
   id: string; key: string; title: string; reason: "failed" | "interrupted" | "awaitingAnswer";
 };
 export type Task = {
+  workspaceMode?: import("./engine/session-edits.js").WorkspaceMode;
+  recoveryState?: "retrying" | "blocked";
+  previousWorktree?: string;
   plan?: {
     id: string; title: string; key: string; dependsOn: string[]; integration: boolean; waiting: boolean;
     inputIntent?: string; inputSha?: string; deliveredIn?: string;
@@ -40,6 +43,19 @@ export type Task = {
   archivePath?: string; mergeSha?: string; error?: string; resumeAt?: "plan" | "implement" | "verify"; mergeIntent?: string; verificationId?: string;
   initialConfigHash?: string; completedTasksHash?: string;
   progress?: { total: number; complete: number; remaining: number };
+};
+export type ExternalReview = {
+  eligible: boolean;
+  reason?: string;
+  progress?: Task["progress"];
+  snapshot?: string;
+  revision: number;
+  goalVersion: number;
+  updatedAt: string;
+};
+export type ExternalReviewInput = Pick<ExternalReview, "revision" | "goalVersion" | "updatedAt"> & {
+  snapshot: string;
+  confirmed: true;
 };
 export type TrashedTask = Task & { deletedAt: string };
 export type TaskTrashRequest = {
@@ -76,7 +92,7 @@ export type Run = { effectiveThinkingLevel?: Role["thinkingLevel"]; questionOnly
 export type Check = { delivery?: import("./delivery.js").DeliveryVersion; id: string; taskId: string; kind: "test" | "browser" | "review"; name: string; success: boolean; output: string; sha?: string; screenshot?: string; revision?: number; verificationId?: string; runId?: string; exitCode?: number };
 export type TaskEvent = { seq: number; taskId: string; kind: string; role?: RoleId; text: string; data?: unknown; createdAt: string };
 export type FileDiff = { diff: string; truncated?: boolean };
-export type FileChange = { path: string; added?: number; deleted?: number; untracked?: boolean };
+export type FileChange = { path: string; added?: number; deleted?: number; untracked?: boolean; undoVersion?: string };
 export type AttachmentUpload = { name: string; data: string };
 export type Attachment = {
   id: string; name: string; mimeType: string; size: number; status: "image" | "text" | "excerpt" | "stored";
@@ -98,7 +114,7 @@ export type MainMessage = {
 export type ScopeItem = { verification?: Verification; title: string; goal: string; criteria: string[] };
 export type PlanItem = ScopeItem & { key: string; dependsOn: string[]; independentOutcome?: string };
 export type TaskScope = ScopeItem & { id: string; tasks?: PlanItem[] };
-export type TaskDraft = Proposal & { verification?: Verification; prototypeContext?: string; id: string; summary: string };
+export type TaskDraft = Proposal & { workspaceMode?: Task["workspaceMode"]; verification?: Verification; prototypeContext?: string; id: string; summary: string };
 export type SessionProposal = TaskDraft & { tasks?: (TaskDraft & { key: string })[] };
 export type MainLive = {
   sessionId: string; startedAt: string; delta?: string; offset?: number; truncateTo?: number; trace?: SessionTrace; done?: boolean;

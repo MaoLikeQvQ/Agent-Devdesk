@@ -1,3 +1,6 @@
+import { sessionCommand } from '../workspace/session-policy.js'
+import type { EditMode } from '@agent-devdesk/contracts/engine/session-edits.js'
+import { assertSharedSnapshot, sharedAuthority, sharedSnapshot } from './shared-delivery.js'
 import { availableResources } from '../resources/resources.js'
 import type { AgentInput } from '../agent/agent.js'
 import { AppError, BrowserStep, errorMessage, TaskInput, type Task } from '../domain/domain.js'
@@ -9,11 +12,13 @@ import { Type } from 'typebox'
 import { previewRuntime } from '../previews/runtime.js'
 import { toolResult } from '../previews/tools.js'
 import { inspectPreview, runBrowser } from '../verification/browser.js'
-import { git, preview, run } from '../workspace/commands.js'
+import { checkRecovery, projectTest, taskPreview } from './verification-command.js'
+import { sharedDiagnostics } from './shared-diagnostics.js'
+import { git } from '../workspace/commands.js'
 import { checkTaskBranch, targetHead } from './delivery.js'
 import { assertArchive, checklist, readProgress } from './proposals.js'
 import { deliveryReport } from '../domain/delivery-report.js'
-import type { DeliveryVersion } from '@agent-devdesk/contracts'
+import type { DeliveryVersion, TaskTeam } from '@agent-devdesk/contracts'
 import { registeredFile } from './delivery-materials.js'
 import { evidenceReferences, freezeDelivery, renderReport, requiredChecks, reviewEvidence, validateDelivery, type RegisteredFile } from './review-evidence.js'
 
@@ -46,33 +51,106 @@ export class LeadTurn implements Tools {
   private delivery?: DeliveryVersion
   private previewInstance?: string
   private failure?: string
+  private readonly sourceFailures = new Map<'test' | 'browser', string>()
+
+  private lastFailure() {
+    return this.failure ?? [...this.sourceFailures.values()].at(-1)
+  }
   private checking = false
   private attempts = 0
+  private readonly failedInputs = new Map<string, string>()
+
+  // Limit repeated failures within this turn. A new turn, changed inputs or
+  // a corrected command must always allow a fresh check.
+  private async sourceCheck<T extends { success: boolean; recovery?: ReturnType<typeof checkRecovery> }>(task: Task, kind: 'test' | 'browser', command: string,
+    action: () => Promise<T>) {
+    const key = task.workspaceMode === 'shared'
+      ? command + await sharedSnapshot(this.store, task, this.signal) : undefined
+    if (key && this.failedInputs.get(kind) === key) {
+      throw new Error('相同输入的检查已失败，请查看上次输出并先定位问题，修复后再试。环境在外部恢复后可从新一轮继续。')
+    }
+    const label = kind === 'test' ? '来源检查' : '预览检查'
+    const remember = (recovery: ReturnType<typeof checkRecovery>) => {
+      if (key) this.failedInputs.set(kind, key)
+      this.sourceFailures.delete(kind)
+      this.sourceFailures.set(kind, label + '未通过。' + (recovery?.nextStep ?? '请查看本轮检查输出。'))
+    }
+    try {
+      const result = await action()
+      if (result.success) {
+        this.failedInputs.delete(kind)
+        this.sourceFailures.delete(kind)
+      } else remember(result.recovery)
+      return result
+    } catch (error) {
+      this.signal.throwIfAborted()
+      const recovery = error instanceof AppError ? checkRecovery(error.code) : undefined
+      remember(recovery)
+      const output = this.redact(errorMessage(error))
+      this.store.event(task.id, kind === 'test' ? 'delivery.source_check' : 'delivery.browser_check',
+        label + '未完成', { phase: 'source', success: false, exitCode: null, output, recovery }, 'taskLead')
+      throw new Error(recovery ? recovery.nextStep + '\n' + output : output)
+    }
+  }
 
   constructor(private store: Store, private initial: Task, private signal: AbortSignal,
     private verify: (task: Task) => Promise<Task>, private redact: (text: string) => string,
-    private options?: { data: string; assertIdle?: () => void; prepare: (task: Task) => Promise<Task>; verify: (task: Task) => Promise<Task> }) {}
+    private options?: { data: string; editMode?: () => EditMode; assertIdle?: () => void;
+      waitForWorkers?: () => Promise<TaskTeam> | undefined; prepare: (task: Task) => Promise<Task>; verify: (task: Task) => Promise<Task> }) {}
 
   private prepared?: string
   private materials = new Map<string, RegisteredFile>()
 
-  private async candidate() {
-    const task = this.current()
-    if (!task.archivePath || !task.candidateSha || task.candidateSha !== this.prepared || this.submission) throw new Error('请先准备本轮交付候选')
+  private async assertVersion(task: Task, message: string) {
+    if (task.workspaceMode === 'shared') return assertSharedSnapshot(this.store, task, this.signal)
     await checkTaskBranch(task, this.signal)
     assertArchive(task, this.store.proposal(task.id, task.revision))
     if (await git(task.worktree!, ['rev-parse', 'HEAD'], this.signal) !== task.candidateSha ||
-        await git(task.worktree!, ['status', '--porcelain'], this.signal)) throw new Error('工作区已变化，请重新准备候选')
+        await git(task.worktree!, ['status', '--porcelain'], this.signal)) throw new Error(message)
+  }
+
+  private async candidate() {
+    const task = this.current()
+    if ((!task.archivePath && task.workspaceMode !== 'shared') || !task.candidateSha || task.candidateSha !== this.prepared || this.submission) throw new Error('请先准备本轮交付候选')
+    await this.assertVersion(task, '工作区已变化，请重新准备候选')
     if (this.current().candidateSha !== task.candidateSha || this.prepared !== task.candidateSha) throw new Error('候选版本已变化')
     return task
   }
 
-  private async separate<T>(action: () => Promise<T>) {
-    this.current()
-    this.options?.assertIdle?.()
+  private async waitForCheck(task: Task) {
+    const mode = this.options?.editMode?.()
+    const pending = this.options?.waitForWorkers?.()
+    if (!pending) return
+    this.store.event(task.id, 'delivery.waiting_workers', '等待分工结束后执行本次检查', {}, 'taskLead')
+    const stopped = Promise.withResolvers<never>()
+    const cancel = () => stopped.reject(this.signal.reason)
+    this.signal.addEventListener('abort', cancel, { once: true })
+    try {
+      this.signal.throwIfAborted()
+      const team = await Promise.race([pending, stopped.promise])
+      const current = this.current()
+      const binding = (value: Task) => JSON.stringify([value.baseSha, value.targetBranch, value.candidateSha,
+        value.testCommand, value.previewCommand, value.browserSteps, value.status])
+      if (binding(current) !== binding(task) || current.status !== 'implementing' || mode !== this.options?.editMode?.()) {
+        throw new AppError(409, 'SCOPE_CHANGED', '等待期间任务、验收配置或权限已变化，请重新核对后发起检查')
+      }
+      const incomplete = team.workers.filter(worker => worker.status !== 'completed')
+      if (incomplete.length) {
+        throw new AppError(409, 'WORKER_INCOMPLETE', '分工未完成，请先核对分工结果：' + incomplete.map(worker => worker.id).join('、'))
+      }
+    } finally {
+      this.signal.removeEventListener('abort', cancel)
+    }
+  }
+
+  private async separate<T>(action: () => Promise<T>, waitForCheck = false) {
+    const task = this.current()
     if (this.checking || this.submission) throw new Error('正在执行检查或已提交交付')
     this.checking = true
     try {
+      if (waitForCheck) await this.waitForCheck(task)
+      this.current()
+      this.options?.assertIdle?.()
       return await action()
     } finally {
       this.checking = false
@@ -102,16 +180,23 @@ export class LeadTurn implements Tools {
             this.receipt = undefined
             this.prepared = undefined
             this.materials.clear()
-            const result = await run(task.testCommand, [], { cwd: task.worktree!, shell: true, signal: this.signal, timeout: 300000 })
-            this.current()
-            const details = { phase: 'source', revision: task.revision, exitCode: result.code, output: this.redact(result.output).slice(-8000) }
-            this.store.event(task.id, 'delivery.source_check', result.code ? '来源检查未通过' : '来源检查通过', details, 'taskLead')
-            return toolResult(details)
-          })
+            const command = task.testCommand
+            const result = await this.sourceCheck(task, 'test', command, async () => {
+              const check = await projectTest(command, task.worktree!, this.signal,
+                line => this.store.event(task.id, 'check.test_output', this.redact(line)))
+              this.current()
+              const details = { phase: 'source', revision: task.revision, success: check.code === 0,
+                exitCode: check.code, recovery: check.code ? checkRecovery('TEST_FAILED') : undefined,
+                output: this.redact(check.output).slice(-8000) }
+              this.store.event(task.id, 'delivery.source_check', check.code ? '来源检查未通过' : '来源检查通过', details, 'taskLead')
+              return details
+            })
+            return toolResult(result)
+          }, true)
         }
         if (verifyOnly) this.prepared = this.current().candidateSha
         await this.candidate()
-        return toolResult(await this.runDelivery(reason || '复验隔离候选', options.verify))
+        return toolResult(await this.runDelivery(reason || '复验当前版本', options.verify))
       },
     }
     const tools: ToolDefinition[] = [check]
@@ -134,6 +219,19 @@ export class LeadTurn implements Tools {
         if (task.mergeSha || !Object.values(missing).some(Boolean)) throw new Error('当前版本的验收配置已完整')
         for (const field of Object.keys(missing) as (keyof typeof missing)[]) {
           if (!missing[field] && input[field] !== undefined) throw new Error('只可补齐缺失的验收配置：' + field)
+        }
+        if (task.workspaceMode === 'shared' && (input.testCommand || input.previewCommand)) {
+          const mode = options.editMode?.() ?? 'ask'
+          if (input.testCommand) sessionCommand(input.testCommand, mode)
+          for (const command of [input.testCommand, input.previewCommand]) {
+            if (command && /(?:^|[\s/;&|])git(?:\.exe)?\s/i.test(command) && !sessionCommand(command, 'full').git) {
+              throw new Error('共享目录验收仅支持只读 Git 检查')
+            }
+          }
+          if (input.previewCommand && mode !== 'full' &&
+              input.previewCommand !== previewRuntime(this.store, options.data).status('projects' + task.projectId).mainCommand) {
+            throw new Error('请按项目已授权的启动命令配置预览，或由用户填写任务验收配置')
+          }
         }
         const browserSteps = input.browserSteps ? [...(task.browserSteps ?? []), ...input.browserSteps] : task.browserSteps
         if (input.browserSteps?.some(step => step.kind === 'goto'
@@ -174,17 +272,20 @@ export class LeadTurn implements Tools {
         }
         await checkTaskBranch(task, this.signal)
         this.receipt = undefined
-        const live = await preview(task.previewCommand, task.worktree!, this.signal, () => {})
-        try {
-          const result = await runBrowser({
-            url: live.url, steps, artifactDir: join(options.data, 'evidence', task.id),
-          }, this.signal, () => {})
-          this.current()
-          const details = { phase: 'source', success: result.success, output: this.redact(result.output).slice(-8000) }
-          this.store.event(task.id, 'delivery.browser_check', result.success ? '页面试运行通过' : '页面试运行失败', details, 'taskLead')
-          return toolResult(details)
-        } finally { await live.close() }
-      }),
+        return toolResult(await this.sourceCheck(task, 'browser', JSON.stringify([task.previewCommand, steps]), async () => {
+          const live = await taskPreview(this.store, task, task.worktree!, this.signal, this.redact)
+          try {
+            const result = await runBrowser({
+              url: live.url, steps, artifactDir: join(options.data, 'evidence', task.id),
+            }, this.signal, () => {})
+            this.current()
+            const details = { phase: 'source', success: result.success,
+              recovery: result.success ? undefined : checkRecovery('BROWSER_FAILED'), output: this.redact(result.output).slice(-8000) }
+            this.store.event(task.id, 'delivery.browser_check', result.success ? '页面试运行通过' : '页面试运行失败', details, 'taskLead')
+            return details
+          } finally { await live.close() }
+        }))
+      }, true),
     }, {
       name: 'update_plan_progress', executionMode: 'sequential', label: '更新执行清单',
       description: '只勾选已核实的 OpenSpec 流程记录，不修改业务文件和提案正文。使用 read_scope 返回的 checklist.index 数字序号，并说明完成依据。',
@@ -205,7 +306,7 @@ export class LeadTurn implements Tools {
         return toolResult({ progress, remaining: items.filter(item => !item.done) })
       }),
     }, {
-      name: 'prepare_delivery', executionMode: 'sequential', label: '准备交付候选', description: '核对计划、归档并生成候选提交，不写入目标分支。随后调用 run_check。',
+      name: 'prepare_delivery', executionMode: 'sequential', label: '准备交付候选', description: this.initial.workspaceMode === 'shared' ? '核对计划并记录当前项目快照，随后调用 run_check 验收。' : '核对计划、归档并生成候选提交，不写入目标分支。随后调用 run_check。',
       parameters: Type.Object({}),
       execute: async () => this.separate(async () => {
         const task = this.current()
@@ -269,6 +370,20 @@ export class LeadTurn implements Tools {
         return toolResult({ ...details, materialId: materialRef, materialRef })
       }),
     })
+    if (this.initial.workspaceMode === 'shared') {
+      tools.push(...sharedDiagnostics(this.initial, this.signal, {
+        editMode: () => options.editMode?.() ?? 'ask', redact: this.redact,
+        assertIdle: () => {
+          this.current()
+          options.assertIdle?.()
+          if (this.checking || this.submission) throw new Error('正在执行检查或已提交交付')
+        },
+        record: details => this.store.event(this.initial.id, 'delivery.diagnostic',
+          details.success ? '定向检查通过' : '定向检查未通过', details, 'taskLead'),
+      }))
+      return tools.filter(tool => !['start_preview', 'inspect_preview', 'register_delivery_material'].includes(tool.name)
+        && (tool.name !== 'browser_check' || this.initial.verification !== 'non_application'))
+    }
     if (this.initial.verification === 'non_application') {
       return tools.filter(tool => !['browser_check', 'start_preview', 'inspect_preview'].includes(tool.name))
     }
@@ -278,7 +393,7 @@ export class LeadTurn implements Tools {
   private current() {
     this.signal.throwIfAborted()
     const task = this.store.task(this.initial.id)
-    if (task.goalVersion !== this.initial.goalVersion || task.revision !== this.initial.revision ||
+    if (task.workspaceMode !== this.initial.workspaceMode || task.goalVersion !== this.initial.goalVersion || task.revision !== this.initial.revision ||
         task.verification !== this.initial.verification || task.planHash !== this.initial.planHash || task.worktree !== this.initial.worktree ||
         !this.store.proposal(task.id, task.revision)?.approvedAt) {
       throw new AppError(409, 'SCOPE_CHANGED', '任务目标或已确认提案发生变化')
@@ -295,6 +410,7 @@ export class LeadTurn implements Tools {
   async readScope() {
     const task = this.current()
     return {
+      workspaceMode: task.workspaceMode, authorization: task.workspaceMode === 'shared' ? sharedAuthority : undefined,
       title: task.title, goal: task.goal, goalVersion: task.goalVersion ?? 1, revision: task.revision,
       changeId: task.changeId, archive: task.archivePath, progress: task.progress, team: task.team, plan: task.plan,
       checklist: !task.archivePath && task.changeId ? checklist(task, this.store.proposal(task.id, task.revision)) : undefined,
@@ -305,7 +421,7 @@ export class LeadTurn implements Tools {
       candidateSha: task.candidateSha, receipt: this.receipt, submitted: !!this.submission,
       testCommand: task.testCommand, previewCommand: task.previewCommand, browserSteps: task.browserSteps,
       verificationMissing: verificationMissing(task),
-      lastFailure: this.failure, evidenceRefs: this.references(task),
+      lastFailure: this.lastFailure(), evidenceRefs: this.references(task),
       verification: task.verification ?? 'web',
       deliveryPolicy: task.deliveryPolicy ?? { approval: 'human', evidenceRequired: true },
     }
@@ -321,13 +437,24 @@ export class LeadTurn implements Tools {
   }
 
   async runDelivery(reason: string, verify = this.verify) {
-    const task = this.current()
-    if (this.checking || this.submission) throw new Error('正在执行检查或已提交交付')
-    this.options?.assertIdle?.()
     if (!reason.trim()) throw new Error('请说明检查目的')
+    return this.separate(() => this.deliver(reason, verify), true)
+  }
+
+  private formalKey(task: Task, snapshot: string) {
+    return JSON.stringify([snapshot, task.testCommand, task.previewCommand, task.browserSteps])
+  }
+
+  private async deliver(reason: string, verify: (task: Task) => Promise<Task>) {
+    const task = this.current()
+    if (task.workspaceMode === 'shared' && this.failedInputs.has('formal')) {
+      const key = this.formalKey(task, await sharedSnapshot(this.store, task, this.signal))
+      if (this.failedInputs.get('formal') === key) {
+        throw new Error('相同输入的验收已失败，请先处理上次检查结果，修复后再验收。环境在外部恢复后可从新一轮继续。')
+      }
+    }
     if (++this.attempts > 6) throw new Error('本轮已执行六次正式检查，请报告剩余问题')
     this.receipt = undefined
-    this.checking = true
     this.store.event(task.id, 'delivery.requested', this.redact(reason).slice(0, 1000), { attempt: this.attempts }, 'taskLead')
     try {
       if (Object.values(verificationMissing(task)).some(Boolean)) {
@@ -340,17 +467,27 @@ export class LeadTurn implements Tools {
       const evidence = this.redact(await reviewEvidence(this.store, verified, this.signal))
       this.receipt = { candidateSha: verified.candidateSha!, verificationId: verified.verificationId! }
       this.failure = undefined
+      this.failedInputs.clear()
+      this.sourceFailures.clear()
       return { ok: true, ...this.receipt, evidence, evidenceRefs: this.references(verified) }
     } catch (error) {
       const current = this.current()
-      const failed = this.store.checks(task.id).findLast(check => !check.success && check.sha === current.candidateSha &&
-        check.verificationId === current.verificationId && check.revision === current.revision)
+      const failed = current.verificationId && current.verificationId !== task.verificationId
+        ? this.store.checks(task.id).findLast(check => !check.success && check.sha === current.candidateSha &&
+          check.verificationId === current.verificationId && check.revision === current.revision)
+        : undefined
+      if (failed && current.candidateSha && current.workspaceMode === 'shared') {
+        this.failedInputs.set('formal', this.formalKey(current, current.candidateSha))
+      }
       this.failure = this.redact(errorMessage(error)).slice(-2000)
-      this.store.event(task.id, 'delivery.blocked', this.failure, { verificationId: current.verificationId }, 'taskLead')
-      return { ok: false, error: this.failure, output: failed?.output.slice(-8000), archive: current.archivePath }
+      const recovery = error instanceof AppError ? checkRecovery(error.code) : undefined
+      this.store.event(task.id, 'delivery.blocked', this.failure, { verificationId: current.verificationId, recovery }, 'taskLead')
+      return { ok: false, error: this.failure, recovery, output: failed && this.redact(failed.output).slice(-8000), archive: current.archivePath }
     } finally {
-      this.checking = false
-      if (!this.signal.aborted) this.store.update(task.id, { status: 'implementing' }, 'TaskLead 正在核对检查结果')
+      if (!this.signal.aborted) {
+        this.current()
+        this.store.update(task.id, { status: 'implementing' }, 'TaskLead 正在核对检查结果')
+      }
     }
   }
 
@@ -363,10 +500,7 @@ export class LeadTurn implements Tools {
     const checks = this.store.checks(task.id).filter(c => c.revision === task.revision && c.sha === input.candidateSha &&
       c.verificationId === input.verificationId)
     if (!requiredChecks(task).every(kind => checks.findLast(c => c.kind === kind)?.success)) throw new Error('缺少当前版本的成功检查')
-    await checkTaskBranch(task, this.signal)
-    assertArchive(task, this.store.proposal(task.id, task.revision))
-    if (await git(task.worktree!, ['rev-parse', 'HEAD'], this.signal) !== task.candidateSha ||
-        await git(task.worktree!, ['status', '--porcelain'], this.signal)) throw new Error('检查后工作区发生变化，请重新检查')
+    await this.assertVersion(task, '检查后工作区发生变化，请重新检查')
     this.signal.throwIfAborted()
     this.options?.assertIdle?.()
     const current = this.current()
@@ -389,11 +523,11 @@ export class LeadTurn implements Tools {
     } else {
       this.submission = { ...input, limitations: [...input.limitations] }
     }
-    return { accepted: true, merged: false, message: '已接收交付报告，请结束本轮。服务将按任务授权策略处理合入。' }
+    return { accepted: true, merged: false, message: task.workspaceMode === 'shared' ? '已接收共享目录验收报告，请结束本轮。改动保留在当前目录。' : '已接收交付报告，请结束本轮。服务将按任务授权策略处理合入。' }
   }
 
   async finish(): Promise<{ task: Task; report: string; delivery?: DeliveryVersion }> {
-    if (!this.submission) throw new AppError(409, 'DELIVERY_PENDING', this.failure ?? 'TaskLead 尚未提交有效交付报告，请查看答复后继续')
+    if (!this.submission) throw new AppError(409, 'DELIVERY_PENDING', this.lastFailure() ?? 'TaskLead 尚未提交有效交付报告，请查看答复后继续')
     const task = await this.validate(this.submission)
     if (this.delivery && this.options) {
       await validateDelivery(this.store, task, this.options.data, this.delivery, this.references(task), this.signal)

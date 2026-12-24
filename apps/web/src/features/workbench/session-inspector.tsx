@@ -41,7 +41,7 @@ export function SessionEvolutionPanel({ tasks, awaitingAnswerTaskIds, project, o
       {ordered.map((task) => {
         const group = taskGroup(task, pending.has(task.id))
         const running = runningAgents(task, group)
-        const commitSha = task.plan?.deliveredIn ?? task.mergeSha ?? task.candidateSha ?? task.baseSha
+        const commitSha = task.workspaceMode === 'shared' ? undefined : task.plan?.deliveredIn ?? task.mergeSha ?? task.candidateSha ?? task.baseSha
         return <li className={'evolution-step tone-' + groupTone[group]} key={task.id}>
           <span className="evolution-node" aria-hidden="true" />
           <button type="button" className="evolution-card" onClick={() => openTask(task.id)}>
@@ -54,6 +54,7 @@ export function SessionEvolutionPanel({ tasks, awaitingAnswerTaskIds, project, o
             <TaskPlan plan={task.plan} planBlockers={task.planBlockers} />
             {(task.activity?.latest || task.goal) && <span className="evolution-card-summary">{task.activity?.latest ?? task.goal}</span>}
             <span className="evolution-card-meta">
+              {task.workspaceMode === 'shared' && <span>{copy.taskWorkspaceMode.shared}</span>}
               {commitSha && <span className="evolution-sha"><GitCommitHorizontal size={12} aria-hidden="true" /><code>{commitSha.slice(0, 7)}</code></span>}
               {running.length > 0 && <span className="evolution-live"><Bot size={12} aria-hidden="true" />{running.map(a => a.name).join(', ')}</span>}
               <TaskMetrics task={task} />

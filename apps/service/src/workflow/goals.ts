@@ -6,7 +6,7 @@ type GoalChange = {
   version: number; revision: number; candidateSha: string | null; updatedAt: string; goal: string;
 };
 
-/** A replacement never reuses the previous worktree, approvals or verification evidence. */
+/** New goals never reuse the previous proposal, approval or verification evidence. */
 export function changeGoal(workflow: Workflow, id: string, input: GoalChange) {
   const { store } = workflow;
   const task = store.task(id);
@@ -31,7 +31,8 @@ export function changeGoal(workflow: Workflow, id: string, input: GoalChange) {
   const result = store.db.transaction(() => {
     const next = store.update(id, {
       status: "draft", goal: input.goal, verification: "web", mergeApproval: undefined, goalVersion: version + 1, goalHistory: [...(task.goalHistory ?? []), previous],
-      worktreeBranch: "agent-devdesk/" + id + "-v" + (version + 1), worktree: undefined, changeId: undefined,
+      worktreeBranch: task.workspaceMode === "shared" ? undefined : "agent-devdesk/" + id + "-v" + (version + 1),
+      worktree: undefined, changeId: undefined,
       prototypeContext: undefined, team: undefined, baseSha: undefined, targetBranch: undefined, planHash: undefined, candidateSha: undefined,
       archivePath: undefined, mergeSha: undefined, resumeAt: undefined, verificationId: undefined, progress: undefined,
       error: undefined, initialConfigHash: undefined, completedTasksHash: undefined,

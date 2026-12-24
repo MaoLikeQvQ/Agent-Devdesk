@@ -210,7 +210,7 @@ function AdoptedPrototype({ context }: { context: string }) {
 }
 
 export function PreviewControls({ projectId, sessionId, task, runtime }: Props) {
-  if (task?.verification === 'non_application') return null
+  if (task?.verification === 'non_application' || task?.workspaceMode === 'shared') return null
   return <>
     {(!task || task.status === 'ready' || task.status === 'delivered') &&
       <PreviewDialog title={task ? t.task : t.project} sessionId={task ? undefined : sessionId}>

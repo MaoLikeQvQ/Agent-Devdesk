@@ -4,6 +4,14 @@ import type { Store } from "../storage/store.js";
 import { git, run } from "../workspace/commands.js";
 
 export async function checkTaskBranch(task: Task, signal: AbortSignal) {
+  if (task.workspaceMode === "shared") {
+    if (!task.worktree || !task.targetBranch || !task.baseSha ||
+        await git(task.worktree, ["symbolic-ref", "--short", "HEAD"], signal) !== task.targetBranch ||
+        await git(task.worktree, ["rev-parse", "HEAD"], signal) !== task.baseSha) {
+      throw new AppError(409, "PLAN_BASE_CHANGED", "共享工作区分支或基线已变化，请重新核对任务");
+    }
+    return;
+  }
   if (!task.worktree || await git(task.worktree, ["symbolic-ref", "--short", "HEAD"], signal) !== (task.worktreeBranch ?? "agent-devdesk/" + task.id)) {
     throw new AppError(409, "WORKTREE_MISMATCH", "任务工作区分支已变化，请恢复任务分支后再继续");
   }
@@ -19,7 +27,7 @@ export async function targetHead(store: Store, task: Task, signal?: AbortSignal)
 
 export async function reconcileDeliveries(store: Store) {
   for (const task of store.tasks()) {
-    if (task.status === "delivered" || task.mergeSha || !task.mergeIntent || task.mergeIntent !== task.candidateSha) continue;
+    if (task.workspaceMode === "shared" || task.status === "delivered" || task.mergeSha || !task.mergeIntent || task.mergeIntent !== task.candidateSha) continue;
     try {
       const path = store.project(task.projectId).path;
       const head = await git(path, ["rev-parse", "--verify", "refs/heads/" + task.targetBranch]);

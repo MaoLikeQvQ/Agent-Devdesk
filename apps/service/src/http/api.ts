@@ -1,3 +1,4 @@
+import { sharedChanges, sharedDiff, sharedFile, undoShared } from "../workspace/shared-task.js";
 import { registerLocalCommands } from "./local-commands.js";
 import { registerSessionEdits } from "./session-edits.js";
 import { discussionCandidates } from "../workflow/discussion-references.js";
@@ -11,6 +12,8 @@ import { registerPreviewRoutes } from "../previews/routes.js";
 import { registerResourceRoutes } from "../resources/resources.js";
 import { changeTaskTrash } from "../workflow/task-trash.js";
 import { changeGoal } from "../workflow/goals.js";
+import { migrateShared } from "../workflow/shared-proposal.js";
+import { inspectExternalReview } from "../workflow/external-review.js";
 import { registerRoleRoutes } from "./roles.js";
 import Fastify from "fastify";
 import { registerProjectEngine } from "./engine.js";
@@ -223,8 +226,9 @@ export function createApi(workflow: Workflow, token?: string, logger: false | Wr
       reply.raw.off("close", cancel);
     }
   });
-  registerLocalCommands(app, "/api/sessions", (_, id) => {
+  registerLocalCommands(app, "/api/sessions", (_, id, traceId) => {
     store.session(Id.parse(id));
+    discussions.edits.plans.checkDetail(id, traceId, true);
     return store.localCommands;
   });
   registerLocalCommands(app, "/api/tasks", (_, id) => {
@@ -275,10 +279,13 @@ export function createApi(workflow: Workflow, token?: string, logger: false | Wr
   });
   app.get("/api/tasks/:id/delivery", async request => {
     const task = store.task(TaskPath.parse(request.params).id);
+    if (task.workspaceMode === "shared") throw new AppError(409, "SHARED_TASK", "共享任务没有待合入分支");
     const targetSha = await targetHead(store, task);
     return { targetSha, targetBranch: task.targetBranch, baseSha: task.baseSha, candidateSha: task.candidateSha, moved: targetSha !== task.baseSha };
   });
   app.post("/api/tasks/:id/request-changes", request => {
+    if (store.task(TaskPath.parse(request.params).id).workspaceMode === "shared")
+      throw new AppError(409, "SHARED_TASK", "共享任务没有待合入候选");
     const input = z.strictObject({
       source: z.enum(["workbench", "task_chat"]),
       feedback: z.string().max(30000).refine(value => !!value.trim(), "请填写需要修改的内容"),
@@ -286,6 +293,24 @@ export function createApi(workflow: Workflow, token?: string, logger: false | Wr
       candidateSha: Sha, verificationId: Id,
     }).parse(request.body);
     return requestDeliveryChanges(workflow, TaskPath.parse(request.params).id, input);
+  });
+  app.get("/api/tasks/:id/external-review", (request, reply) => {
+    reply.header("Cache-Control", "private, no-store");
+    return inspectExternalReview(workflow, TaskPath.parse(request.params).id);
+  });
+  app.post("/api/tasks/:id/external-review", request => {
+    const input = z.strictObject({
+      revision: z.number().int().positive(), goalVersion: z.number().int().positive(),
+      updatedAt: z.string().min(1).max(64), snapshot: z.string().regex(/^[a-f0-9]{64}$/),
+      confirmed: z.literal(true),
+    }).parse(request.body);
+    return workflow.startExternalReview(TaskPath.parse(request.params).id, input);
+  });
+  app.post("/api/tasks/:id/migrate-shared", request => {
+    const { revision, goalVersion } = z.strictObject({
+      revision: z.number().int().positive(), goalVersion: z.number().int().positive(),
+    }).parse(request.body);
+    return migrateShared(workflow, TaskPath.parse(request.params).id, revision, goalVersion);
   });
   app.post("/api/tasks/:id/actions", request => {
     const { id } = TaskPath.parse(request.params);
@@ -338,6 +363,7 @@ export function createApi(workflow: Workflow, token?: string, logger: false | Wr
 
   app.get("/api/tasks/:id/files", async request => {
     const task = store.task(TaskPath.parse(request.params).id);
+    if (task.workspaceMode === "shared") return { files: sharedChanges(store, task).map(row => row.path) };
     const cwd = task.worktree ?? store.project(task.projectId).path;
     const listed = await git(cwd, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], undefined, 2_000_000);
     return { files: [...new Set(listed.split("\0").filter(Boolean))].slice(0, 2000) };
@@ -345,6 +371,7 @@ export function createApi(workflow: Workflow, token?: string, logger: false | Wr
   app.get("/api/tasks/:id/file", request => {
     const task = store.task(TaskPath.parse(request.params).id);
     const { path } = z.object({ path: z.string().min(1) }).parse(request.query);
+    if (task.workspaceMode === "shared") return sharedFile(store, task, path);
     const { content, version } = readText(task.worktree ?? store.project(task.projectId).path, path);
     return { content, version };
   });
@@ -354,6 +381,7 @@ export function createApi(workflow: Workflow, token?: string, logger: false | Wr
       path: z.string().min(1), content: z.string(), version: z.string().length(64), ...GoalGuard.shape,
     }).parse(request.body);
     checkGoal(task, goalVersion);
+    if (task.workspaceMode === "shared") throw new AppError(409, "FILE_READ_ONLY", "共享任务仅展示写入快照，请在项目目录中编辑");
     if (!task.worktree || task.mergeSha || workflow.isActive(task.id) || (task.plan && !task.plan.integration && task.status === "ready") || ["delivered", "review", "planning"].includes(task.status)) {
       throw new AppError(409, "FILE_READ_ONLY", "当前工作区只读，请在任务暂停后编辑");
     }
@@ -362,20 +390,38 @@ export function createApi(workflow: Workflow, token?: string, logger: false | Wr
     store.event(task.id, "file.saved", "已保存 " + path);
     return saved;
   });
+  app.post("/api/tasks/:id/undo-shared", request => {
+    const task = store.task(TaskPath.parse(request.params).id);
+    const { revision, goalVersion, path, undoVersion } = z.strictObject({
+      revision: z.number().int().nonnegative(), goalVersion: z.number().int().positive(),
+      path: z.string().min(1).max(4096), undoVersion: z.string().regex(/^[a-f0-9]{64}$/),
+    }).parse(request.body);
+    checkGoal(task, goalVersion);
+    if (task.workspaceMode !== "shared" || task.revision !== revision || workflow.isActive(task.id) ||
+        workflow.isConsulting(task.id) || store.question(task.id))
+      throw new AppError(409, "SHARED_UNDO_UNAVAILABLE", "任务正在运行或已变化，请刷新后再撤回");
+    return undoShared({ store, task, data }, path, undoVersion);
+  });
   app.get("/api/tasks/:id/changes", async (request, reply) => {
     const task = store.task(TaskPath.parse(request.params).id);
     reply.header("Cache-Control", "private, no-store");
+    if (task.workspaceMode === "shared") return sharedChanges(store, task);
     return taskChanges(task, task.worktreeBranch ?? "agent-devdesk/" + task.id, request.signal);
   });
   app.get("/api/tasks/:id/file-diff", async (request, reply) => {
     const task = store.task(TaskPath.parse(request.params).id);
     const { path } = z.strictObject({ path: z.string().min(1).max(4096) }).parse(request.query);
     reply.header("Cache-Control", "private, no-store");
+    if (task.workspaceMode === "shared") return sharedDiff(store, task, path);
     return taskFileDiff(task, task.worktreeBranch ?? "agent-devdesk/" + task.id, path, request.signal);
   });
   app.get("/api/tasks/:id/diff", async request => {
     const task = store.task(TaskPath.parse(request.params).id);
     const { candidateSha } = z.object({ candidateSha: Sha.optional() }).parse(request.query);
+    if (task.workspaceMode === "shared") {
+      if (candidateSha && candidateSha !== task.candidateSha) throw new AppError(409, "STALE_CANDIDATE", "验收版本已变化，请刷新任务");
+      return sharedDiff(store, task);
+    }
     if (candidateSha) {
       if (candidateSha !== task.candidateSha || !task.baseSha || !Sha.safeParse(task.baseSha).success || !task.worktree)
         throw new AppError(409, "STALE_CANDIDATE", "候选提交已变化，请刷新任务");
@@ -400,6 +446,7 @@ export function createApi(workflow: Workflow, token?: string, logger: false | Wr
       id: Id, checkId: Id, materialId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
     }).parse(request.params);
     const task = store.task(id);
+    if (task.workspaceMode === "shared") throw new AppError(404, "NO_MATERIAL", "共享任务没有独立候选材料");
     const check = store.checks(id).find(item => item.id === checkId && item.kind === "review" && item.success);
     const version = check?.delivery;
     if (!check || !version || version.taskId !== id || version.revision !== check.revision ||

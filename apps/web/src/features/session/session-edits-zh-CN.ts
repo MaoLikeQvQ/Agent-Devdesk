@@ -16,6 +16,7 @@ export const editCopy = {
   passed: '执行成功',
   request: { edit: '允许修改文件？', create: '允许新建文件？', command: '允许运行验证命令？' },
   checks: (count: number, failed: number) => '本轮命令 · ' + count + ' 条' + (failed ? ' · ' + failed + ' 条失败' : ''),
+  turnStopped: '本轮已停止', moreActions: '更多会话操作',
   resumeChecks: '继续检查', checkPrompt: '继续上次未完成的检查，先核对已有结果和失败原因。',
   commandRisk: '项目脚本可能额外写入文件，这些改动无法通过会话撤销。',
   permit: '允许本次', deny: '拒绝', preview: '查看修改内容',

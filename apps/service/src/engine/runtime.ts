@@ -1,6 +1,7 @@
 import { requestLogFetch } from "../privacy/request-log-fetch.js";
 import { BrowserSessions, browserResumeMessage } from "../browser/sessions.js";
 import { SessionEditing } from "../workspace/session-edits.js";
+import { explicitGraph } from "../workspace/check-graph.js";
 import { workspaceWorkerTools, type WorkspaceJob } from "./workspace-workers.js";
 import { defaultRoles } from "../domain/domain.js";
 import { PrototypeFiles, FileMoves, fingerprint } from "./prototype-files.js";
@@ -301,6 +302,8 @@ export class Runtime {
       const session = store.session(id);
       if (session.target !== "main" || session.taskId) throw new AppError(403, "PROJECT_MAIN_REQUIRED", "仅项目主会话可直接修改文件");
       return { root: config.project, archived: session.archived, busy: this.conversations.has(id),
+        project: "engine:" + (config.projectId ?? config.project),
+        grants: config.workspacePolicy?.tools("main") ?? defaultRoles.find(role => role.id === "main")!.tools,
         planning: !!(session.pendingProposal || session.pendingQuestionId) };
     }, store.localCommands);
     this.memory = new MemoryService(join(config.dataDir, "memory.sqlite"), config.globalMemoryFile ?? join(config.dataDir, "memory.sqlite"), config.workspaceMemories);
@@ -1722,6 +1725,16 @@ export class Runtime {
       )
     )
       return this.confirm(sessionId, session.pendingProposal.id);
+    const steps = session.target === "main" && !inputs.length && !references.length && explicitGraph(content);
+    if (steps) {
+      if (this.closed || this.conversations.get(sessionId)?.size) throw new AppError(409, "DISCUSSION_BUSY", "请等待当前会话结束后再检查");
+      const message = this.store.raw.transaction(() => {
+        const saved = this.store.message(sessionId, "user", content, { taskId: null, attachments: [] });
+        this.edits.plans.accept(sessionId, saved.id, { steps });
+        return saved;
+      })();
+      return { accepted: true, message };
+    }
     if (session.taskId) this.leadInputs.set(session.taskId, (this.leadInputs.get(session.taskId) ?? 0) + 1);
     try { return await this.sendNormal(session, content, inputs, references); }
     finally {

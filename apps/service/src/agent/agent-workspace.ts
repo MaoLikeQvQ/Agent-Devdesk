@@ -114,7 +114,8 @@ export function workspaceTools(options: {
 
 // The extension validates the requested path. Pi may resolve a read fallback or
 // queue a mutation after that check, so validate the file actually opened too.
-export function scopedFileTools(cwd: string, paths: string[], skillRoots: Set<string>, signal: AbortSignal): ToolDefinition[] {
+export function scopedFileTools(cwd: string, paths: string[], skillRoots: Set<string>, signal: AbortSignal,
+  writer?: ReturnType<typeof import('../workspace/shared-task.js').sharedWriter>): ToolDefinition[] {
   const scopes = paths.map(path => resolve(cwd, path));
   const denied = () => new Error('文件已变化或超出本轮授权范围');
   const check = async (path: string, writable: boolean) => {
@@ -150,9 +151,17 @@ export function scopedFileTools(cwd: string, paths: string[], skillRoots: Set<st
   };
   const readFile = async (path: string) => {
     const file = await openFile(path, false);
-    try { return await file.readFile(); } finally { await file.close(); }
+    try {
+      const bytes = await file.readFile();
+      writer?.observed(path, bytes);
+      return bytes;
+    } finally { await file.close(); }
   };
   const writeFile = async (path: string, content: string) => {
+    if (writer) {
+      await check(path, true);
+      return writer.write(path, content);
+    }
     const file = await openFile(path, true);
     try {
       await file.truncate(0);
@@ -178,6 +187,7 @@ export function scopedFileTools(cwd: string, paths: string[], skillRoots: Set<st
         signal.throwIfAborted();
         if (!within(cwd, dir) || protectedWrite(cwd, dir) || await canonicalPath(dir) !== dir ||
             !scopes.some(root => within(root, dir) || within(dir, root))) throw denied();
+        if (writer) return writer.mkdir(dir);
         await mkdir(dir, { recursive: true });
       },
     } }),

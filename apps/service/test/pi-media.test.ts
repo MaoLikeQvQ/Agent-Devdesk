@@ -68,7 +68,7 @@ async function fixture(t: TestContext) {
 
 test("Agent sees enabled image models only, honors the user's pin and waits for a single scoped approval", async t => {
   const { media, create, save, requests, usage, data, tool } = await fixture(t);
-  assert.throws(() => media.create(scope, { kind: "image", prompt: "draw" }, "agent"), { code: "NO_IMAGE_MODEL" });
+  assert.throws(() => media.create(scope, { kind: "image", prompt: "draw" }), { code: "NO_IMAGE_MODEL" });
   assert.ok(media.settings().presets.some(item => item.api === "openrouter-images"));
   const model = save("openrouter-images");
   const second = save("pi-image", { modelId: "pi-choice", edit: false });
@@ -78,10 +78,11 @@ test("Agent sees enabled image models only, honors the user's pin and waits for 
   assert.ok(catalog.includes(model.id) && catalog.includes(second.id));
   assert.doesNotMatch(catalog, /hidden|synthetic-image-fixture-key|127\.0\.0\.1/);
   assert.doesNotMatch(JSON.stringify(media.settings()), /synthetic-image-fixture-key/);
-  assert.throws(() => media.create(scope, { kind: "image", prompt: "draw" }, "agent"), { code: "IMAGE_SELECTION" });
-  assert.throws(() => media.create(scope, { kind: "image", prompt: key }, "agent"), { code: "MEDIA_PRIVATE" });
+  assert.throws(() => media.create(scope, { kind: "image", prompt: "draw" }), { code: "IMAGE_SELECTION" });
+  assert.throws(() => media.create(scope, { kind: "image", prompt: key }), { code: "MEDIA_PRIVATE" });
   const picked = tool("generate_image", { modelRef: second.id, prompt: "selected by the agent" });
   const pending = media.session(scope).jobs[0]!;
+  assert.equal(pending.initiatedBy, "agent");
   assert.equal(pending.model?.modelId, second.modelId);
   assert.equal(pending.status, "pending");
   assert.equal(pending.sentCount, 0);
@@ -119,7 +120,7 @@ test("Pi image protocols and the explicit OpenAI compatibility route accept refe
     ["pi-image", "/v1/image"], ["openai-images", "/v1/images/edits"],
   ] as const) {
     const selected = save(api);
-    const job = media.create(scope, { kind: "edit", assetId: original.id, modelRef: selected.id, prompt: "draw red" }, "user");
+    const job = media.create(scope, { kind: "edit", assetId: original.id, modelRef: selected.id, prompt: "draw red" });
     media.confirm(scope, job.job.id);
     const result = await job.done;
     assert.equal(result.status, "succeeded", result.error);
@@ -135,7 +136,7 @@ test("Pi image protocols and the explicit OpenAI compatibility route accept refe
     if (api === "openai-images") assert.match(request.body, /name="image"; filename="reference.png"/);
     else assert.ok(request.body.includes(blue));
   }
-  const legacy = media.create(scope, { kind: "image", modelRef: media.settings().models.at(-1)!.id, prompt: "legacy" }, "user");
+  const legacy = media.create(scope, { kind: "image", modelRef: media.settings().models.at(-1)!.id, prompt: "legacy" });
   media.confirm(scope, legacy.job.id);
   assert.equal((await legacy.done).status, "succeeded");
   assert.equal(requests.at(-1)!.path, "/v1/images/generations");
@@ -150,14 +151,14 @@ test("GIF output survives reopen, preserves durations and real frame changes, an
   const second = await media.upload(scope, "blue.png", (await png("blue", 10, 11)).toString("base64"));
   const frames = [{ assetId: first.id, durationMs: 110 }, { assetId: second.id, durationMs: 250 }];
   const input = { kind: "gif" as const, loop: 3, frames };
-  assert.throws(() => media.create(other, input, "user"), { code: "MEDIA_ASSET" });
+  assert.throws(() => media.create(other, input), { code: "MEDIA_ASSET" });
   assert.equal(mediaRequestSchema.safeParse({ ...input, frames: frames.slice(1) }).success, false);
   assert.equal(mediaRequestSchema.safeParse({ ...input, frames: [...frames, { prompt: "x", durationMs: 23 }] }).success, false);
-  const job = await media.create(scope, input, "user").done;
+  const job = await media.create(scope, input).done;
   assert.equal(job.status, "succeeded", job.error);
   assert.equal(job.costUsd, 0);
   assert.equal(usage[0]!.provider, "local");
-  const same = await media.create(scope, { ...input, frames: [frames[0]!, frames[0]!] }, "user").done;
+  const same = await media.create(scope, { ...input, frames: [frames[0]!, frames[0]!] }).done;
   assert.equal(same.status, "failed");
   assert.match(same.error!, /变化/);
   assert.equal(requests.length, 0);
@@ -208,7 +209,7 @@ test("revoke, stop and provider failure cannot leak keys, double-charge or trigg
   assert.throws(() => save("openrouter-images", { id: model.id, apiKey: undefined, baseUrl: "https://elsewhere.example/v1" }), { code: "IMAGE_KEY" });
   assert.throws(() => save("pi-image", { baseUrl: "http://unencrypted.example/v1" }), { code: "IMAGE_URL" });
   assert.throws(() => save("pi-image", { baseUrl: "https://host.example/v1?k=private" }), { code: "IMAGE_URL" });
-  const first = media.create(scope, { kind: "image", prompt: "revoke" }, "user");
+  const first = media.create(scope, { kind: "image", prompt: "revoke" });
   save("openrouter-images", { id: model.id, apiKey: "new-fixture-key" });
   assert.equal((await first.done).status, "cancelled");
   assert.throws(() => media.confirm(scope, first.job.id), { code: "MEDIA_STALE" });
@@ -219,7 +220,7 @@ test("revoke, stop and provider failure cannot leak keys, double-charge or trigg
   await assert.rejects(failedTool, /HTTP 429/);
   assert.doesNotMatch(JSON.stringify(media.session(scope).jobs[0]), /synthetic-image-fixture-key/);
   for (const prompt of ["redirect", "bad-image"]) {
-    const pending = media.create(scope, { kind: "image", prompt }, "user");
+    const pending = media.create(scope, { kind: "image", prompt });
     media.confirm(scope, pending.job.id);
     const failed = await pending.done;
     assert.equal(failed.status, "failed");
@@ -280,19 +281,31 @@ test("normal, ungrouped and Git Main routes enforce window, session, runtime and
   assert.equal(files[0].id, reference!.id);
   assert.equal((await send("file", ungrouped, { id: reference!.id })).statusCode, 404);
   assert.equal((await send("session", { ...ordinary, sessionId: ungrouped.sessionId })).statusCode, 409);
-  const job = await send("jobs", ordinary, { input: { kind: "edit", assetId: reference!.id, prompt: "change" } });
-  assert.equal(job.statusCode, 200, job.body);
-  const id = job.json().id;
+  const invoke = (scope: MediaScope, name: string, input: object) => {
+    const main = workflow.capabilities!.prepare(scope, "main");
+    t.after(() => main.close());
+    const tool = main.tools.find(item => item.name === name);
+    assert.ok(tool, name);
+    return tool.execute(name, input, undefined, undefined, {} as never);
+  };
+  const edit = { assetId: reference!.id, prompt: "change" };
+  assert.equal((await send("jobs", ordinary, { input: { kind: "edit", ...edit } })).statusCode, 404);
+  const cancelled = assert.rejects(invoke(ordinary, "edit_image", edit), /取消/);
+  const id = (await send("activity", ordinary)).json().pending;
+  assert.ok(id);
   assert.equal((await app.inject({ method: "POST", url: "/api/media/confirm", headers: { authorization: headers.authorization },
     payload: { scope: ordinary, id } })).statusCode, 403);
   assert.equal((await send("confirm", ungrouped, { id })).statusCode, 409);
   assert.equal((await post("/api/projects/" + project.id + "/remove")).statusCode, 409);
   assert.equal((await post("/api/projects/" + project.id + "/engine")).statusCode, 409);
   assert.equal((await send("cancel", ordinary, { id })).statusCode, 200);
-  const queued = await send("jobs", ungrouped, { input: { kind: "image", prompt: "draw" } });
-  assert.equal(queued.json().status, "pending");
+  await cancelled;
+  const archived = assert.rejects(invoke(ungrouped, "generate_image", { prompt: "draw" }));
+  const queued = (await send("activity", ungrouped)).json().pending;
+  assert.ok(queued);
   await app.inject({ method: "PUT", url: "/api/sessions/" + ungrouped.sessionId + "/archive", headers, payload: { archived: true } });
-  assert.equal((await send("confirm", ungrouped, { id: queued.json().id })).statusCode, 409);
+  assert.equal((await send("confirm", ungrouped, { id: queued })).statusCode, 409);
+  await archived;
   const engine = (await post("/api/projects/" + project.id + "/engine")).json();
   assert.ok(engine.runtimeId);
   const base = "/api/v2/projects/" + engine.id;
@@ -303,12 +316,9 @@ test("normal, ungrouped and Git Main routes enforce window, session, runtime and
   assert.equal((await send("file", live, { id: reference!.id })).statusCode, 404);
   const upload = async (data: string) => (await send("upload", live, { name: "frame.png", data })).json();
   const first = await upload(red), second = await upload(blue);
-  const gif = await send("jobs", live, {
-    input: { kind: "gif", frames: [{ assetId: first.id, durationMs: 100 }, { assetId: second.id, durationMs: 180 }], loop: 0 },
+  await invoke(live, "generate_gif", {
+    frames: [{ assetId: first.id, durationMs: 100 }, { assetId: second.id, durationMs: 180 }], loop: 0,
   });
-  assert.equal(gif.statusCode, 200, gif.body);
-  const timeout = AbortSignal.timeout(10_000);
-  while ((await send("activity", live)).json().running) await delay(10, undefined, { signal: timeout });
   const completed = (await send("session", live)).json().jobs[0];
   assert.equal(completed.status, "succeeded");
   const result = await send("file", live, { id: completed.asset.id });
@@ -316,10 +326,12 @@ test("normal, ungrouped and Git Main routes enforce window, session, runtime and
   assert.equal((await sharp(result.rawPayload, { animated: true }).metadata()).pages, 2);
   const state = (await post("/api/pi/state", { scope: live })).json();
   assert.equal(state.usage[0].tool, "generate_gif");
-  const pending = await send("jobs", live, { input: { kind: "image", prompt: "must not run after project stop" } });
-  assert.equal(pending.json().status, "pending");
+  const stopped = assert.rejects(invoke(live, "generate_image", { prompt: "must not run after project stop" }));
+  const pending = (await send("activity", live)).json().pending;
+  assert.ok(pending);
   assert.equal((await post(base + "/stop", { confirmed: true })).statusCode, 200);
-  assert.equal((await send("confirm", live, { id: pending.json().id })).statusCode, 409);
+  assert.equal((await send("confirm", live, { id: pending })).statusCode, 409);
+  await stopped;
   const resumed = (await post(base + "/start")).json();
   assert.notEqual(resumed.runtimeId, live.runtimeId);
   const restored = await send("session", { ...live, runtimeId: resumed.runtimeId });

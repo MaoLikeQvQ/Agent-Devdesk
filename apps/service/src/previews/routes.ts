@@ -48,6 +48,7 @@ export function registerPreviewRoutes(app: FastifyInstance, workflow: Workflow) 
         return runtime.status(key);
       }
       const task = kind === "tasks" ? store.task(id) : undefined;
+      if (task?.workspaceMode === "shared") throw new AppError(409, "SHARED_PREVIEW", "共享任务请从项目启动预览");
       if (task) {
         const checks = store.checks(id).filter(check => check.sha === task.candidateSha &&
           check.verificationId === task.verificationId && check.revision === task.revision);

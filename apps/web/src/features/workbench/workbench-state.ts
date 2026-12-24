@@ -12,7 +12,7 @@ interface WorkbenchState {
   projectId: string | null
   sessionId: string | null
   taskRecordId?: string
-  detail: { id: string; tab: TaskTab } | null
+  detail: { id: string; tab?: TaskTab } | null
   trashTaskId?: string
   recentOpen: boolean
   panelOpen: boolean
@@ -43,5 +43,5 @@ export const useUi = create<WorkbenchState>((set) => ({
   })),
   openTaskRecord: (taskRecordId, projectId) => set({ taskRecordId, projectId, sessionId: null,
     view: 'workspace', knowledgeScope: undefined, detail: null, panelOpen: false }),
-  openTask: (id, tab = 'plan') => set({ view: 'workspace', detail: { id, tab }, panelOpen: true }),
+  openTask: (id, tab) => set({ view: 'workspace', detail: { id, tab }, panelOpen: true }),
 }))

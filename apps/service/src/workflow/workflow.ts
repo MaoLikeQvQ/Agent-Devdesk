@@ -3,19 +3,22 @@ import { randomUUID } from "node:crypto";
 import { existsSync, realpathSync, readdirSync, mkdirSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { projectFolder } from "../workspace/project-folders.js";
-import { git, openSpec, preview, run } from "../workspace/commands.js";
+import { projectTest, taskPreview } from "./verification-command.js";
+import { git, openSpec, run } from "../workspace/commands.js";
 import { AppError, errorMessage, now, RoleConfig } from "../domain/domain.js";
 import type { Project, RoleId, Check, Task } from "../domain/domain.js";
 import { assertArchive, assertPlanningFiles, assertProposal, proposalHash, readProgress } from "./proposals.js";
 import { proposalFiles, readText } from "../workspace/files.js";
 import { Store } from "../storage/store.js";
+import { WorkspaceWrites } from "../workspace/shared-workspace.js";
+import { assertSharedSnapshot, sharedAuthority, sharedSnapshot } from "./shared-delivery.js";
 import { DeliveryQueue } from "./delivery-queue.js";
 import { assertMergeSafe } from "./merge-safety.js";
 import { resolveConflict } from "./conflict-worktree.js";
 import { advanceCandidate, checkTaskBranch, refreshCandidate, targetHead, type ConflictResolver } from "./delivery.js";
 import { resolveRoleRun } from "./role-run.js";
 import { Discussions, planPrompt, prepareSpec, projectBase } from "./discussions.js";
-import type { DeliveryStage, WorkerAssignment } from "@agent-devdesk/contracts";
+import type { DeliveryStage, ExternalReviewInput, WorkerAssignment } from "@agent-devdesk/contracts";
 import { prepareResources } from "../resources/resources.js";
 import { consultationPrompt, isProgressQuery, progressReport } from "./consultation.js";
 import { validateAssignments, WorkerPool } from "./orchestration.js";
@@ -27,7 +30,8 @@ import { memoryTools } from "../resources/memory-tools.js";
 import { ProjectRuntimeManager } from "../agent/project-runtime.js";
 import { previewRuntime } from "../previews/runtime.js";
 import { readMaterial } from "./delivery-materials.js";
-import { requiredChecks, reviewEvidence } from "./review-evidence.js";
+import { renderReport, requiredChecks, reviewEvidence } from "./review-evidence.js";
+import { assertReviewCurrent, confirmExternalReview, externalReport, validateExternalPlan } from "./external-review.js";
 import { workerControls, workerResult, workerResultParameters } from "./worker-tools.js";
 import { resolveHarness } from "../agent/harness.js";
 import { assertIntegrated, dependencies, includeDependencies } from "./task-plan.js";
@@ -201,6 +205,11 @@ export class Workflow {
       job.controller.abort();
       return this.store.task(task.id);
     }
+    const shared = task.workspaceMode === "shared";
+    if (shared && (task.mergeSha || task.archivePath ||
+        !(action === "approve" || (action === "resume" && task.resumeAt === "implement")))) {
+      throw new AppError(409, "SHARED_WORKSPACE", "共享任务仅支持确认实施或继续验收。调整范围请在主会话重新提案");
+    }
     if (task.plan) {
       if (action === "plan") throw new AppError(409, "PLAN_LOCKED", "请从主会话重新规划整个方案");
       if (!task.plan.integration && (task.status === "ready" || action === "merge" || action === "refresh")) {
@@ -250,7 +259,7 @@ export class Workflow {
     const controller = new AbortController();
     const releaseAwake = this.taskAwake?.acquire(controller.signal);
     let attemptedMerge = phase === "merge";
-    const done = Promise.resolve().then(async () => {
+    const execute = async () => {
       if (postMerge) await this.enqueueDelivery(task, controller.signal, () => this.recheckMerged(task, controller.signal));
       else if (phase === "plan") await this.plan(task, controller.signal);
       else if (phase === "implement") {
@@ -270,14 +279,35 @@ export class Workflow {
         else await this.implement(task, controller.signal, false, true);
       }
       const current = this.store.task(task.id);
-      if (!postMerge && current.status === "ready" && (phase === "merge" || current.deliveryPolicy?.approval === "auto")) {
+      if (!shared && !postMerge && current.status === "ready" && (phase === "merge" || current.deliveryPolicy?.approval === "auto")) {
         attemptedMerge = true;
         await this.deliver(current, controller.signal, phase === "merge" ? "workbench" : "policy");
       }
+    };
+    const done = Promise.resolve().then(() => {
+      if (!shared) return execute();
+      return this.deliveries.run(task.projectId, controller.signal, async () => {
+        const root = this.store.project(task.projectId).path;
+        const current = this.store.task(task.id);
+        if (current.workspaceMode !== "shared" || current.revision !== task.revision || current.goalVersion !== task.goalVersion ||
+            current.worktree !== task.worktree || task.worktree !== root || realpathSync(root) !== root) {
+          throw new AppError(409, "WORKTREE_MISMATCH", "共享任务或项目目录已变化，请重新核对");
+        }
+        const writes = new WorkspaceWrites(root, this.store.db);
+        writes.claimProject();
+        try { await execute(); } finally { writes.release(); }
+      }, () => {
+        this.stage(task, "queued");
+        this.store.event(task.id, "delivery.queued", "正在等待同一项目的任务完成");
+      });
     }).catch(error => {
       const message = this.redact(errorMessage(error)).slice(-4000);
       const patch: Partial<Task> = { status: controller.signal.aborted ? "interrupted" : "failed", error: message };
       const current = this.store.task(task.id);
+      if (shared && !controller.signal.aborted && error instanceof AppError &&
+          ["DELIVERY_PENDING", "TASKS_INCOMPLETE", "VERIFIED_VERSION_CHANGED", "CHECKS_REQUIRED"].includes(error.code)) {
+        patch.recoveryState = "blocked";
+      }
       if (current.mergeSha) {
         if (task.status === "delivered" || current.status === "delivered") patch.status = "delivered";
         else {
@@ -288,12 +318,13 @@ export class Workflow {
         patch.status = "ready";
       } else if (action === "refresh" && current.candidateSha === task.candidateSha) patch.status = task.status;
       if (action === "approve" && !this.store.proposal(task.id, task.revision)?.approvedAt) patch.status = "review";
+      else if (shared && !current.resumeAt) patch.resumeAt = "implement";
       else if (action === "approve" && task.plan && !current.resumeAt) patch.resumeAt = "implement";
       this.store.update(task.id, patch, controller.signal.aborted ? "运行已停止" : message);
     }).finally(() => {
       releaseAwake?.();
       this.jobs.delete(task.id);
-      if (task.plan && !task.plan.integration && !this.closing && this.store.task(task.id).status === "ready") {
+      if (task.plan && !task.plan.integration && !this.closing && this.store.task(task.id).status === (shared ? "delivered" : "ready")) {
         this.advancePlan(task.projectId, task.plan.id);
       }
     });
@@ -301,9 +332,56 @@ export class Workflow {
     return task;
   }
 
+  async startExternalReview(id: string, input: ExternalReviewInput): Promise<Task> {
+    const original = this.store.task(id);
+    const candidate = await confirmExternalReview(this, original, input);
+    if (this.closing) throw new AppError(503, "STOPPING", "服务正在退出");
+    if (this.isActive(id) || this.isConsulting(id) || this.store.task(id).updatedAt !== original.updatedAt)
+      throw new AppError(409, "TASK_CHANGED", "任务已变化，请重新核对");
+    this.assertIdle(original);
+    const task = this.store.update(id, { ...candidate, status: "verifying", resumeAt: "implement",
+      error: undefined, recoveryState: undefined, verificationId: undefined, mergeApproval: undefined },
+      "已确认外部改动，准备复验当前共享目录");
+    const controller = new AbortController();
+    const { signal } = controller;
+    const releaseAwake = this.taskAwake?.acquire(signal);
+    const done = Promise.resolve().then(() => this.deliveries.run(task.projectId, signal, async () => {
+      this.stage(task);
+      const writes = new WorkspaceWrites(task.worktree!, this.store.db);
+      writes.claimProject();
+      try {
+        await validateExternalPlan(this, task, signal);
+        const verified = await this.verify(task, signal, "external");
+        const delivery = await externalReport(this, verified, signal);
+        await assertSharedSnapshot(this.store, verified, signal);
+        assertReviewCurrent(this, verified, signal);
+        this.store.db.transaction(() => {
+          this.saveCheck(verified, "review", "外部改动复验报告", true, renderReport(delivery), { delivery });
+          this.store.update(id, { status: "delivered", resumeAt: undefined }, "外部改动复验通过，已保留工作区，未提交或合入");
+        })();
+      } finally {
+        writes.release();
+      }
+    }, () => {
+      this.stage(task, "queued");
+      this.store.event(id, "delivery.queued", "正在等待同一项目的任务完成");
+    })).catch(error => {
+      const current = this.store.task(id);
+      if (current.revision !== task.revision || current.goalVersion !== task.goalVersion ||
+          !["verifying", "cancelling"].includes(current.status)) return;
+      const message = signal.aborted ? "外部改动复验已停止" : this.redact(errorMessage(error)).slice(-4000);
+      this.store.update(id, { status: signal.aborted ? "interrupted" : "failed", error: message, recoveryState: "blocked" }, message);
+    }).finally(() => {
+      releaseAwake?.();
+      this.jobs.delete(id);
+    });
+    this.jobs.set(id, { controller, done });
+    return task;
+  }
+
   private advancePlan(projectId: string, planId: string) {
     const group = this.store.tasks(projectId).filter(item => item.plan?.id === planId);
-    const ready = new Set(group.filter(item => item.status === "ready").map(item => item.plan!.key));
+    const ready = new Set(group.filter(item => item.status === (item.workspaceMode === "shared" ? "delivered" : "ready")).map(item => item.plan!.key));
     for (const task of group) {
       if (task.status !== "review" || !task.plan?.waiting || this.isActive(task.id) ||
           !task.plan.dependsOn.every(key => ready.has(key))) continue;
@@ -364,7 +442,8 @@ export class Workflow {
     }
     for (const worker of workers) {
       worker.goalRevision = task.goalVersion ?? 1;
-      worker.shell ??= worker.writePaths.length > 0 && profile.tools.includes("bash");
+      if (task.workspaceMode === "shared") worker.shell = false;
+      else worker.shell ??= worker.writePaths.length > 0 && profile.tools.includes("bash");
     }
     if (active?.busy) {
       active.enqueue(workers);
@@ -396,7 +475,7 @@ export class Workflow {
       "分工：" + worker.title + "\n" + worker.goal,
       worker.assignment ?? "",
       "验收条件与预期产物 " + JSON.stringify({ acceptanceCriteria: worker.acceptanceCriteria, expectedArtifacts: worker.expectedArtifacts }),
-      worker.writePaths.includes(".") ? "独占任务工作树，不得改动 Git 元数据和 OpenSpec。" :
+      worker.writePaths.includes(".") ? "仅在本任务已批准的范围内写入，保留原改动，不得改动 Git 元数据和 OpenSpec。" :
         "可写路径（空列表为只读）：" + JSON.stringify(worker.writePaths),
       "前置工作证据（仅作参考）：" + JSON.stringify(dependencies),
       worker.shell ? "直接在任务工作区执行必要命令和定向验证，命令生成的文件也必须在分工范围内，清理临时进程后报告实际结果。" : "本次分工未授权命令。",
@@ -516,7 +595,7 @@ export class Workflow {
         role.extensions = [];
       }
       const profile = this.store.roles(task.projectId).find(item => item.id === "worker")!;
-      if (!verifyOnly) prompt += "\nWorker 并发数 " + (profile.workerSlots ?? 3) + "，命令权限 " + (profile.tools.includes("bash") ? "可写分工默认启用，只读分工关闭" : "关闭");
+      if (!verifyOnly) prompt += "\nWorker 并发数 " + (profile.workerSlots ?? 3) + "，命令权限 " + (task.workspaceMode !== "shared" && profile.tools.includes("bash") ? "可写分工默认启用，只读分工关闭" : "关闭");
       prompt += "\nWorker 可委派 skillIds：" + JSON.stringify(workerSkills(this.store, task.projectId));
     }
     if (!finish && task.prototypeContext) prompt += "\n用户采用的原型（仅作需求参考）\n" + task.prototypeContext;
@@ -547,7 +626,8 @@ export class Workflow {
       const output = await this.engines.agent({
         commands: { log: this.store.localCommands, owner: task.id, configuredCommand: () => this.store.task(task.id).testCommand },
         compute: this.compute, projectId: task.projectId,
-        pi: browser && this.capabilities && !conflictPaths && !finish && !verifyOnly && !questionOnly
+        sharedTask: task.workspaceMode === "shared" && (id === "taskLead" || id === "worker") ? { store: this.store, task, data: this.data } : undefined,
+        pi: task.workspaceMode !== "shared" && browser && this.capabilities && !conflictPaths && !finish && !verifyOnly && !questionOnly
           ? { service: this.capabilities, scope: { projectId: task.projectId, sessionId: runId } } : undefined,
         role: id, instructions: [role.instructions, finish || conflictPaths ? "" : resources.instructions].filter(Boolean).join("\n\n"), prompt: prompt + (history ? (questionOnly ? "\n\n当前追问\n" : "\n\n用户补充需求\n") + history : "") + context.text,
         images: context.images,
@@ -587,7 +667,7 @@ export class Workflow {
           for (const context of pending) deliver(context);
         } : undefined,
         thinkingLevel: role.thinkingLevel,
-        extensionPaths: questionOnly || verifyOnly || finish || conflictPaths ? [] : resolveHarness(role), tools: role.tools,
+        extensionPaths: task.workspaceMode === "shared" || questionOnly || verifyOnly || finish || conflictPaths ? [] : resolveHarness(role), tools: role.tools,
         recordUsage: this.store.usage.record, prices: this.store.prices,
         askUser: worker || questionOnly || verifyOnly || finish ? undefined : question => {
           const answer = this.askUser(task.id, runId, id, question, signal);
@@ -693,6 +773,7 @@ export class Workflow {
 
   private currentChange(task: Task) { return join(task.worktree!, "openspec", "changes", task.changeId!); }
   private archive(task: Task): string | undefined {
+    if (task.workspaceMode === "shared") return undefined;
     const relative = "openspec/changes/archive";
     const root = join(task.worktree!, relative);
     if (!existsSync(root)) return undefined;
@@ -751,12 +832,18 @@ export class Workflow {
     const failure = this.store.checks(input.id).findLast(check => !check.success && check.sha === input.candidateSha && check.verificationId === input.verificationId);
     // A stop can fall between saving tasks.md and recording its OpenSpec totals.
     const progress = !first && !archived ? await readProgress(input, signal) : input.progress;
-    const task = this.store.update(input.id, { status: "implementing", error: undefined, resumeAt: verifyOnly ? "verify" : "implement",
+    const task = this.store.update(input.id, { status: "implementing", recoveryState: undefined, error: undefined, resumeAt: verifyOnly ? "verify" : "implement",
       progress, plan: input.plan,
+      ...(input.workspaceMode === "shared" ? { candidateSha: undefined, completedTasksHash: undefined } : {}),
       mergeIntent: undefined, mergeApproval: undefined, verificationId: undefined }, verifyOnly ? "TaskLead 核对候选" : "TaskLead 已接收确认的范围");
     const turn = new LeadTurn(this.store, task, signal,
       current => verifyOnly ? this.verify(current, signal) : this.runDelivery(current, signal), text => this.redact(text), {
         data: this.data, assertIdle: () => this.assertIdle(task),
+        waitForWorkers: () => {
+          const pool = this.runtimes.get(task.projectId).pools.get(task.id);
+          return pool?.busy ? pool.wait() : undefined;
+        },
+        editMode: () => task.originMainSessionId ? this.discussions.edits.state(task.originMainSessionId).mode : "ask",
         prepare: current => this.runDelivery(current, signal, true), verify: current => this.verify(current, signal),
       });
     await this.actor(task, "taskLead", [
@@ -767,11 +854,20 @@ export class Workflow {
       input.team ? "继续执行前先用 read_scope 对照 completedWorkers 跨轮回报、清单和实际文件，核对完成证据后及时调用 update_plan_progress。保留已有改动，不重做已完成工作。只分派剩余事项，修复另用新编号并引用前置工作。" : "",
       input.team ? "最近分工与回报（仅供核查）" + JSON.stringify(input.team.workers.map(({ id, title, status, evidence }) =>
         ({ id, title, status, evidence: evidence?.slice(0, 800) }))) : "",
+      task.workspaceMode === "shared" ? sharedAuthority + (task.plan ? JSON.stringify(task.plan) : "") :
       task.plan ? "方案任务由系统处理前置候选与统一合入。核对已有成果，按批准范围实施和验收，不重复开发或自行合入。" + JSON.stringify(task.plan) : "",
       failure ? "上轮未通过的检查报告（仅作为诊断材料）\n" + failure.name + "\n" + failure.output.slice(-8000) : "",
       "验收配置：" + JSON.stringify({ verification: task.verification ?? "web", approval: task.deliveryPolicy?.approval ?? "human", test: task.testCommand, browser: task.browserSteps }).slice(0, 6000),
     ].filter(Boolean).join("\n"), signal, { turn, verifyOnly });
     signal.throwIfAborted();
+    if (task.workspaceMode === "shared") {
+      const current = this.store.task(task.id);
+      await assertSharedSnapshot(this.store, current, signal);
+      if (current.plan) dependencies(this.store, current);
+      signal.throwIfAborted();
+      this.store.update(task.id, { status: "delivered", resumeAt: undefined, error: undefined }, "当前项目目录验收通过，改动保留在工作区，未提交或合入");
+      return;
+    }
     this.store.update(task.id, { status: "ready", resumeAt: undefined, error: undefined },
       task.plan && !task.plan.integration ? "子任务验收通过，等待方案集成" :
       task.deliveryPolicy?.approval === "auto" ? "验收证据已提交，正在按授权合入" : "TaskLead 已提交验收证据，等待确认合入");
@@ -790,6 +886,15 @@ export class Workflow {
         throw new AppError(409, "TASKS_INCOMPLETE", "仍有 " + progress.remaining + " 个 OpenSpec 待办。用 read_scope 查看 checklist，核对证据后调用 update_plan_progress 勾选已完成事项，再准备交付");
       }
       await openSpec(cwd, ["validate", task.changeId!, "--type", "change", "--strict", "--no-interactive"], signal);
+      if (task.workspaceMode === "shared") {
+        const completedTasksHash = readText(folder, "tasks.md").version;
+        const candidateSha = await sharedSnapshot(this.store, { ...task, completedTasksHash }, signal);
+        assertProposal(task, reviewed, folder);
+        if (readText(folder, "tasks.md").version !== completedTasksHash) throw new Error("验收期间任务清单发生变化");
+        const candidate = this.store.update(task.id, { candidateSha, completedTasksHash, verificationId: undefined,
+          resumeAt: "implement" }, "已记录共享目录验收快照，未创建提交");
+        return prepareOnly ? candidate : this.verify(candidate, signal);
+      }
       task = this.store.update(task.id, { status: "archiving", completedTasksHash: readText(folder, "tasks.md").version }, "正在归档 OpenSpec 变更");
       await openSpec(cwd, ["archive", task.changeId!, "--yes", "--json"], signal);
     }
@@ -819,7 +924,7 @@ export class Workflow {
       this.store.update(task.id, { status: "verifying", resumeAt: "verify", error: undefined }, "重新核对已合入版本");
     }
     this.store.event(task.id, "delivery.rechecking", "正在复验已合入的提交");
-    const verified = await this.verify(task, signal, true);
+    const verified = await this.verify(task, signal, "postMerge");
     const evidence = this.redact(await reviewEvidence(this.store, verified, signal));
     await this.actor(verified, "taskLead", [
       "目标分支已合入。请核对本批次的正式复验证据，确认后调用 finish_task 提交摘要与限制。",
@@ -827,12 +932,16 @@ export class Workflow {
     ].join("\n"), signal, { finish: finishTools(this.store, verified, signal, task.verificationId) });
   }
 
-  private async verify(input: Task, signal: AbortSignal, postMerge = false) {
+  private async verify(input: Task, signal: AbortSignal, mode?: "postMerge" | "external") {
+    const postMerge = mode === "postMerge";
     const cwd = input.worktree;
-    if (!cwd || !input.archivePath) throw new AppError(409, "CANDIDATE_MISSING", "当前没有已归档的候选");
+    const shared = input.workspaceMode === "shared";
+    if (!cwd || !input.candidateSha || (!shared && !input.archivePath)) throw new AppError(409, "CANDIDATE_MISSING", "当前没有已归档的候选");
     await checkTaskBranch(input, signal);
-    assertArchive(input, this.store.proposal(input.id, input.revision));
-    const task = postMerge ? { ...input, verificationId: randomUUID() } : this.store.update(input.id, { status: "verifying", verificationId: randomUUID(), mergeIntent: undefined, error: undefined, resumeAt: "verify" }, "验证已归档的候选提交");
+    if (shared) await assertSharedSnapshot(this.store, input, signal);
+    else assertArchive(input, this.store.proposal(input.id, input.revision));
+    if (mode === "external") assertReviewCurrent(this, input, signal);
+    const task = postMerge ? { ...input, verificationId: randomUUID() } : this.store.update(input.id, { status: "verifying", verificationId: randomUUID(), mergeIntent: undefined, error: undefined, resumeAt: shared ? "implement" : "verify" }, shared ? "正在验收当前项目目录" : "验证已归档的候选提交");
     signal.throwIfAborted();
     const sha = task.candidateSha!;
     if (!task.testCommand) throw new AppError(409, "CHECKS_REQUIRED", "缺少测试命令，请由 TaskLead 补齐后复验");
@@ -843,14 +952,15 @@ export class Workflow {
     if (web && !task.browserSteps?.some(step => step.kind === "text" || step.kind === "exactText" || step.kind === "visible")) {
       throw new AppError(409, "ASSERTION_REQUIRED", "浏览器验收至少需要一项文字或可见性断言");
     }
-    // Tests and browser commands operate on an immutable checkout of this candidate.
-    const verification = join(this.data, "verification", task.id + "-" + randomUUID().slice(0, 8));
-    mkdirSync(join(this.data, "verification"), { recursive: true, mode: 0o700 });
     const project = this.store.project(task.projectId);
-    await git(project.path, ["worktree", "add", "--detach", verification, sha], signal);
+    const verification = shared ? cwd : join(this.data, "verification", task.id + "-" + randomUUID().slice(0, 8));
+    if (!shared) {
+      mkdirSync(join(this.data, "verification"), { recursive: true, mode: 0o700 });
+      await git(project.path, ["worktree", "add", "--detach", verification, sha], signal);
+    }
     try {
       // 干净验收副本不含 node_modules：对 pnpm 项目自动从本机离线缓存补齐依赖，不修改锁文件。
-      if (existsSync(join(verification, "pnpm-lock.yaml")) && !existsSync(join(verification, "node_modules"))) {
+      if (!shared && existsSync(join(verification, "pnpm-lock.yaml")) && !existsSync(join(verification, "node_modules"))) {
         this.store.event(task.id, "check.test_output", "检测到 pnpm 项目缺少 node_modules，正在离线补齐验收依赖…");
         const deps = await run("pnpm", ["install", "--frozen-lockfile", "--offline"], {
           cwd: verification, signal, timeout: 120_000,
@@ -860,15 +970,23 @@ export class Workflow {
           throw new AppError(409, "VERIFY_DEPENDENCIES_FAILED", "验收依赖安装失败，测试尚未执行。请查看依赖准备记录后重新验收");
         }
       }
-      const test = await run(task.testCommand, [], { cwd: verification, shell: true, signal, timeout: 300_000,
-        onOutput: line => this.store.event(task.id, "check.test_output", this.redact(line)),
-      });
+      const test = await projectTest(task.testCommand, verification, signal,
+        line => this.store.event(task.id, "check.test_output", this.redact(line))).catch(error => {
+          signal.throwIfAborted();
+          this.saveCheck(task, "test", "项目测试", false, errorMessage(error));
+          throw error;
+        });
       this.saveCheck(task, "test", "项目测试", test.code === 0, test.output, { exitCode: test.code });
       if (test.code) throw new AppError(409, "TEST_FAILED", "项目测试失败");
       if (web && task.previewCommand && task.browserSteps) {
+        // A test may have rewritten the project or the preview script since confirmation.
+        if (mode === "external") {
+          await assertSharedSnapshot(this.store, task, signal);
+          assertReviewCurrent(this, task, signal);
+        }
         let browserResult: Awaited<ReturnType<typeof runBrowser>>;
         try {
-          const live = await preview(task.previewCommand, verification, signal, line => this.store.event(task.id, "check.preview_output", this.redact(line)));
+          const live = await taskPreview(this.store, task, verification, signal, line => this.redact(line));
           try {
             browserResult = await this.engines.browser({
               url: live.url, steps: task.browserSteps, artifactDir: join(this.data, "evidence", task.id),
@@ -882,12 +1000,18 @@ export class Workflow {
         this.saveCheck(task, "browser", "浏览器行为验收", browserResult.success, browserResult.output, { screenshot });
         if (!browserResult.success) throw new AppError(409, "BROWSER_FAILED", "浏览器验收失败，详情见步骤与截图");
       }
+      if (shared) {
+        await assertSharedSnapshot(this.store, task, signal);
+        return task;
+      }
       const changed = await git(verification, ["status", "--porcelain"], signal);
       const verifiedHead = await git(verification, ["rev-parse", "HEAD"], signal);
       if (verifiedHead !== sha || changed) throw new AppError(409, "VERIFY_WORKTREE_CHANGED", "验收进程修改了候选的版本或跟踪范围，请忽略构建产物后重新验证");
     } finally {
-      try { await git(project.path, ["worktree", "remove", "--force", verification]); } catch (error) {
-        this.store.event(task.id, "workspace.cleanup_failed", this.redact(errorMessage(error)));
+      if (!shared) {
+        try { await git(project.path, ["worktree", "remove", "--force", verification]); } catch (error) {
+          this.store.event(task.id, "workspace.cleanup_failed", this.redact(errorMessage(error)));
+        }
       }
     }
     if (await git(cwd, ["rev-parse", "HEAD"], signal) !== sha || await git(cwd, ["status", "--porcelain"], signal)) {

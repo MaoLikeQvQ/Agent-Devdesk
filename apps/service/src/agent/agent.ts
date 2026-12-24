@@ -35,6 +35,7 @@ import type { ModelPrices } from './model-prices.js';
 import { closePiSession, promptPiSession } from '../pi/session.js';
 import { createModelRuntime } from './model-runtime.js';
 import { isGitPath, scopedFileTools, within, workspaceTools } from './agent-workspace.js';
+import { sharedWriter, type SharedTask } from '../workspace/shared-task.js';
 
 export type AgentInput = {
   onModelProgress?: () => void;
@@ -72,6 +73,7 @@ export type AgentInput = {
   extraTools?: ToolDefinition[];
   workerShell?: boolean;
   workspaceWorker?: boolean;
+  sharedTask?: SharedTask;
   assertWritable?: () => void;
   delegateWorkers?: (workers: unknown, background?: boolean) => Promise<unknown>;
   onSteerReady?: (steer: (context: AgentContext) => Promise<void>) => void;
@@ -341,6 +343,9 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
     }
     const scopedTools = permittedTools(input.role, input.tools).filter(tool => writeRoot || (tool !== 'write' && tool !== 'edit'));
     const tools: string[] = scopedTools.filter(tool => {
+      // Shared tasks run their configured checks through the service. A raw
+      // shell could bypass ownership tracking and mutate the user's index.
+      if (input.sharedTask && tool === 'bash') return false;
       if (!input.writePaths) return true;
       if (tool === 'bash') return input.role === 'worker' && input.workerShell !== false && input.writePaths.length > 0;
       return input.writePaths.length > 0 || (tool !== 'write' && tool !== 'edit');
@@ -350,6 +355,7 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
     const reviewScope = input.role === 'main' ? input.reviewScope : undefined;
     const resolving = input.role === 'taskLead' && !!input.writePaths?.length;
     const askUser = input.role !== 'worker' && !reviewScope && (!input.writePaths || resolving) ? input.askUser : undefined;
+    const answered = new Set<string>();
     if (askUser) tools.push('ask_user');
     if (reviewScope) tools.push('review_task_scope');
     const lead = input.role === 'taskLead' && !input.reviewScope ? input.leadTools : undefined;
@@ -388,8 +394,13 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
         },
       }] : askUser ? [{
         name: "ask_user", label: "向用户提问",
-        description: "只在必须由用户澄清或作出决定才能继续时提问。收到答复后继续当前角色工作。",
-        parameters: Type.Object({ question: Type.String({ minLength: 1, maxLength: 6000 }) }),
+        description: input.sharedTask
+          ? "只有业务取舍、必要资料或超出原范围的授权必须由用户决定时才提问。检查超时、预览故障或工具报错请先自主诊断；文字答复不会改变工具权限。"
+          : "只在必须由用户澄清或作出决定才能继续时提问。收到答复后继续当前角色工作。",
+        parameters: input.sharedTask ? Type.Object({
+          reason: Type.Union([Type.Literal("business_decision"), Type.Literal("missing_information"), Type.Literal("scope_change")]),
+          question: Type.String({ minLength: 1, maxLength: 6000 }),
+        }, { additionalProperties: false }) : Type.Object({ question: Type.String({ minLength: 1, maxLength: 6000 }) }),
         execute: async (_callId, params) => {
           signal.throwIfAborted();
           if (typeof params !== "object" || params === null || !("question" in params) || typeof params.question !== "string") {
@@ -397,7 +408,13 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
           }
           const question = params.question.trim();
           if (!question || question.length > 6000) throw new Error("问题需要 1 到 6000 字符");
+          if (input.sharedTask) {
+            if (!("reason" in params) || !["business_decision", "missing_information", "scope_change"].includes(String(params.reason)))
+              throw new Error("请先自主诊断技术问题，只有必须由用户决定的事项才能提问");
+            if (answered.has(question)) throw new Error("用户已经答复该问题，请使用原答复继续处理");
+          }
           const answer = await askUser(question);
+          answered.add(question);
           const { text, images } = typeof answer === 'string' ? { text: answer, images: [] } : answer;
           return { content: [{ type: "text" as const, text }, ...images], details: { answered: true } };
         },
@@ -432,7 +449,9 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
       const requiredText = Type.String({ minLength: 1, pattern: "\\S" });
       customTools.push({
         name: "run_delivery", label: "执行交付验证", executionMode: "sequential",
-        description: "说明原因，由服务对当前工作区执行受控归档、检查和验证。根据回执决定是否修复并重试。",
+        description: input.sharedTask
+          ? "说明原因，由服务执行当前项目快照验证，不归档或合入。根据回执决定是否修复并重试。"
+          : "说明原因，由服务对当前工作区执行受控归档、检查和验证。根据回执决定是否修复并重试。",
         parameters: Type.Object({ reason: requiredText }, { additionalProperties: false }),
         execute: async (_callId, params) => {
           signal.throwIfAborted();
@@ -448,7 +467,8 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
         },
       });
     }
-    if (input.writePaths) customTools.push(...scopedFileTools(cwd, input.writePaths, skillRoots, signal)
+    const writer = input.sharedTask && sharedWriter(input.sharedTask, cwd, signal);
+    if (input.writePaths || writer) customTools.push(...scopedFileTools(cwd, input.writePaths ?? ['.'], skillRoots, signal, writer)
       .filter(tool => tools.includes(tool.name)));
     if (delegate) customTools.push({
       name: "delegate_worker", label: "分派工作", executionMode: "sequential",

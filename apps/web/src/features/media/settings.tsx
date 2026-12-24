@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Button, Checkbox, TextField } from '@radix-ui/themes'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus } from 'lucide-react'
-import type { MediaApi, MediaModel, MediaModelDraft, MediaSettingsChange } from '@agent-devdesk/contracts'
+import type { MediaApi, MediaModel, MediaModelDraft, MediaScope, MediaSession, MediaSettingsChange } from '@agent-devdesk/contracts'
 import { Choice, ErrorBox, Field, Loading } from '../../shared/ui/ui'
 import { media, mediaSettingsKey } from './api'
 import { mediaText as t } from './zh-CN'
@@ -11,6 +11,28 @@ const defaultUrl = (api: MediaApi) => api === 'pi-image' ? 'https://radius.pi.de
   : api === 'openai-images' ? 'https://api.openai.com/v1' : 'https://openrouter.ai/api/v1'
 const empty: MediaModelDraft = {
   name: '', modelId: '', api: 'openrouter-images', baseUrl: defaultUrl('openrouter-images'), edit: false, enabled: true,
+}
+
+export function SessionModel({ scope, session, busy, refresh }: {
+  scope: MediaScope; session: MediaSession; busy: boolean; refresh: () => void
+}) {
+  const prefer = useMutation({
+    mutationFn: (value: string) => media.prefer(scope, value || undefined),
+    onSettled: refresh,
+  })
+  const { preferredModel, models } = session
+  if (!preferredModel && !models.length) return null
+  const unavailable = preferredModel && !models.some(item => item.id === preferredModel)
+  const options: [string, string][] = [['', t.unpin]]
+  if (preferredModel && unavailable) options.push([preferredModel, t.unavailable])
+  for (const model of models) options.push([model.id, [model.name, model.modelId, new URL(model.baseUrl).host].join(' · ')])
+  return <>
+    <Field label={t.choose} hint={unavailable ? t.modelUnavailable : undefined}>
+      <Choice label={t.choose} value={preferredModel ?? ''} options={options} disabled={busy || prefer.isPending}
+        onChange={value => prefer.mutate(value)} />
+    </Field>
+    <ErrorBox error={prefer.error} />
+  </>
 }
 
 export function MediaSettings({ embedded = false }: { embedded?: boolean }) {

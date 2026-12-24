@@ -228,6 +228,8 @@ summary::-webkit-details-marker { display: none; }
 }
 .context-line code { color: var(--ink); }
 
+.step-paste { width: 100%; }
+.step-paste > .rt-TextAreaRoot { margin-block: 8px; }
 .step-row { display: flex; width: 100%; align-items: center; gap: 6px; flex-wrap: wrap; }
 .step-row input { flex: 1 1 130px; }
 

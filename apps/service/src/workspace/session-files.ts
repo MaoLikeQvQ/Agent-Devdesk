@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
-  chmodSync, closeSync, constants, fstatSync, linkSync, lstatSync, openSync, readFileSync,
+  chmodSync, closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync,
   realpathSync, renameSync, rmSync, writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
@@ -108,7 +108,7 @@ function* patch(change: Change) {
   }
 }
 
-function patches(rows: Iterable<Change>): FileDiff {
+export function patches(rows: Iterable<Change>): FileDiff {
   let result = "", remaining = maxBytes;
   for (const row of rows) {
     for (const part of patch(row)) {
@@ -177,7 +177,7 @@ export class SessionFiles {
     );
     CREATE INDEX IF NOT EXISTS session_file_changes_updated ON session_file_changes(updated);
     CREATE INDEX IF NOT EXISTS session_file_changes_active ON session_file_changes(root,path) WHERE undone=0`);
-    db.prepare("DELETE FROM session_file_changes WHERE updated < ?").run(Date.now() - retentionMs);
+    db.prepare("DELETE FROM session_file_changes WHERE updated < ? AND session NOT GLOB 'task/*'").run(Date.now() - retentionMs);
   }
 
   private target(root: string, path: string) {
@@ -198,6 +198,16 @@ export class SessionFiles {
       if (realpathSync(parent) !== parent) throw denied();
       return { rootPath, target };
     });
+  }
+
+  mkdir(root: string, path: string) {
+    const parts = path.split("/");
+    for (let depth = 1; depth <= parts.length; depth++) {
+      const { target } = this.target(root, parts.slice(0, depth).join("/"));
+      const info = lstatSync(target, { throwIfNoEntry: false });
+      if (!info) mkdirSync(target);
+      else if (!info.isDirectory()) throw denied();
+    }
   }
 
   current(root: string, path: string) {
@@ -280,7 +290,7 @@ export class SessionFiles {
         const { added, deleted } = changes({ path, before: initial, after });
         this.db.prepare(`INSERT INTO session_file_changes(root,session,run,path,before,after,added,deleted,updated)
           VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(root,session,run,path) DO UPDATE SET
-          after=excluded.after, added=excluded.added, deleted=excluded.deleted, updated=excluded.updated`)
+          after=excluded.after, added=excluded.added, deleted=excluded.deleted, updated=max(updated+1, excluded.updated)`)
           .run(rootPath, sessionId, runId, path, initial, after, added, deleted, Date.now());
         const usage = this.db.prepare(`SELECT count(*) AS files, sum(coalesce(octet_length(before),0)+octet_length(after)) AS bytes
           FROM session_file_changes WHERE root=? AND session=?`).get(rootPath, sessionId) as { files: number; bytes: number };
@@ -331,6 +341,10 @@ export class SessionFiles {
   }
 
   async undo(root: string, sessionId: string, runId: string, path?: string) {
+    this.undoNow(root, sessionId, runId, path);
+  }
+
+  undoNow(root: string, sessionId: string, runId: string, path?: string) {
     const rootPath = realpathSync(root);
     this.commit(root, () => {
       const rows = this.rows(rootPath, sessionId, runId, path).filter(row => !row.undone);

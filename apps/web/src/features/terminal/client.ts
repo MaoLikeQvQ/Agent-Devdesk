@@ -11,12 +11,12 @@ const path = '/api/terminal/'
 const size = { cols: 100, rows: 28 }
 const describe = (error: unknown) => error instanceof Error ? error.message : t.failed
 
-function theme(): ITheme {
-  const css = getComputedStyle(document.documentElement)
+function theme(host: HTMLElement): ITheme {
+  const css = getComputedStyle(host)
   const color = (name: string) => css.getPropertyValue('--' + name).trim()
   return {
-    background: color('well-inset'), foreground: color('code-fg'), cursor: color('ink'),
-    cursorAccent: color('paper'), selectionBackground: color('code-selection'),
+    background: color('terminal-background'), foreground: color('code-fg'), cursor: color('ink'),
+    cursorAccent: color('terminal-background'), selectionBackground: color('code-selection'),
     black: color('code-var'), brightBlack: color('code-meta'), white: color('code-fg'), brightWhite: color('ink'),
     red: color('risk'), brightRed: color('risk'), green: color('success'), brightGreen: color('success'),
     yellow: color('attention'), brightYellow: color('code-number'), blue: color('info'), brightBlue: color('running'),
@@ -32,8 +32,7 @@ async function release(scope: TerminalScope, id: string) {
   await post('close', { scope, id }, AbortSignal.timeout(5000), true)
 }
 
-// This module (including the emulator) is loaded only after a user chooses a
-// profile and a directory. HTTP reads reuse the desktop's authenticated client.
+// Load the emulator only when the user opens a terminal in this conversation.
 export async function launchTerminal(
   input: Omit<TerminalOpen, 'size'>, signal: AbortSignal, update: () => void,
 ) {
@@ -51,7 +50,7 @@ export class TerminalClient {
   private readonly terminal = new Terminal({
     ...size, cursorStyle: 'bar', fontSize: 13, lineHeight: 1.18, scrollback: 4000,
     fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--font-mono').trim() || 'monospace',
-    minimumContrastRatio: 4.5, theme: theme(), logLevel: 'off',
+    minimumContrastRatio: 4.5, logLevel: 'off',
   })
   private readonly fit = new FitAddon()
   private readonly controller = new AbortController()
@@ -90,20 +89,17 @@ export class TerminalClient {
     const term = this.terminal
     this.mounted = true
     this.wake?.()
+    term.options.theme = theme(host)
     if (!term.element) term.open(host)
     else host.append(term.element)
     term.textarea?.setAttribute('aria-label', t.terminal)
-    const refreshTheme = () => { term.options.theme = theme() }
     const resize = () => {
       if (!host.isConnected || !host.clientWidth || !host.clientHeight) return
       const next = this.fit.proposeDimensions()
       if (next) term.resize(Math.max(2, Math.min(next.cols, 500)), Math.max(1, Math.min(next.rows, 240)))
     }
     const observer = new ResizeObserver(resize)
-    const appearance = new MutationObserver(refreshTheme)
-    appearance.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
     observer.observe(host)
-    refreshTheme()
     resize()
     term.refresh(0, term.rows - 1)
     term.focus()
@@ -114,7 +110,6 @@ export class TerminalClient {
     return () => {
       this.mounted = false
       observer.disconnect()
-      appearance.disconnect()
       term.element?.remove()
     }
   }

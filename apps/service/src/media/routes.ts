@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { mediaLimits, mediaRequestSchema, mediaScopeSchema, mediaSettingsChangeSchema } from "@agent-devdesk/contracts";
+import { mediaLimits, mediaScopeSchema, mediaSettingsChangeSchema } from "@agent-devdesk/contracts";
 import type { MediaService } from "./index.js";
 
 const session = z.strictObject({ scope: mediaScopeSchema });
@@ -9,7 +9,6 @@ const upload = session.extend({
   name: z.string().trim().min(1).max(255).regex(/^[^/\\\x00-\x1f\x7f]+$/),
   data: z.string().min(1).max(Math.ceil(mediaLimits.bytes / 3) * 4),
 });
-const create = session.extend({ input: mediaRequestSchema });
 const prefer = session.extend({ modelRef: z.string().uuid().optional() });
 const remove = item.extend({ kind: z.enum(["job", "upload"]) });
 
@@ -38,11 +37,6 @@ export function registerMediaRoutes(app: FastifyInstance, service: MediaService,
     const { asset, bytes } = service.file(scope, id);
     return reply.type(asset.mimeType).header("Cache-Control", "private, no-store")
       .header("X-Content-Type-Options", "nosniff").send(bytes);
-  });
-  app.post("/api/media/jobs", request => {
-    local(request);
-    const { scope, input } = create.parse(request.body);
-    return service.create(scope, input, "user").job;
   });
   app.post("/api/media/confirm", request => {
     local(request);

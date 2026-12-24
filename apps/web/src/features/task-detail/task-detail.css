@@ -3,6 +3,9 @@
 .archive-content { padding: 14px; display: grid; gap: 12px; }
 .metadata { display: grid; gap: 8px; margin: 0; font-size: 12px; }
 .metadata > div { display: grid; grid-template-columns: minmax(82px, auto) minmax(0, 1fr); align-items: baseline; gap: 10px; }
+.review-workspace .metadata code { white-space: pre-wrap; }
+.review-workspace .dialog-actions { flex-wrap: wrap; }
+.review-workspace .dialog-actions > :first-child { margin-right: auto; }
 .metadata dt { color: var(--muted); }
 .metadata dd { margin: 0; overflow-wrap: anywhere; color: var(--ink); }
 .checks { padding: 12px; display: grid; gap: 10px; }
@@ -106,7 +109,7 @@
 }
 .evidence-image { max-width: 100%; height: auto; border-radius: var(--round-sm); border: 1px solid var(--line); }
 
-.detail-page { padding: 16px 18px 24px; }
+.detail-page { padding: 16px 18px 24px; container: task-detail / inline-size; }
 .detail-page .back-row { flex-wrap: wrap; gap: 8px; }
 .detail-page .back-row[data-tauri-drag-region] {
   position: sticky;
@@ -170,3 +173,76 @@
 .delivery-comparison { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; }
 .delivery-material { margin-block: 8px; align-content: start; }
 .delivery-material a { justify-self: start; text-decoration: underline; }
+
+.detail-page .back-row .button { height: 32px; margin-block: 0; }
+.task-head-tools { display: flex; align-items: center; margin-inline-start: auto; }
+.detail-session + .task-head-tools { margin-inline-start: 6px; }
+.detail-page .task-heading { grid-template-columns: minmax(0, 1fr); gap: 14px; margin-bottom: 12px; }
+.task-heading .heading-meta { color: var(--secondary); gap: 5px 14px; overflow-wrap: anywhere; }
+.task-stage, .task-stage-progress, .task-report header, .task-failed-check summary,
+.task-records > details > summary { display: flex; align-items: center; gap: 10px; }
+.task-stage { flex-wrap: wrap; gap: 10px 16px; }
+.task-stage .status { font-size: 12px; }
+.task-stage-progress { flex: 1 1 auto; flex-wrap: wrap; min-width: 110px; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--secondary); }
+.task-stage-progress progress {
+  appearance: none;
+  border: 0;
+  border-radius: 8px;
+  height: 5px;
+  flex: 1 0 50px;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--line);
+}
+.task-stage-progress progress::-webkit-progress-bar { background: var(--line); }
+.task-stage-progress progress::-webkit-progress-value { background: var(--ink); border-radius: 8px; }
+.task-stage-progress progress::-moz-progress-bar { background: var(--ink); border-radius: 8px; }
+.task-stage .task-actions { margin-block: 0; margin-left: auto; }
+.task-stage .task-actions .button { height: 36px; padding-block: 6px; margin: 0; }
+.task-report { margin-block: 18px; font-size: 13px; line-height: 1.55; }
+.task-report header { flex-wrap: wrap; margin-bottom: 10px; gap: 4px 10px; }
+.task-report h2 { color: var(--ink); font-size: 15px; }
+.task-report time { font-size: 12px; color: var(--secondary); font-variant-numeric: tabular-nums; }
+.task-report header button { margin: 0 0 0 auto; gap: 3px; }
+.task-report-notice { margin-bottom: 8px; padding: 9px 12px; background: var(--well); border-radius: var(--round-sm); overflow-wrap: anywhere; }
+.task-report-notice strong { display: flex; align-items: baseline; gap: 7px; font-size: 14px; font-weight: 580; }
+.task-report-notice strong svg { color: var(--attention); align-self: center; }
+.task-report-notice p { color: var(--secondary); }
+.task-report-notice strong + p { padding-left: 23px; margin-top: 3px; }
+.task-original summary { font-size: 12px; color: var(--secondary); width: fit-content; padding-block: 6px; }
+.task-report pre { background: var(--well); padding: 8px; max-height: 30vh; overflow: auto; }
+.task-failed-check summary, .task-records > details > summary {
+  min-height: 40px;
+  padding-inline: 4px;
+  list-style: none;
+  color: var(--ink);
+  font-size: 13px;
+}
+.task-failed-check summary::-webkit-details-marker, .task-records > details > summary::-webkit-details-marker { display: none; }
+.task-failed-check summary:hover, .task-records > details > summary:hover { background: var(--surface-hover); }
+.task-failed-check summary svg, .task-failure-note, .task-records > details > summary > svg { color: var(--secondary); }
+.task-failure-count, .task-records > details > summary > span { margin-inline-start: auto; color: var(--secondary); font-variant-numeric: tabular-nums; }
+.task-failure-count { color: var(--risk); }
+.task-records > details { border-top: 1px solid var(--line); }
+.task-records > details[open] { padding-block-end: 10px; }
+.task-records > details > summary { min-height: 44px; font-size: 14px; font-weight: 520; }
+.task-records > details > summary > span { font-size: 13px; font-weight: 400; }
+.task-records > details[open] > summary > svg:first-child,
+.task-report .task-failed-check[open] > summary > svg:last-child { transform: rotate(90deg); }
+.task-records .log-toggle { margin: 0; min-height: 36px; padding: 7px 10px; }
+.task-records .log-toggle time, .task-records .log-summary { color: var(--secondary); font: inherit; }
+.task-records .log-entry[data-failed] .log-label { color: var(--risk); }
+@container task-detail (max-width: 485px) {
+  .detail-page .detail-tabs .rt-TabsTrigger { padding-inline: 7px; }
+  .task-heading .heading-meta { column-gap: 9px; }
+  .task-stage { gap: 8px; }
+  .task-report header time { order: 1; flex-basis: 100%; }
+  .task-records .log-toggle { display: grid; grid-template-columns: auto 1fr auto; gap: 3px 8px; height: auto; }
+  .task-records .log-toggle .log-label { text-align: left; overflow: hidden; text-overflow: ellipsis; }
+  .task-records .log-summary { grid-area: 2 / 1 / auto / -1; }
+}
+@container task-detail (max-width: 360px) {
+  .detail-page .detail-tabs .rt-TabsTrigger svg { display: none; }
+  .task-failed-check summary { flex-wrap: wrap; gap: 2px 7px; padding-block: 6px; }
+  .task-failure-note { order: 1; flex-basis: 100%; padding-left: 23px; }
+}

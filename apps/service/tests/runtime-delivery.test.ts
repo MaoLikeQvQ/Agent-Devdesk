@@ -226,7 +226,12 @@ it("keeps candidate and official Web instances separate, with a real runtime and
   expect(stopped.version.evidence.find(item => item.kind === "run")).toMatchObject({ instanceId: run.instanceId, url: null });
   f.runtime.deliveryRequest(f.task.id, 1, { kind: "run" });
   const session = f.store.sessions().find(item => item.taskId === f.task.id)!;
-  await waitFor(() => f.runtime.deliveryList(f.task.id).versions[0]?.evidenceCount === 4 && !f.runtime.snapshot().busySessionIds.includes(session.id), 20_000);
+  // Restart launches another real browser and captures a fresh screenshot.
+  // Allow the same budget as the other delivery phases and report the unmet assertion.
+  await vi.waitFor(() => {
+    expect(f.runtime.deliveryList(f.task.id).versions[0]?.evidenceCount).toBe(4);
+    expect(f.runtime.snapshot().busySessionIds).not.toContain(session.id);
+  }, { timeout: 60_000, interval: 150 });
   const rerun = await f.runtime.deliveryDetail(f.task.id, 1);
   expect(rerun.review?.canApprove).toBe(true);
   const screenshot = rerun.version.evidence.find(item => item.kind === "screenshot")!;

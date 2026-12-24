@@ -474,6 +474,7 @@ export class Store {
       if (task.originMainSessionId && previous.status !== task.status) {
         const notice = task.plan && !task.plan.integration && task.status === "ready" ? "候选已通过，等待方案集成"
           : task.status === "delivered" && task.plan?.deliveredIn ? "已随方案交付 " + task.plan.deliveredIn.slice(0, 8)
+          : task.status === "delivered" && task.workspaceMode === "shared" ? "当前工作区验收通过，未提交"
           : task.status === "delivered" ? "已合入 " + task.mergeSha?.slice(0, 8)
           : task.status === "ready" && task.deliveryPolicy?.approval !== "auto" ? "验收通过，等待合入"
           : task.status === "failed" ? "需要处理，" + task.error : undefined;
@@ -508,7 +509,8 @@ export class Store {
         if (run.status === "running") this.saveRun({ ...run, status: "interrupted", endedAt: now() });
       }
       if (task.plan && task.status === "review" && task.plan.dependsOn.every(key =>
-          tasks.some(item => item.plan?.id === task.plan!.id && item.plan?.key === key && item.status === "ready"))) {
+          tasks.some(item => item.plan?.id === task.plan!.id && item.plan?.key === key &&
+            item.status === (task.workspaceMode === "shared" ? "delivered" : "ready")))) {
         this.update(task.id, { status: "interrupted", resumeAt: "implement", plan: { ...task.plan, waiting: false } },
           "方案已确认，服务重启后可继续实施");
       }
@@ -516,7 +518,7 @@ export class Store {
       for (const worker of task.team?.workers ?? []) {
         if (worker.status === "running" || worker.status === "queued") worker.status = "cancelled";
       }
-      this.update(task.id, { team: task.team, status: "interrupted", error: "上次运行在服务停止时中断" }, "运行已中断，核对工作区后可继续");
+      this.update(task.id, { team: task.team, status: "interrupted", recoveryState: undefined, error: "上次运行在服务停止时中断" }, "运行已中断，核对工作区后可继续");
     }
   }
 }

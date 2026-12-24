@@ -48,7 +48,7 @@ export function GoalVersion({ task }: { task: Task }) {
       for (const key of ['task', 'files', 'diff', 'changes', 'snapshot', 'discussion']) void client.invalidateQueries({ queryKey: [key] })
     },
   })
-  const mutable = !task.plan && !activeStatuses.includes(task.status) && !isMerged(task) && !task.mergeIntent
+  const mutable = task.workspaceMode !== 'shared' && !task.plan && !activeStatuses.includes(task.status) && !isMerged(task) && !task.mergeIntent
   return <div className="goal-version">
     {!!task.goalHistory?.length && <details>
       <summary>{copy.goalHistory} · {copy.goalVersion(task.goalVersion ?? 1)}</summary>

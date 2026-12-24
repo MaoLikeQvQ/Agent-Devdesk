@@ -11,6 +11,7 @@ import { clearDraft, messageBody, useDraft, type Draft } from './drafts'
 import { MessageAttachments } from './attachments'
 import { ThinkingLabel } from './activity-disclosure'
 import { MainActivity } from './activity'
+import { discussionFeedback } from './edit-timeline'
 import { useSessionEdits, type EditHistory } from './session-edits'
 import { SessionModel } from './session-model'
 import { ContextPanel, useContextCommand, sessionMetrics } from './context-panel'
@@ -88,7 +89,8 @@ export function MainConversation({ id, tasks, openTask, openLead, awaiting, conn
   const [policy, setPolicy] = useState<{ id: string; approval: 'auto' | 'human' }>()
   const reviewTrigger = useRef<HTMLButtonElement>(null)
   const composer = useRef<HTMLDivElement>(null)
-  const { messages, scope, proposal, busy, activity, error, queued = [] } = query.data ?? {}
+  const { messages, scope, proposal, busy, activity, queued = [] } = query.data ?? {}
+  const { stopped, error } = discussionFeedback(query.data?.error)
   const otherPanel = !!board || taskPanelOpen
   useEffect(() => {
     if (otherPanel || reviewId !== proposal?.id) setReviewId(undefined)
@@ -113,7 +115,8 @@ export function MainConversation({ id, tasks, openTask, openLead, awaiting, conn
     onError: () => void query.refetch(),
   })
   const edits = useSessionEdits({
-    sessionId: id, enabled: !!query.data?.session.projectId, messages, busy: !!busy || mutation.isPending,
+    sessionId: id, projectId: query.data?.session.projectId ?? undefined,
+    enabled: !!query.data?.session.projectId, messages, stopped, busy: !!busy || mutation.isPending,
     blocked: !!scope || !!proposal || !!queued.length || !!query.data?.browserHandoffId,
     send: text => mutation.mutate({ action: 'messages', body: { text, files: [] } }),
   })
@@ -125,7 +128,7 @@ export function MainConversation({ id, tasks, openTask, openLead, awaiting, conn
     if (mutation.isPending || edits.saving || (!draft.text.trim() && !draft.files.length)) return
     if (!busy || busy === 'chat') mutation.mutate({ action: busy ? 'queue' : 'messages', body: draft })
   }
-  const approval = policy && policy.id === proposal?.id ? policy.approval : 'human'
+  const approval = proposal?.workspaceMode !== 'shared' && policy && policy.id === proposal?.id ? policy.approval : 'human'
   const review: ProposalActions | undefined = proposal && scope ? {
     scope, proposal, pending, approval,
     onApproval: approval => setPolicy({ id: proposal.id, approval }),
@@ -145,7 +148,7 @@ export function MainConversation({ id, tasks, openTask, openLead, awaiting, conn
     ? <ProposalPanel key={review.proposal.id} review={review} error={mutation.error ?? query.error ?? error} close={closeReview} />
     : undefined}>
     <section className="conversation main-conversation" aria-label={copy.chatWindow}>
-      <MessageViewport {...scroll.list} commands={{ id,
+      <MessageViewport {...scroll.list} commands={{ id, projectId: projectId ?? undefined, planAttempts: edits.planAttempts,
         stopTurn: busy === 'chat' && !mutation.isPending ? () => mutation.mutate({ action: 'cancel', body: {} }) : undefined }}>
         {!messages.length && <h2 className="discussion-empty">{projectId ? copy.mainWelcome : copy.ungroupedWelcome}</h2>}
         <MainHistory session={query.data.session} messages={messages} tasks={tasks} edits={edits.history}
@@ -171,6 +174,7 @@ export function MainConversation({ id, tasks, openTask, openLead, awaiting, conn
             <Button size="1" variant="ghost" color="gray" disabled={pending} onClick={() => mutation.mutate({ action: 'reject', body: { version: scope.id } })}>{copy.rejectProposal}</Button>
             <Button size="1" disabled={pending} onClick={() => mutation.mutate({ action: 'plan', body: { scopeId: scope.id } })}>{copy.planScope}</Button>
           </div>}
+          {!busy && edits.workspaceMode && <small>{copy.scopeReviewHint[edits.workspaceMode]}</small>}
         </section>}
         {busy && (activity
           ? <EditWorkspace.Provider value={edits.live}><LiveReply id={id} activity={activity} busy={busy} /></EditWorkspace.Provider>

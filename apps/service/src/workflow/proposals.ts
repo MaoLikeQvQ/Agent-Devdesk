@@ -27,6 +27,8 @@ export async function assertPlanningFiles(task: Task, signal: AbortSignal) {
   if (await git(cwd, ["rev-parse", "HEAD"], signal) !== (task.plan?.inputSha ?? task.baseSha)) {
     throw new AppError(409, "PLAN_BASE_CHANGED", "规划工作区的分支或基线提交已改变，请先核对");
   }
+  // In a shared checkout only the reviewed proposal belongs to this task at approval.
+  if (task.workspaceMode === "shared") return;
   const files = await git(cwd, ["status", "--porcelain=v1", "--no-renames", "-z", "-uall"], signal, 2_000_000);
   const prefix = "openspec/changes/" + task.changeId + "/";
   for (const item of files.split("\0").filter(Boolean)) {

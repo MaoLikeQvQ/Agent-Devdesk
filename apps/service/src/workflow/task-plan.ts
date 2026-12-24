@@ -69,7 +69,11 @@ export function dependencies(store: Store, task: Task) {
   const members = store.tasks(task.projectId).filter(item => item.plan?.id === task.plan!.id);
   return task.plan.dependsOn.map(key => {
     const member = members.find(item => item.plan!.key === key);
-    if (!member || member.status !== "ready" || !member.candidateSha || !member.verificationId || !member.archivePath) {
+    const accepted = task.workspaceMode === "shared"
+      ? member?.workspaceMode === "shared" && member.status === "delivered" && member.worktree === task.worktree &&
+        member.baseSha === task.baseSha && member.targetBranch === task.targetBranch
+      : member?.workspaceMode !== "shared" && member?.status === "ready" && !!member.archivePath;
+    if (!member || !accepted || !member.candidateSha || !member.verificationId) {
       throw new AppError(409, "PLAN_WAITING", "等待前置任务通过验收：" + key);
     }
     const checks = store.checks(member.id).filter(check => check.sha === member.candidateSha &&
@@ -95,6 +99,10 @@ export async function includeDependencies(store: Store, task: Task, signal: Abor
   const plan = task.plan!;
   const cwd = task.worktree!;
   const inputs = dependencies(store, task);
+  if (task.workspaceMode === "shared") {
+    await assertPlanningFiles(task, signal);
+    return { ...task, plan: { ...plan, waiting: false, inputSha: task.baseSha } };
+  }
   const prepared = (inputSha: string): Task => ({
     ...task, plan: { ...plan, waiting: false, inputIntent: undefined, inputSha },
   });

@@ -134,14 +134,31 @@ try {
   await json("pi/mcp", { scope, revision: granted.revision, name: server.name, action: "disconnect" });
   console.log("已验证打包服务中文工具发现、MCP 子进程和角色授权");
 
-  const completedMedia = async (job: MediaJob) => {
-    while (job.status === "running") {
+  const requestMedia = async (text: string, tool: string, args: object, previous: number) => {
+    responses.push(
+      anthropicToolResponse("media_catalog", {}).replaceAll("toolu_fixture", "toolu_catalog_" + previous),
+      anthropicToolResponse(tool, args).replaceAll("toolu_fixture", "toolu_media_" + previous),
+    );
+    await json("sessions/" + sessionId + "/messages", { text });
+    let job: MediaJob;
+    for (;;) {
+      const { jobs } = await json<MediaSession>("media/session", { scope });
+      if (jobs.length > previous) { job = jobs[0]!; break; }
       await delay(50, undefined, { signal });
-      job = (await json<MediaSession>("media/session", { scope })).jobs.find(item => item.id === job.id)!;
     }
-    assert.equal(job.status, "succeeded", job.error);
-    assert(job.asset);
-    return job.asset;
+    assert.equal(job.initiatedBy, "agent");
+    if (tool !== "generate_gif") {
+      assert.equal(job.status, "pending");
+      assert.equal(imageCalls.length, previous);
+      await json("media/confirm", { scope, id: job.id });
+    }
+    while ((await json<{ busySessionIds: string[] }>("snapshot")).busySessionIds.includes(sessionId))
+      await delay(50, undefined, { signal });
+    const result = (await json<MediaSession>("media/session", { scope })).jobs[0]!;
+    assert.equal(result.id, job.id);
+    assert.equal(result.status, "succeeded", result.error);
+    assert(result.asset);
+    return result.asset;
   };
   const settings = await json<MediaSettings>("media/settings", { action: "save", revision: 0, model: {
     api: "openrouter-images", baseUrl: "http://127.0.0.1:" + addr.port + "/v1", modelId: "test-image",
@@ -151,18 +168,15 @@ try {
   const modelRef = settings.models[0]!.id;
   const frames: { assetId: string; durationMs: number }[] = [];
   for (const kind of ["image", "edit"] as const) {
-    const input = kind === "image" ? { kind, modelRef, prompt: "绘制红色方块" } :
-      { kind, modelRef, prompt: "方块改为蓝色", assetId: frames[0]!.assetId };
-    const job = await json<MediaJob>("media/jobs", { scope, input });
-    assert.equal(job.status, "pending");
-    assert.equal(imageCalls.length, frames.length);
-    const asset = await completedMedia(await json<MediaJob>("media/confirm", { scope, id: job.id }));
+    const input = kind === "image" ? { modelRef, prompt: "绘制红色方块" } :
+      { modelRef, prompt: "方块改为蓝色", assetId: frames[0]!.assetId };
+    const asset = await requestMedia(input.prompt, kind === "image" ? "generate_image" : "edit_image", input, frames.length);
     assert.equal(imageCalls.length, frames.length + 1);
     assert.deepEqual(imageCalls.at(-1), { edited: kind === "edit", separateKey: true, privateData: false });
     frames.push({ assetId: asset.id, durationMs: frames.length ? 210 : 140 });
   }
   console.log("已验证包内 Pi 生图、参考图编辑和逐次确认");
-  const gif = await completedMedia(await json<MediaJob>("media/jobs", { scope, input: { kind: "gif", loop: 2, frames } }));
+  const gif = await requestMedia("合成红蓝方块 GIF", "generate_gif", { loop: 2, frames }, frames.length);
   assert.equal(imageCalls.length, 2);
   const bytes = await (await raw("media/file", { scope, id: gif.id })).arrayBuffer();
   const image = await sharp(Buffer.from(bytes), { animated: true }).metadata();

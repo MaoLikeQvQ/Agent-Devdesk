@@ -1,7 +1,7 @@
 import type { EditAction, EditRun, SessionEdits, WorkspaceMode } from '@agent-devdesk/contracts/engine/session-edits.js'
 import { Button, DropdownMenu, IconButton } from '@radix-ui/themes'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { GitBranch, GitFork, Undo2 } from 'lucide-react'
+import { CircleStop, Ellipsis, GitBranch, GitFork, Play, Undo2 } from 'lucide-react'
 import { memo, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { EngineProject } from '../../engine'
 import { api } from '../../shared/api/client'
@@ -10,6 +10,7 @@ import { ErrorBox, Modal } from '../../shared/ui/ui'
 import { SessionAccessMode } from './access-mode'
 import { ActivityDisclosure } from './activity-disclosure'
 import { CommandTrace } from './command-trace'
+import { useCheckPlans } from './check-plans'
 import { editTimeline, type TimelineMessage } from './edit-timeline'
 import { editCopy as t } from './session-edits-zh-CN'
 import { ChangedFile, OpenDiff, sessionDiffKey } from './task-changes'
@@ -115,8 +116,12 @@ const RunChanges = memo(function RunChanges({ sessionId, project, run, disabled,
   </div>
 })
 
-function EditSummary({ sessionId, project, data, latest, checkOnly, send, disabled, onConvert }: Scope & {
-  data: SessionEdits; latest?: EditRun; checkOnly: boolean; send: (text: string) => void; disabled: boolean; onConvert: () => void
+function StoppedTurn() {
+  return <span className="turn-stopped" role="status"><CircleStop size={14} aria-hidden />{t.turnStopped}</span>
+}
+
+function EditSummary({ sessionId, project, data, latest, checkOnly, showStop, send, disabled, onConvert }: Scope & {
+  data: SessionEdits; latest?: EditRun; checkOnly: boolean; showStop: boolean; send: (text: string) => void; disabled: boolean; onConvert: () => void
 }) {
   const [convert, setConvert] = useState(false)
   const diff = useContext(OpenDiff)
@@ -128,14 +133,33 @@ function EditSummary({ sessionId, project, data, latest, checkOnly, send, disabl
   const resume = latest && ['stopped', 'failed', 'interrupted'].includes(latest.status)
   const canConvert = latest && latest.status !== 'proposed' && latest.status !== 'running' &&
     (resume || latest.files.some(file => !file.undone))
-  if (!canConvert && !data.files.length) return null
+  const canResume = resume && data.workspaceMode !== 'isolated'
+  if (!canConvert && !data.files.length && !showStop) return null
   return <div className="edit-summary">
     {!!data.files.length && <ActivityDisclosure className="changed-files" label={t.sessionDiff + t.count(data.files.length)}>
       {data.files.map(file => <ChangedFile key={file.path} file={file} workspace={{ sessionId, project }} />)}
     </ActivityDisclosure>}
-    {canConvert && <div className="edit-actions">
-      {resume && data.workspaceMode !== 'isolated' && <Button size="1" variant="soft" disabled={disabled} onClick={() => send(checkOnly ? t.checkPrompt : t.resumePrompt)}>{checkOnly ? t.resumeChecks : t.resume}</Button>}
-      <Button size="1" color="gray" variant="ghost" disabled={disabled} onClick={() => setConvert(true)}>{t.convert}</Button>
+    {(canConvert || showStop) && <div className="turn-actions">
+      {showStop && <StoppedTurn />}
+      {canResume ? <>
+        <Button size="1" variant="soft" color="gray" disabled={disabled}
+          onClick={() => send(checkOnly ? t.checkPrompt : t.resumePrompt)}>
+          <Play size={12} aria-hidden />{checkOnly ? t.resumeChecks : t.resume}
+        </Button>
+        <DropdownMenu.Root>
+          <DropdownMenu.Trigger>
+            <IconButton size="1" variant="ghost" color="gray" disabled={disabled} aria-label={t.moreActions}>
+              <Ellipsis size={16} />
+            </IconButton>
+          </DropdownMenu.Trigger>
+          <DropdownMenu.Content size="1" align="start">
+            <DropdownMenu.Item disabled={disabled} onSelect={() => setConvert(true)}>
+              <GitFork size={14} aria-hidden />{t.convert}
+            </DropdownMenu.Item>
+          </DropdownMenu.Content>
+        </DropdownMenu.Root>
+      </> : canConvert && <Button size="1" color="gray" variant="ghost" disabled={disabled}
+        onClick={() => setConvert(true)}>{t.convert}</Button>}
     </div>}
     {convert && <Modal title={t.convertTitle} onClose={() => setConvert(false)}>
       <p>{t.convertHint}</p>
@@ -148,17 +172,19 @@ function EditSummary({ sessionId, project, data, latest, checkOnly, send, disabl
 }
 
 type Options = Scope & {
+  projectId?: string
   enabled: boolean
+  stopped?: boolean
   busy: boolean
   blocked: boolean
   messages?: readonly TimelineMessage[]
   send: (text: string) => void
 }
 
-export function useSessionEdits({ sessionId, project, enabled, busy, blocked, messages, send }: Options) {
+export function useSessionEdits({ sessionId, project, projectId, enabled, busy, blocked, messages, send, stopped }: Options) {
   const cache = useQueryClient()
-  const client = project ? project.session(sessionId).edits : api.engine.workspaceEdits(sessionId)
-  const queryKey = ['session-edits', project?.id, project?.runtimeId, sessionId]
+  const client = useMemo(() => project ? project.session(sessionId).edits : api.engine.workspaceEdits(sessionId), [project, sessionId])
+  const queryKey = ['session-edits', project?.id ?? projectId, project?.runtimeId, sessionId]
   const { data, error, refetch } = useQuery({
     queryKey, queryFn: ({ signal }) => client.get(signal), enabled, gcTime: 0, retry: false, refetchOnWindowFocus: true,
     refetchInterval: query => {
@@ -191,16 +217,24 @@ export function useSessionEdits({ sessionId, project, enabled, busy, blocked, me
   }, [cache, data?.runs, data?.files, sessionId, project])
 
   const disabled = busy || mutation.isPending || !!error || !!data?.pending || !!data?.runs.some(run => run.status === 'running')
-  const { groups, latest, checkOnly } = useMemo(() => editTimeline(messages ?? [], data?.runs ?? []), [messages, data?.runs])
-  const history: EditHistory = useMemo(() => new Map(Array.from(groups, ([id, runs]) => [
-    id, {
+  const { cards, attempts, error: planError } = useCheckPlans({
+    client, sessionId, projectId: project?.id ?? projectId, runtimeId: project?.runtimeId, enabled, busy,
+    lastMessage: messages?.at(-1)?.id, isolated: data?.workspaceMode === 'isolated', syncing: !data || !!error || mutation.isPending,
+  })
+  const { groups, latest, checkOnly, stopShown } = useMemo(() =>
+    editTimeline(messages ?? [], data?.runs ?? [], attempts), [messages, data?.runs, attempts])
+  const showStop = !busy && !stopShown && (stopped || latest?.status === 'stopped')
+  const history: EditHistory = useMemo(() => new Map(Array.from(new Set([...groups.keys(), ...cards.keys()]), id => {
+    const runs = groups.get(id) ?? []
+    return [id, {
       workspace: { sessionId, project, runs },
-      changes: runs.map(run => <RunChanges key={run.id} sessionId={sessionId} project={project}
-        run={run} disabled={disabled} act={act} />),
-    },
-  ])), [groups, sessionId, project, disabled, act])
+      changes: <>{cards.get(id)}{runs.map(run => <RunChanges key={run.id} sessionId={sessionId} project={project}
+        run={run} disabled={disabled} act={act} />)}</>,
+    }] as const
+  })), [groups, cards, sessionId, project, disabled, act])
   return {
-    history,
+    history, planAttempts: attempts,
+    workspaceMode: data && !error ? data.workspaceMode ?? 'shared' : undefined,
     live: latest?.status === 'running' ? { sessionId, project, runs: [latest] } : undefined,
     saving: mutation.isPending || (enabled && !busy && (!data || !!error)),
     accessControl: enabled && (data && !error
@@ -210,15 +244,16 @@ export function useSessionEdits({ sessionId, project, enabled, busy, blocked, me
           onChange={mode => { if (mode !== data.mode) act({ action: 'mode', mode }) }} />
       </>
       : <Button variant="ghost" disabled className="composer-access-trigger">{error ? t.unavailable : t.loading}</Button>),
-    summary: enabled && data && <EditSummary sessionId={sessionId} project={project}
-      data={data} latest={latest} checkOnly={checkOnly} disabled={disabled || blocked} send={send}
+    summary: enabled && data ? <EditSummary key={latest?.id} sessionId={sessionId} project={project} showStop={showStop}
+      data={data} latest={latest && !cards.has(latest.messageId) ? latest : undefined} checkOnly={checkOnly} disabled={disabled || blocked} send={send}
       onConvert={() => act({ action: 'workspace', workspaceMode: 'isolated' }, {
         // 切换会话会卸载当前监听器。原会话如已开始新一轮，也不追加旧请求。
         onSuccess: result => {
           if (!result.pending && result.runs.at(-1)?.id === latest?.id) send(t.convertPrompt)
         },
-      })} />,
+      })} /> : showStop && <StoppedTurn />,
     approval: enabled && <>
+      {planError}
       <ErrorBox error={mutation.error ?? error} retry={() => { mutation.reset(); void refetch() }} />
       {data?.pending && !error && <Approval key={data.pending.id} request={data.pending} act={act} disabled={mutation.isPending} />}
     </>,

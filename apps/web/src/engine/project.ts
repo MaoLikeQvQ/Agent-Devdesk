@@ -32,18 +32,19 @@ type FileEntry = { name: string; path: string; kind: 'directory' | 'file'; gitIg
 type Candidate = import('@agent-devdesk/contracts').ChatCandidate
 
 
-function sessionClient({ read, write, raw }: Scope, id: string) {
+function sessionClient({ read, write, raw }: Scope, id: string, runtimeId: string) {
   const path = '/sessions/' + segment(id)
   const proposal = (proposalId: string) => path + '/proposals/' + segment(proposalId)
   return {
     rename: (name: string) => write<ChatSession>(path + '/name', { name }, 'PUT'),
     setArchived: (archived: boolean) => write<ChatSession>(path + '/archive', { archived }, 'PUT'),
     messages: (signal?: AbortSignal) => read<Message[]>(path + '/messages', signal),
-    localCommand: async (traceId: string, signal: AbortSignal, view?: 'progress' | 'live'): Promise<LocalCommandDetail> => {
-      const response = await raw(path + '/commands/' + segment(traceId) + (view ? '?view=' + view : ''), { signal, cache: 'no-store', redirect: 'error' })
+    localCommand: async (traceId: string, signal: AbortSignal, view?: 'progress' | 'live', attempt = false): Promise<LocalCommandDetail> => {
+      const params = query({ view, runtimeId: attempt ? runtimeId : undefined })
+      const response = await raw(path + '/commands/' + segment(traceId) + params, { signal, cache: 'no-store', redirect: 'error' })
       return response.json()
     },
-    edits: sessionEdits({ read, write }, id),
+    edits: sessionEdits({ read, write, raw }, id, runtimeId),
     resumeBrowser: (handoffId: string) => write<Accepted>(path + '/browser-resume', { handoffId }),
     send: (input: typeof messageInput._input) => write<Accepted & { message?: Message }>(path + '/messages', input),
     answer: (input: typeof answerInput._input) => write<Accepted & { message: Message }>(path + '/answers', input),
@@ -179,7 +180,7 @@ export function projectClient(scope: Scope, id: string, runtimeId: string) {
     taskLeadSettings: (signal?: AbortSignal) => read<TaskLeadSettings>('/tasklead/settings', signal),
     setTaskLeadThinking: (thinkingLevel: ThinkingLevel) => write<TaskLeadSettings>('/tasklead/settings', { thinkingLevel }, 'PUT'),
     createSession: (input: typeof createSessionInput._input = {}) => write<ChatSession>('/sessions', input),
-    session: (id: string) => sessionClient(scope, id),
+    session: (id: string) => sessionClient(scope, id, runtimeId),
     task: (id: string) => taskClient(scope, id, team),
     prototype: (owner: 'sessions' | 'tasks' | 'reviews', id: string, name: string) => prototypeClient(scope, owner, id, name),
     trash: (signal?: AbortSignal) => read<Task[]>('/tasks/trash', signal),

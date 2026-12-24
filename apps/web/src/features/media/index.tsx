@@ -1,20 +1,20 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button, Dialog, IconButton } from '@radix-ui/themes'
 import { useQuery } from '@tanstack/react-query'
-import { ImagePlus, LoaderCircle, X } from 'lucide-react'
-import type { MediaRequest, MediaScope } from '@agent-devdesk/contracts'
+import { Images, LoaderCircle, X } from 'lucide-react'
+import type { MediaScope } from '@agent-devdesk/contracts'
 import { copy } from '../../shared/i18n/zh-CN'
 import { ErrorBox, Loading } from '../../shared/ui/ui'
 import { media, mediaScopeKey } from './api'
-import { CreateMedia } from './create'
+import { SessionAssets } from './files'
 import { Job } from './jobs'
-import { MediaSettings } from './settings'
+import { MediaSettings, SessionModel } from './settings'
 import { mediaText as t } from './zh-CN'
 import './media.css'
 
 export { MediaSettings }
-type View = 'new' | 'history' | 'settings'
-const views: [View, string][] = [['new', t.new], ['history', t.history], ['settings', t.settings]]
+type View = 'history' | 'assets' | 'settings'
+const views: [View, string][] = [['history', t.history], ['assets', t.assets], ['settings', t.settings]]
 
 export function SessionMedia({ scope }: { scope: MediaScope }) {
   return <SessionMediaDialog key={JSON.stringify(mediaScopeKey(scope))} scope={scope} />
@@ -22,8 +22,7 @@ export function SessionMedia({ scope }: { scope: MediaScope }) {
 
 function SessionMediaDialog({ scope }: { scope: MediaScope }) {
   const [open, setOpen] = useState(false)
-  const [view, setView] = useState<View>('new')
-  const [draft, setDraft] = useState<{ key: number; input?: MediaRequest }>({ key: 0 })
+  const [view, setView] = useState<View>('history')
   const [shown, show] = useState(6)
   const lastPending = useRef<string | undefined>(undefined)
   const activity = useQuery({
@@ -39,30 +38,29 @@ function SessionMediaDialog({ scope }: { scope: MediaScope }) {
   const pending = state?.pending
   const running = !!state?.running
   const busy = !!session.data?.jobs.some(job => job.status === 'pending' || job.status === 'running')
+  const latest = state?.latest
+  const displayed = session.data?.jobs[0]?.id
   useEffect(() => {
     if (pending && lastPending.current !== pending) {
       lastPending.current = pending
       setView('history')
       setOpen(true)
-      void session.refetch()
     }
-  }, [pending, session.refetch])
+    // Local GIFs can finish between activity polls without ever awaiting approval.
+    if (open && latest && latest !== displayed) void session.refetch({ cancelRefetch: false })
+  }, [pending, open, latest, displayed, session.refetch])
   function refresh() {
     void activity.refetch()
     void session.refetch()
   }
-  function reuse(input?: MediaRequest) {
-    setDraft(old => ({ key: old.key + 1, input }))
-    setView('new')
-  }
   return <Dialog.Root open={open} onOpenChange={next => {
-    if (next) setView(state?.latest ? 'history' : 'new')
+    if (next) setView('history')
     setOpen(next)
   }}>
     <Dialog.Trigger>
       <IconButton type="button" size="1" variant="ghost" color={pending ? 'amber' : 'gray'}
         title={pending ? t.attention : t.title} aria-label={pending ? t.attention : t.title} className="media-trigger">
-        {running ? <LoaderCircle className="spinner" size={16} /> : <ImagePlus size={16} />}
+        {running ? <LoaderCircle className="spinner" size={16} /> : <Images size={16} />}
         {pending && <span aria-hidden="true" />}
       </IconButton>
     </Dialog.Trigger>
@@ -76,24 +74,18 @@ function SessionMediaDialog({ scope }: { scope: MediaScope }) {
           aria-pressed={view === id} onClick={() => setView(id)}>{name}</Button>)}
       </div>
       <div className="media-body">
-        {view === 'settings' && <MediaSettings embedded />}
-        {view !== 'settings' && <ErrorBox error={session.error} retry={refresh} />}
-        {view !== 'settings' && session.isLoading && <Loading />}
+        <ErrorBox error={session.error} retry={refresh} />
+        {session.isLoading && <Loading />}
+        {view === 'settings' && <div className="media-stack">
+          {session.data && <SessionModel scope={scope} session={session.data} busy={busy} refresh={refresh} />}
+          <MediaSettings embedded />
+        </div>}
         {session.data && <>
-          <div hidden={view !== 'new'}>
-            {busy && <Button type="button" variant="soft" onClick={() => setView('history')}>
-              {session.data.jobs[0]?.status === 'pending' ? t.attention : t.running}
-            </Button>}
-            <div hidden={busy}>
-              <CreateMedia key={draft.key} scope={scope} session={session.data} initial={draft.input}
-                configure={() => setView('settings')} refresh={refresh}
-                created={() => { setDraft(old => ({ key: old.key + 1 })); setView('history') }} />
-            </div>
-          </div>
+          {view === 'assets' && <SessionAssets scope={scope} assets={session.data.assets} busy={busy} refresh={refresh} />}
           {view === 'history' && <div className="media-stack">
             {!session.data.jobs.length && <p>{t.empty}</p>}
             {session.data.jobs.slice(0, shown).map(job => <Job key={job.id} job={job} scope={scope}
-              assets={session.data.assets} busy={busy} reuse={reuse} refresh={refresh} />)}
+              assets={session.data.assets} busy={busy} refresh={refresh} />)}
             {session.data.jobs.length > shown && <Button type="button" className="media-fit" size="1" variant="soft"
               onClick={() => show(value => value + 6)}>{t.more}</Button>}
           </div>}

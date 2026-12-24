@@ -44,6 +44,7 @@ export function PlanScope({ scope, proposal }: { scope: TaskScope; proposal?: Se
 
 function ProposalApproval({ review }: { review: ProposalActions }) {
   const { proposal, approval, pending, onApproval } = review
+  const shared = proposal.workspaceMode === 'shared'
   const target = proposalTarget(proposal)
   if (!target) return <small>{copy.missingTarget}</small>
   return <div className="proposal-approval">
@@ -51,9 +52,10 @@ function ProposalApproval({ review }: { review: ProposalActions }) {
       <GitBranch size={14} aria-hidden="true" />
       <code title={target.branch}>{target.branch}</code>
       <code title={target.sha}>{target.sha.slice(0, 8)}</code>
+      <span>{copy.taskWorkspaceMode[proposal.workspaceMode ?? 'isolated']}</span>
       <span>{copy.verificationMode[proposal.verification ?? 'web']}</span>
     </div>
-    <Select.Root size="1" value={approval} disabled={pending} onValueChange={value => {
+    {!shared && <Select.Root size="1" value={approval} disabled={pending} onValueChange={value => {
       if (value === 'auto' || value === 'human') onApproval(value)
     }}>
       <Select.Trigger aria-label={copy.proposalMerge} />
@@ -61,8 +63,9 @@ function ProposalApproval({ review }: { review: ProposalActions }) {
         <Select.Item value="human">{copy.approvalMode.human}</Select.Item>
         <Select.Item value="auto">{copy.approvalMode.auto}</Select.Item>
       </Select.Content>
-    </Select.Root>
-    <small aria-live="polite">{(approval === 'auto' ? copy.autoApprovalHint : copy.manualApprovalHint)(target.branch)}</small>
+    </Select.Root>}
+    <small aria-live="polite">{shared ? copy.sharedApproval :
+      (approval === 'auto' ? copy.autoApprovalHint : copy.manualApprovalHint)(target.branch)}</small>
   </div>
 }
 
@@ -72,7 +75,7 @@ function ProposalButtons({ review }: { review: ProposalActions }) {
     <Button size="1" type="button" color="gray" variant="soft" disabled={pending} onClick={adjust}>{copy.reviseProposal}</Button>
     {proposalTarget(proposal)
       ? <Button size="1" type="button" className="proposal-confirm" disabled={pending} onClick={confirm}>
-          {approval === 'human' ? copy.createExecute : copy.automaticExecute}
+          {proposal.workspaceMode === 'shared' ? copy.approveConfirm : approval === 'human' ? copy.createExecute : copy.automaticExecute}
         </Button>
       : <Button size="1" type="button" className="proposal-confirm" disabled={pending} onClick={replan}>{copy.replanFromGit}</Button>}
   </>

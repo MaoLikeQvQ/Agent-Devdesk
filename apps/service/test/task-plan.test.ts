@@ -14,6 +14,7 @@ import { proposalHash } from "../src/workflow/proposals.js";
 import { includeDependencies, parseScope, planContext, scopeParameters } from "../src/workflow/task-plan.js";
 import { Workflow } from "../src/workflow/workflow.js";
 import { git } from "../src/workspace/commands.js";
+import { WorkspaceWrites } from "../src/workspace/shared-workspace.js";
 
 const item = (key: string, dependsOn: string[] = []) => ({
   key, title: key, goal: "完成 " + key, independentOutcome: "用户可读取 " + key,
@@ -231,11 +232,12 @@ test("Pi advertises independent deliverables to Main and accepts a corrected dep
   assert.deepEqual(accepted, [card]);
 });
 
-for (const { scenario, conflict, unresolved, attempts } of [
+for (const { scenario, conflict, unresolved, attempts, shared } of [
+  { scenario: "serializes shared work and verifies dependencies without Git writes", conflict: false, unresolved: false, attempts: 0, shared: true },
   { scenario: "merges only after combined checks", conflict: false, unresolved: false, attempts: 0 },
   { scenario: "resolves conflicts with the integration TaskLead", conflict: true, unresolved: false, attempts: 1 },
   { scenario: "preserves conflicting candidates", conflict: true, unresolved: true, attempts: 3 },
-]) test("reviewed plan isolates work and " + scenario, async () => {
+]) test("reviewed plan " + (shared ? "" : "isolates work and ") + scenario, async () => {
   const repairDirs: string[] = [];
   const root = await mkdtemp(join(tmpdir(), "devdesk-plan-"));
   const path = join(root, "project");
@@ -287,7 +289,16 @@ for (const { scenario, conflict, unresolved, attempts } of [
       return "完成";
     }
     const tools = input.leadTools!;
-    const task = store.tasks().find(row => row.worktree === input.cwd)!;
+    const task = input.sharedTask?.task ?? store.tasks().find(row => row.worktree === input.cwd)!;
+    if (shared) {
+      assert.equal(input.cwd, store.project(task.projectId).path);
+      assert.equal(input.sharedTask?.task.workspaceMode, "shared");
+      assert.equal(store.tasks().filter(t => t.status === "implementing").length, 1);
+      assert.equal(input.extraTools?.some(tool => tool.name === "register_delivery_material"), false);
+      const other = new WorkspaceWrites(input.cwd, store.db);
+      assert.throws(() => other.claim(["unrelated"]), { code: "WORKSPACE_BUSY" });
+      await assert.rejects(call("configure_verification", { testCommand: "git add ." }), /只读 Git/);
+    }
     const plan = task.plan!;
     if (conflict && plan.integration) {
       assert.equal(await readFile(join(input.cwd, "same"), "utf8"), "alpha 和 beta");
@@ -299,7 +310,13 @@ for (const { scenario, conflict, unresolved, attempts } of [
     await call("configure_verification", { testCommand: "node --version" });
     const receipt = await tools.runDelivery("验证文档") as { ok: boolean; verificationId: string; candidateSha: string };
     assert.equal(receipt.ok, true, JSON.stringify(receipt));
-    await tools.submitDelivery({ candidateSha: receipt.candidateSha, verificationId: receipt.verificationId, summary: "通过", limitations: [] });
+    const submission = { candidateSha: receipt.candidateSha, verificationId: receipt.verificationId, summary: "通过", limitations: [] };
+    if (shared && plan.integration) {
+      await writeFile(join(input.cwd, "alpha"), "changed");
+      await assert.rejects(tools.submitDelivery(submission), { code: "VERIFIED_VERSION_CHANGED" });
+      await writeFile(join(input.cwd, "alpha"), "alpha");
+    }
+    await tools.submitDelivery(submission);
     return "文档就绪";
   };
   const workflow = new Workflow(store, root, { agent, browser: async () => { throw new Error("unexpected browser"); } });
@@ -324,6 +341,12 @@ for (const { scenario, conflict, unresolved, attempts } of [
     discussions.message(session, "生成文档");
     const range = (await idle()).scope!;
     assert.deepEqual(live, ["保留", "保留半截", "保留", "保留完成"]);
+    if (shared) {
+      await discussions.edits.act(session, { action: "mode", mode: "full" });
+      await writeFile(join(path, "unrelated"), "staged");
+      await git(path, ["add", "unrelated"]);
+      await writeFile(join(path, "unrelated"), "local");
+    } else await discussions.edits.act(session, { action: "workspace", workspaceMode: "isolated" });
     discussions.plan(session, range.id);
     const proposal = (await idle()).proposal!;
     assert.equal(proposal.tasks?.length, range.tasks?.length);
@@ -331,11 +354,29 @@ for (const { scenario, conflict, unresolved, attempts } of [
     discussions.confirm(session, proposal.id, {}, "human");
     await idle();
     const tasks = store.tasks();
-    assert.equal(new Set(tasks.map(task => task.worktree)).size, range.tasks!.length + 1);
+    assert.equal(new Set(tasks.map(task => task.worktree)).size, shared ? 1 : range.tasks!.length + 1);
     assert.equal(store.sessions(project.id).length, tasks.length + 1);
     assert.equal(await git(path, ["rev-parse", "HEAD"]), base);
     const integration = store.task(proposal.id);
     const members = tasks.filter(task => !task.plan!.integration);
+    if (shared) {
+      for (const task of tasks) {
+        assert.equal(task.status, "delivered", task.error);
+        assert.equal(task.workspaceMode, "shared");
+        for (const action of ["plan", "merge", "refresh", "verify", "repair"] as const)
+          assert.throws(() => workflow.action(task.id, action), { code: "SHARED_WORKSPACE" });
+        assert.equal(task.worktree, project.path);
+        assert.equal(task.archivePath, undefined);
+        assert.equal(task.mergeSha, undefined);
+        assert.match(task.candidateSha!, /^[a-f0-9]{64}$/);
+        assert.equal(await readFile(join(path, task.plan!.key), "utf8"), task.plan!.key);
+      }
+      assert.equal(await git(path, ["show", ":unrelated"]), "staged");
+      assert.equal(await readFile(join(path, "unrelated"), "utf8"), "local");
+      assert.equal(await git(path, ["branch", "--format=%(refname:short)"]), "main");
+      assert.equal((await git(path, ["worktree", "list", "--porcelain"])).match(/^worktree /gm)?.length, 1);
+      return;
+    }
     for (const task of members) {
       assert.equal(task.status, "ready", task.error);
       assert.ok(task.goal.includes("用户可读取 " + task.plan!.key));

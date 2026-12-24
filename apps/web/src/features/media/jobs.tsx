@@ -13,7 +13,6 @@ interface Props {
   scope: MediaScope
   assets: MediaAsset[]
   busy: boolean
-  reuse: (input: MediaRequest) => void
   refresh: () => void
 }
 
@@ -27,7 +26,7 @@ function Description({ input, assets }: { input: MediaRequest; assets: MediaAsse
   </ol>
 }
 
-export function Job({ job, scope, assets, busy, reuse, refresh }: Props) {
+export function Job({ job, scope, assets, busy, refresh }: Props) {
   const [removing, setRemoving] = useState(false)
   const action = useMutation({
     mutationFn: (type: 'confirm' | 'cancel' | 'remove') => type === 'remove'
@@ -73,7 +72,6 @@ export function Job({ job, scope, assets, busy, reuse, refresh }: Props) {
         <Button type="button" size="1" color="red" loading={action.isPending} disabled={busy}
           onClick={() => action.mutate('remove')}>{t.confirmRemove}</Button>
       </> : <>
-        <Button type="button" size="1" variant="soft" disabled={busy} onClick={() => reuse(input)}>{t.reuse}</Button>
         <Button type="button" size="1" variant="outline" color="gray" disabled={busy}
           onClick={() => setRemoving(true)}>{t.deleteRecord}</Button>
       </>}

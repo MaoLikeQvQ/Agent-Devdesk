@@ -26,6 +26,8 @@ const picture = (background: string) => sharp({ create: { background, width: 160
 const red = await picture("red"), blue = await picture("blue");
 const observed: string[] = [];
 let chatTurn = 0;
+let action: "generate_image" | "edit_image" | "generate_gif" = "generate_image";
+let prompt = "";
 const mock = createServer(async (req, res) => {
   let body = "";
   for await (const chunk of req) body += chunk;
@@ -44,15 +46,23 @@ const mock = createServer(async (req, res) => {
     return;
   }
   chatTurn++;
-  if (chatTurn === 1) res.end(anthropicToolResponse("media_catalog", {}));
-  else if (chatTurn === 2) {
-    if (!body.includes("local-image")) observed.push("catalog-missing");
-    res.end(anthropicToolResponse("generate_image", { prompt: "绘制红色矩形", modelRef: "local-image" })
-      .replaceAll("toolu_fixture", "toolu_generate"));
-  } else {
-    if (!body.includes("succeeded")) observed.push("result-missing");
-    res.end(anthropicTextResponse("已生成红色矩形"));
+  const reply = (name: string, input: object) => res.end(anthropicToolResponse(name, input)
+    .replaceAll("toolu_fixture", "toolu_" + chatTurn));
+  if (chatTurn % 3 === 1) return reply("media_catalog", {});
+  if (chatTurn % 3 === 2) {
+    const content = data.messages.at(-1).content[0].content;
+    const catalog = JSON.parse(typeof content === "string" ? content : content[0].text);
+    const modelRef = catalog.models.find((model: { modelId: string }) => model.modelId === "local-image")?.modelRef;
+    if (!modelRef) observed.push("catalog-missing");
+    if (action === "generate_image") return reply(action, { modelRef, prompt });
+    if (action === "edit_image") return reply(action, { modelRef, prompt, assetId: catalog.assets[0].assetId });
+    return reply(action, { loop: 0, frames: [
+      { assetId: catalog.assets[1].assetId, durationMs: 180 },
+      { assetId: catalog.assets[0].assetId, durationMs: 230 },
+    ] });
   }
+  if (!body.includes("succeeded") && !body.includes("取消")) observed.push("result-missing");
+  res.end(anthropicTextResponse("处理结束 " + chatTurn));
 }).listen(0, "127.0.0.1");
 if (!mock.listening) await once(mock, "listening");
 const address = mock.address();
@@ -91,6 +101,25 @@ const shot = async (page: Page, name: string) => {
   assert.equal(await panel.evaluate(el => el.scrollWidth > el.clientWidth + 1
     || Array.from(el.querySelectorAll(".media-body")).some(body => body.scrollWidth > body.clientWidth + 1)), false);
 };
+async function ask(page: Page, name: typeof action, text: string) {
+  action = name;
+  prompt = text;
+  await page.keyboard.press("Escape");
+  await page.locator(".media-dialog").waitFor({ state: "hidden" });
+  if (!chatTurn) await page.locator(".media-trigger:focus").waitFor();
+  const message = page.getByRole("textbox", { name: "发送消息" });
+  await message.fill(text);
+  await message.press("Enter");
+}
+async function gifFromChat(page: Page) {
+  const expected = chatTurn + 3;
+  await ask(page, "generate_gif", "按先后顺序把两张图片制成 GIF，每帧分别显示 180 和 230 毫秒");
+  await page.locator(".conversation").getByText("处理结束 " + expected, { exact: true }).waitFor();
+  await page.locator(".media-trigger").click();
+  const gif = page.locator(".media-job").first();
+  await gif.getByText(/2 帧 · 410 毫秒/).waitFor();
+  return gif;
+}
 try {
   await client.listen();
   console.log("Media verification artifacts", evidence);
@@ -98,6 +127,9 @@ try {
   const dialog = page.locator(".media-dialog");
   const button = (name: string) => dialog.getByRole("button", { name, exact: true }).first();
   const field = (name: string) => dialog.getByRole("textbox", { name, exact: true });
+  await dialog.getByText(/暂无记录/).waitFor();
+  assert.equal(await button("创作").count(), 0);
+  assert.equal(await field("画面描述").count(), 0);
   await button("图片模型").click();
   await button("添加模型").click();
   await field("显示名称").fill("本机模拟图片");
@@ -107,12 +139,7 @@ try {
   await button("保存图片模型").click();
   await dialog.getByText("本机模拟图片", { exact: true }).waitFor();
   await shot(page, "models");
-  await page.keyboard.press("Escape");
-  await dialog.waitFor({ state: "hidden" });
-  assert.ok(await page.locator(".media-trigger").evaluate(button => button === document.activeElement));
-  const message = page.getByRole("textbox", { name: "发送消息" });
-  await message.fill("请生成一个红色矩形");
-  await message.press("Enter");
+  await ask(page, "generate_image", "请生成一个红色矩形");
   await button("确认发送").waitFor();
   assert.equal(chatTurn, 2);
   assert.deepEqual(observed, []);
@@ -121,28 +148,16 @@ try {
   await dialog.locator(".media-result img").first().waitFor();
   await shot(page, "generated");
   assert.deepEqual(observed, ["image"]);
-  await button("创作").click();
-  await button("编辑图片").click();
-  await field("修改要求").fill("将红色改为蓝色");
-  await dialog.getByRole("button", { name: /^选择参考图/ }).first().click();
-  await button("检查发送内容").click();
+  await page.locator(".conversation").getByText("处理结束 3", { exact: true }).waitFor();
+  await ask(page, "edit_image", "将红色改为蓝色");
   await button("确认发送").waitFor();
   await shot(page, "edit-review");
   assert.deepEqual(observed, ["image"]);
   await button("确认发送").click();
   await dialog.locator('.media-job[data-status="succeeded"] .media-result img').nth(1).waitFor();
   assert.deepEqual(observed, ["image", "edit"]);
-  await button("创作").click();
-  await button("制作 GIF").click();
-  const frames = dialog.getByRole("button", { name: /^添加帧 / });
-  await frames.nth(0).click();
-  await frames.nth(1).click();
-  await dialog.getByRole("spinbutton", { name: "第 1 帧时长（毫秒）" }).fill("180");
-  await dialog.getByRole("spinbutton", { name: "第 2 帧时长（毫秒）" }).fill("230");
-  await shot(page, "frames");
-  await button("合成 GIF").click();
-  const gif = dialog.locator(".media-job").first();
-  await gif.getByText(/2 帧 · 410 毫秒/).waitFor();
+  await page.locator(".conversation").getByText("处理结束 6", { exact: true }).waitFor();
+  const gif = await gifFromChat(page);
   const first = await gif.locator("img").screenshot();
   const deadline = Date.now() + 6000;
   let animated = false;
@@ -163,23 +178,21 @@ try {
   const narrow = await visit(true);
   await narrow.setViewportSize({ width: 390, height: 760 });
   const panel = narrow.locator(".media-dialog");
-  await panel.getByRole("button", { name: "制作 GIF" }).click();
+  await panel.getByRole("button", { name: "本会话素材" }).click();
   assert.equal(await panel.locator(".media-tile").count(), 0);
   await panel.locator('input[type="file"]').setInputFiles([
     { name: "a.png", mimeType: "image/png", buffer: red }, { name: "b.png", mimeType: "image/png", buffer: blue },
   ]);
-  await panel.locator(".media-frame").nth(1).waitFor();
+  await panel.locator(".media-tile").nth(1).waitFor();
   await shot(narrow, "dark-narrow");
-  await panel.getByRole("button", { name: "合成 GIF" }).click();
-  await panel.getByText(/2 帧 · 800 毫秒/).waitFor();
-  await panel.getByRole("button", { name: "创作" }).click();
-  await panel.getByRole("textbox", { name: "画面描述" }).fill("取消这次生成");
-  await panel.getByRole("button", { name: "检查发送内容" }).click();
+  await gifFromChat(narrow);
+  await ask(narrow, "generate_image", "请画一个黄色矩形");
   await panel.getByRole("button", { name: "取消", exact: true }).click();
   await panel.getByText("已取消", { exact: true }).waitFor();
   await panel.getByText("未向图片服务发送请求。", { exact: true }).waitFor();
   assert.deepEqual(observed, ["image", "edit"]);
-  assert.equal(chatTurn, 3);
+  await narrow.locator(".conversation").getByText("处理结束 15", { exact: true }).waitFor();
+  assert.equal(chatTurn, 15);
   assert.deepEqual(errors, []);
   writeFileSync(join(evidence, "result.json"), JSON.stringify({ chatTurn, observed, animated, delay: metadata.delay, errors }, null, 2));
   console.log("Passed media browser flow", { chatTurn, observed, animated, delay: metadata.delay });

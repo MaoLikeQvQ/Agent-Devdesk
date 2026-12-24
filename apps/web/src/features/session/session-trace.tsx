@@ -5,7 +5,7 @@ import { DiffLink, EditWorkspace, TaskWorkspace } from './task-changes'
 import { copy, toolLabel } from '../../shared/i18n/zh-CN'
 import { traceCopy as t } from './trace-zh-CN'
 import { ActivityDisclosure } from './activity-disclosure'
-import { CommandProgress, CommandTrace, useTraceDisclosure } from './command-trace'
+import { CommandProgress, CommandTrace, usePlanAttempts, useTraceDisclosure } from './command-trace'
 import { fileToolTarget, summarizeTools, traceGroups } from './trace-groups'
 import './session-trace.css'
 
@@ -69,8 +69,9 @@ function ToolGroup({ items, outputs }: { items: ToolTrace[]; outputs?: Map<strin
   const trigger = <>
     <Icon size={14} aria-hidden />
     <span className="trace-target" title={title} data-status={summary.commandsOnly && summary.running ? 'running' : undefined}>{title}</span>
-    {summary.failed && <span data-status="failed">{t.status.failed}</span>}
-    {summary.cancelled && <span data-status="cancelled">{t.status.cancelled}</span>}
+    {summary.outcome && <span className="trace-outcome" data-failed={summary.failed || undefined}>
+      {summary.outcome}
+    </span>}
     {summary.running && !summary.commandsOnly && <span data-status="running">{t.status.running}</span>}
   </>
   const active = items.find(item => item.status === 'running' && item.hasLocalCommand)
@@ -119,9 +120,11 @@ function ToolDetail({ item }: { item: ToolTrace }) {
 export function SessionActivity({ entries, live, outputs }: {
   entries: SessionTrace[]; live: boolean; outputs?: Map<string, string>
 }) {
-  if (!entries.length) return null
+  const attempts = usePlanAttempts()
+  const visible = attempts?.size ? entries.filter(entry => !attempts.has(entry.id)) : entries
+  if (!visible.length) return null
   return <div className="session-trace">
-    {traceGroups(entries, live).map(group => group.kind === 'compaction'
+    {traceGroups(visible, live).map(group => group.kind === 'compaction'
       ? <Compression key={group.id} item={group} />
       : group.items.length === 1 ? <ToolRecord key={group.id} item={group.items[0]} outputs={outputs} />
       : <ToolGroup key={group.id} items={group.items} outputs={outputs} />)}

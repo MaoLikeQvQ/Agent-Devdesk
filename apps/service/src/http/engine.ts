@@ -210,7 +210,8 @@ export function registerProjectEngine(
     const repository = await verifyProjectRepository(path, repositoryGit, AbortSignal.timeout(10000));
     if (repository.root !== path) throw new AppError(409, "PROJECT_BINDING_CHANGED", "项目目录已变化");
     const config = serverConfig(path, data, 0);
-    const excluded = [repository.gitDir, ...store.tasks(id).flatMap(task => task.worktree ? [task.worktree] : [])];
+    const excluded = [repository.gitDir, ...store.tasks(id).flatMap(task =>
+      task.workspaceMode !== "shared" && task.worktree ? [task.worktree] : [])];
     if (operation === "search") {
       const { q } = z.strictObject({ q: z.string().max(256) }).parse(request.query);
       return searchProjectFiles(config, q, excluded);

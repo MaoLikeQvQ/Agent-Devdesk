@@ -67,8 +67,18 @@ test('the summary retains simultaneous failure, interruption and activity across
   entries[1].status = 'cancelled'
   entries[2].status = 'running'
   const summary = summarizeTools(entries)
+  assert.equal(summary.outcome, '1 项失败，1 项中断')
   assert.equal(summary.failed, true)
   assert.equal(summary.cancelled, true)
   assert.equal(summary.running, true)
   assert.equal(summarizeTools([entries[0], entries[2]]).title, '正在执行 2 条命令')
+})
+
+test('command groups count failed and interrupted commands separately', () => {
+  const entries = tools('bash', 'bash', 'run_check', 'run_check', 'run_check')
+  assert.equal(summarizeTools(entries).outcome, '')
+  entries[0].exitCode = 1
+  entries[1].status = 'failed'
+  entries[4].status = 'cancelled'
+  assert.equal(summarizeTools(entries).outcome, '2 条失败，1 条中断')
 })

@@ -35,7 +35,7 @@ function mimeType(name: string, bytes: Buffer) {
 }
 
 export async function registeredFile(task: Task, codeSha: string, path: string, signal?: AbortSignal) {
-  if (!task.worktree || !hash.test(codeSha) || /[\\\x00-\x1f]/.test(path) ||
+  if (task.workspaceMode === 'shared' || !task.worktree || !hash.test(codeSha) || /[\\\x00-\x1f]/.test(path) ||
       path.split('/').some(part => !part || part === '.' || part === '..')) throw unavailable()
   const entry = await git(task.worktree, ['--no-replace-objects', '--literal-pathspecs', 'ls-tree', '-z', codeSha, '--', path], signal)
   const match = /^100(?:644|755) blob ([a-f0-9]{40,64})\t([^\0]+)\0$/.exec(entry)

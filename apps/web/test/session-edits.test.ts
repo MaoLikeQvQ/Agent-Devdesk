@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { EditRun } from '@agent-devdesk/contracts/engine/session-edits.js'
 import { createEngineApi } from '../src/engine/index'
-import { editTimeline } from '../src/features/session/edit-timeline'
+import { discussionFeedback, editTimeline } from '../src/features/session/edit-timeline'
 
 test('workspace and runtime edits preserve session scope, exact paths and approval ids', async () => {
   const calls: { path: string; init: RequestInit }[] = []
@@ -101,4 +101,27 @@ test('an interrupted check without an exit receipt offers to continue checking a
   const edit = { ...reply, activity: { trace: [trace, { ...trace, id: 'edit', name: 'edit' }] } }
   assert.equal(editTimeline([user, edit], [run]).checkOnly, false)
   assert.equal(editTimeline([user, edit], [run]).groups.size, 1)
+})
+
+test('only a plain stop is neutral, timeouts and other failures keep the reason', () => {
+  assert.deepEqual(discussionFeedback('已停止'), { stopped: true, error: undefined })
+  for (const error of ['会话连续 10 分钟没有进展，已停止', '连接失败', undefined])
+    assert.deepEqual(discussionFeedback(error), { stopped: false, error })
+})
+
+test('only a visible stop on the current turn replaces its stop notice', () => {
+  const user = { id: 'u', role: 'user' }
+  const reply = { id: 'a', role: 'assistant' }
+  const trace = { id: 'cmd', kind: 'tool', name: 'run_check', status: 'cancelled' } as const
+  const inline = { ...reply, activity: { trace: [{ ...trace, textOffset: 3 }] } }
+  const hidden = { ...reply, activity: { trace: [trace] } }
+  const runtime = { ...reply, replyActivity: { events: [{ trace, afterMessageId: reply.id }] } }
+  const run: EditRun = { id: 'r', messageId: 'u', status: 'stopped', files: [], startedAt: '1', checks: [] }
+  assert.equal(editTimeline([user, hidden], [run]).stopShown, false)
+  assert.equal(editTimeline([user, hidden], [{ ...run, files: [{ path: 'a.ts' }] }]).stopShown, true)
+  const paused = { ...reply, replyActivity: { status: 'paused', events: [{ trace }] } }
+  for (const row of [inline, runtime, paused]) {
+    assert.equal(editTimeline([user, row], [run]).stopShown, true)
+    assert.equal(editTimeline([user, row, { ...user, id: 'u2' }], [run]).stopShown, false)
+  }
 })

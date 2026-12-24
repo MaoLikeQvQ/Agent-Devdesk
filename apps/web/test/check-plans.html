@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>共享检查 · 会话交互回归</title>
+<output id="result">核对中</output>
+<main id="sample"></main>
+<script type="module">
+  // Vite fixture: exercise the actual hooks, Radix buttons and disclosures with
+  // private in-page responses. Never send a message or run a project command.
+  import { createElement as h } from 'react'
+  import { createRoot } from 'react-dom/client'
+  import { Theme } from '@radix-ui/themes'
+  import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+  import { api } from '../src/shared/api/client.ts'
+  import { useSessionEdits } from '../src/features/session/session-edits.tsx'
+  import { CommandWorkspace } from '../src/features/session/command-trace.tsx'
+  import { SessionActivity } from '../src/features/session/session-trace.tsx'
+  import '../src/styles/index.css'
+
+  const params = new URLSearchParams(location.search)
+  const appearance = params.has('dark') ? 'dark' : 'light'
+  document.documentElement.dataset.theme = appearance
+  const sample = document.querySelector('#sample')
+  const result = document.querySelector('#result')
+  if (params.has('narrow')) sample.style.maxWidth = '300px'
+  const root = createRoot(sample)
+  const cache = new QueryClient()
+  const project = api.engine.project({ id: 'project', status: 'running', runtimeId: 'runtime' })
+  const messages = [{ id: 'request', role: 'user' }]
+  const trace = { id: 'attempt1', kind: 'tool', name: 'run_check', status: 'failed', hasLocalCommand: true }
+  function Session({ engine }) {
+    const owner = { id: 'session', project: engine ? project : undefined }
+    const edits = useSessionEdits({ sessionId: owner.id, project: owner.project, projectId: 'project', enabled: true,
+      messages, busy: false, blocked: false, send: () => { throw Error('计划操作不可发消息') } })
+    return h(CommandWorkspace, { ...owner, planAttempts: edits.planAttempts },
+      edits.history.get('request')?.changes, edits.approval,
+      h(SessionActivity, { entries: [trace, { ...trace, id: 'old' }], live: false }))
+  }
+  const assert = (ok, message) => { if (!ok) throw Error(message) }
+  async function until(predicate, message) {
+    const end = performance.now() + 4000
+    while (!predicate()) {
+      assert(performance.now() < end, message)
+      await new Promise(resolve => requestAnimationFrame(resolve))
+    }
+  }
+  const button = label => [...sample.querySelectorAll('button')].find(node => node.innerText.trim() === label && node.getClientRects().length)
+  const click = async label => {
+    await until(() => button(label) && !button(label).disabled, '缺少可用控件：' + label)
+    button(label).click()
+  }
+  const visible = text => sample.innerText.includes(text)
+  async function verify(engine) {
+    const base = (engine ? '/api/v2/projects/project' : '/api') + '/sessions/session/'
+    const calls = [], details = []
+    const plan = { id: 'plan', version: 1, messageId: 'request', intent: 'active', createdAt: Date.now(),
+      steps: [
+        { key: 'B', kind: 'test', state: 'approval', dependsOn: [], attempts: [], retryable: false },
+        { key: 'C', kind: 'build', state: 'notRun', dependsOn: ['B'], reason: 'dependency', attempts: [], retryable: false },
+      ], report: { completed: 0, total: 2, passed: false, counts: { approval: 1, notRun: 1 } } }
+    window.fetch = async (url, init) => {
+      const path = new URL(url, location.href).pathname
+      if (path === base + 'edits') return Response.json({ mode: 'ask', workspaceMode: 'shared', runs: [], files: [] })
+      if (path === base + 'commands/attempt1') {
+        details.push(path)
+        return Response.json({ command: 'fixture', output: 'LOCAL_ONLY', truncated: true })
+      }
+      assert(path === base + 'edits/plans', '错误归属或非计划请求：' + path)
+      if (init.method === 'POST') {
+        const body = JSON.parse(init.body)
+        calls.push(body)
+        assert(body.planId === plan.id && body.version === plan.version && body.operationId, '控制作用域或版本错误')
+        plan.version++
+        if (body.action === 'pause') plan.intent = 'paused'
+        if (body.action === 'resume') plan.intent = 'active'
+        if (body.action === 'approve') {
+          assert(body.step === 'B', '授权步骤错误')
+          Object.assign(plan.steps[0], { state: 'failed', retryable: true, attempts: [{ id: 'attempt1', sequence: 1,
+            state: 'failed', validity: 'valid', timeoutMs: 60000, startedAt: 1000, endedAt: 4000, exitCode: 1 }] })
+          plan.report = { ...plan.report, completed: 1, counts: { failed: 1, notRun: 1 } }
+        }
+        if (body.action === 'retry') {
+          assert(body.step === 'B', '重试步骤错误')
+          Object.assign(plan.steps[0], { state: 'running', retryable: false })
+          plan.steps[0].attempts.push({ id: 'attempt2', sequence: 2, state: 'running', validity: 'unknown', timeoutMs: 60000, startedAt: Date.now() })
+          plan.report = { ...plan.report, completed: 0, counts: { running: 1, notRun: 1 } }
+        }
+        if (body.action === 'stop') {
+          plan.intent = 'stopped'
+          plan.steps[0].state = 'stopped'
+          Object.assign(plan.steps[0].attempts[1], { state: 'stopped', endedAt: Date.now() })
+          plan.steps[1].reason = 'stopped'
+          plan.report = { ...plan.report, completed: 1, counts: { stopped: 1, notRun: 1 } }
+        }
+      }
+      return Response.json([plan])
+    }
+    root.render(h(QueryClientProvider, { client: cache }, h(Theme, { appearance }, h(Session, { key: String(engine), engine }))))
+    await until(() => visible('等待授权') && visible('前置步骤尚未有效通过'), '未显示审批与依赖原因')
+    assert(!visible('已用') && button('重试 C')?.disabled, '等待授权不得计时或越过依赖')
+    await click('暂停')
+    await until(() => button('继续') && !button('继续').disabled, '等待授权时不能继续')
+    assert(!button('允许本次'), '暂停时仍可审批')
+    const resume = button('继续')
+    resume.click(); resume.click()
+    await click('允许本次')
+    await until(() => visible('已用 3 秒') && visible('依赖：B（失败）'), '历史时间或依赖结果丢失')
+    assert(!details.length && !visible('LOCAL_ONLY'), '折叠时读取了本机详情')
+    assert(sample.querySelectorAll('.session-trace .command-trace').length === 1, '旧命令丢失或计划命令重复')
+    sample.querySelector('.check-plan .command-trace .activity-toggle').click()
+    await until(() => visible('LOCAL_ONLY') && visible('执行标识') && visible('输出过长'), '本机详情缺失')
+    await click('重试 B')
+    await until(() => visible('第 2 次尝试') && visible('运行中'), '重试没有追加历史')
+    await click('停止检查')
+    await until(() => visible('主动停止') && visible('用户已停止检查'), '停止原因缺失')
+    assert(!button('继续') && visible('测试数：未知'), '停止后错误恢复或伪造统计')
+    assert(calls.map(item => item.action).join() === 'pause,resume,approve,retry,stop', '操作重复或缺失')
+    assert(new Set(calls.map(item => item.operationId)).size === calls.length, '复用了操作键')
+  }
+  try {
+    await verify(false)
+    await verify(true)
+    result.value = '通过：工作台与工程 Main'
+  } catch (error) {
+    result.value = '失败：' + error.message
+    throw error
+  }
+</script>
+</html>

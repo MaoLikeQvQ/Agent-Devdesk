@@ -1,11 +1,12 @@
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { AppError } from "../domain/domain.js";
 import { digest } from "./files.js";
 
 // The desktop and project runtimes have separate databases in the same service.
 // Coordinate their writes by canonical filesystem path, never by project ID.
 const writers = new Map<string, WorkspaceWrites>();
+const projects = new Map<string, WorkspaceWrites>();
 function key(root: string, path: string) {
   const target = resolve(root, path);
   return process.platform === "linux" ? target : target.normalize().toLowerCase();
@@ -15,11 +16,32 @@ export class WorkspaceWrites {
   private readonly held = new Set<string>();
   constructor(private root: string, private database: { readonly open: boolean }) {}
 
+  // A formal task owns its project for the entire execution and acceptance
+  // turn. Its own Workers still use the normal per-assignment boundaries.
+  claimProject() {
+    const root = key(this.root, ".");
+    for (const [path, owner] of projects) {
+      if (owner !== this && owner.database.open &&
+        (root === path || root.startsWith(path + sep) || path.startsWith(root + sep))) {
+        throw new AppError(409, "WORKSPACE_BUSY", "已有任务在此项目执行，请稍后继续");
+      }
+    }
+    for (const [path, owner] of writers) {
+      if (owner !== this && owner.database.open && path.startsWith(root + sep))
+        throw new AppError(409, "WORKSPACE_BUSY", "其他会话正在修改项目文件，请等该轮结束后继续");
+    }
+    projects.set(root, this);
+  }
+
   claim(paths: string[]) {
     const keys = paths.map(path => key(this.root, path));
     if (new Set(keys).size !== paths.length)
       throw new AppError(409, "WORKSPACE_OVERLAP", "分工的写入文件有重叠，请调整范围后再派发");
     for (const target of keys) {
+      for (const [root, active] of projects) {
+        if (active !== this && active.database.open && (target === root || target.startsWith(root + sep)))
+          throw new AppError(409, "WORKSPACE_BUSY", "正式任务正在修改或验证此项目，请等任务结束后重读文件");
+      }
       const owner = writers.get(target);
       if (owner && owner !== this && owner.database.open)
         throw new AppError(409, "WORKSPACE_BUSY", "文件正由其他会话修改，请等该轮结束后重读最新内容");
@@ -31,6 +53,8 @@ export class WorkspaceWrites {
   }
 
   release() {
+    const root = key(this.root, ".");
+    if (projects.get(root) === this) projects.delete(root);
     for (const target of this.held) if (writers.get(target) === this) writers.delete(target);
     this.held.clear();
   }

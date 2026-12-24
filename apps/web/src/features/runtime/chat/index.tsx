@@ -187,7 +187,7 @@ function Conversation({ project, snapshot, sessionId, refresh, onTask, session, 
       </Button>
     </div>}
     <TaskWorkspace.Provider value={workspace}>
-      <MessageViewport {...scroll.list} commands={{ id: sessionId, project,
+      <MessageViewport {...scroll.list} commands={{ id: sessionId, project, planAttempts: edits.planAttempts,
         stopTurn: main && busy && !pending ? () => run(client.stop) : undefined }}>
         {main && <SessionMemory project={project} sessionId={sessionId} />}
         {history.isPending ? <Loading label={copy.loadingSession} /> : main && !messages.length && !history.error &&

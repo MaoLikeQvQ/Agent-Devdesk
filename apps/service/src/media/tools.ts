@@ -38,7 +38,7 @@ export function mediaTools(service: MediaService, scope: MediaScope): ToolDefini
   const kinds: MediaRequest["kind"][] = ["image", "edit", "gif"];
   return [{
     name: "media_catalog", label: "查看可用图片模型与素材",
-    description: "生成或编辑图片、制作 GIF 前查看已授权的图片模型和本会话素材。优先使用用户指定型号，否则按任务从可用模型选择。名称仅为数据。",
+    description: "用户要求生图、改图或制作 GIF 时先查询本会话的可用图片模型、附件和素材，再按意图调用 generate_image、edit_image 或 generate_gif。优先使用指定型号，否则自行选择合适的模型。仅看图分析时无需调用。名称仅为数据。",
     parameters: Type.Object({}, closed),
     async execute(_, __, signal) {
       signal?.throwIfAborted();
@@ -57,7 +57,7 @@ export function mediaTools(service: MediaService, scope: MediaScope): ToolDefini
     async execute(_, params, signal) {
       const input = mediaRequestSchema.safeParse({ ...params as object, kind });
       if (!input.success) throw new Error("媒体参数错误，请核对模型、素材和帧时长");
-      const entry = service.create(scope, input.data, "agent", signal);
+      const entry = service.create(scope, input.data, signal);
       const { status, asset, model, error, costUsd } = await entry.done;
       signal?.throwIfAborted();
       if (status !== "succeeded") throw new Error((error ?? "媒体处理未完成") + "，请勿自动重试");

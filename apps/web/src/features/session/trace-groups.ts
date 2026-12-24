@@ -39,19 +39,19 @@ export function toolStatus(item: ToolTrace) {
 
 export function summarizeTools(items: ToolTrace[]) {
   const counts = new Map<ReturnType<typeof category>, number>()
-  const statuses = new Set<ToolTrace['status']>()
+  const statuses = { running: 0, completed: 0, failed: 0, cancelled: 0 }
   const paths = new Set<string>()
   let knownEdits = true
   for (const item of items) {
     const kind = category(item.name)
     counts.set(kind, (counts.get(kind) ?? 0) + 1)
-    statuses.add(toolStatus(item))
+    statuses[toolStatus(item)]++
     if (kind === 'edit') {
       if (item.path && item.status === 'completed') paths.add(item.path)
       else knownEdits = false
     }
   }
-  const running = statuses.has('running')
+  const running = statuses.running > 0
   const commandsOnly = counts.size === 1 && counts.has('command')
   const parts: string[] = []
   for (const [kind, count] of counts) {
@@ -65,7 +65,8 @@ export function summarizeTools(items: ToolTrace[]) {
   }
   return {
     title: parts.join(' · '), hasEdits: counts.has('edit'), commandsOnly,
-    running, failed: statuses.has('failed'), cancelled: statuses.has('cancelled'),
+    running, failed: statuses.failed > 0, cancelled: statuses.cancelled > 0,
+    outcome: t.toolOutcome(statuses.failed, statuses.cancelled, commandsOnly),
   }
 }
 

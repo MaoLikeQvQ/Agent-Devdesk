@@ -23,7 +23,7 @@ export const sessionDiffKey = (id: string, project?: EngineProject) =>
   ['session-diff', project?.id, project?.runtimeId, id]
 
 function diffContext(source: DiffSource) {
-  if ('task' in source) return copy.diffContext
+  if ('task' in source) return !source.project && source.task.workspaceMode === 'shared' ? copy.sharedDiff : copy.diffContext
   return source.runId ? editCopy.runDiff : editCopy.sessionDiff
 }
 
@@ -123,7 +123,7 @@ function VisibleChanges(workspace: Workspace) {
   const active = project ? task.status === 'running' || task.status === 'pausing' : activeStatuses.includes(task.status)
   const query = useQuery({
     queryKey: project ? ['engine-changes', project.id, project.runtimeId, task.id, task.goalRevision, task.baseSha, task.status]
-      : ['changes', task.id, task.goalVersion, task.status, task.baseSha],
+      : ['changes', task.id, task.goalVersion, task.status, task.baseSha, task.worktree],
     queryFn: ({ signal }) => project ? project.task(task.id).changes(signal) : api.changes(task.id, signal),
     enabled: visible,
     refetchInterval: active && visible ? 5000 : false,

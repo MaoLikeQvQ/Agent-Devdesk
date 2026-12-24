@@ -74,6 +74,10 @@ flowchart TD
 
 停止 Main 会终止当前调用及当轮调查，已生成的公开正文可保留。停止任务会话可能转入暂停流程，待审中的审查请求也可单独取消。要再查任务与分工状态才知道是否停完。
 
+工作台把停止提示留在对应的会话记录里，折叠的执行记录会分别统计失败和中断数量。例如 5 条命令中有 1 条失败、1 条中断时，展开可查看每条命令的结果。普通停止不会在输入框上方重复报警，超时和服务错误仍显示具体原因。
+
+[会话时间线](../../../apps/web/src/features/session/edit-timeline.ts)用最后一条用户消息关联执行记录。共享工作区只进行过检查时可点击「继续检查」，涉及修改时显示「继续修改」。这会在原会话发送一条跟进请求，已停止的进程不会自行恢复。需要转为隔离任务时，使用继续按钮旁的「更多会话操作」并确认。
+
 代码见[原工作台排队](../../../apps/service/src/workflow/discussions.ts)、[回复分段](../../../apps/web/src/features/runtime/chat/reply-timeline.ts)和[会话手册](../modules/runtime/sessions.md)。
 
 ## 2.4 Git 工程 Main 如何并行调查
@@ -126,3 +130,9 @@ flowchart TD
 复查入口包括[工程聊天](../../../apps/service/tests/chat.test.ts)、[回复活动](../../../apps/service/tests/reply-activity.test.ts)、[调查工具](../../../apps/service/tests/investigation.test.ts)、[未分组会话](../../../apps/service/test/ungrouped-sessions.test.ts)和[原工作台增量](../../../apps/web/test/main-stream.test.ts)。
 
 [← 上一章](01-startup.md) · [总览](README.md) · [下一章 · 共享开发与原工作台任务 →](03-development.md)
+
+## 主会话的正式提案
+
+拟提案时记录会话的工作区模式。共享模式在临时目录编写草稿，只读查看原项目。用户确认实施后，服务将审阅过的提案写入当前项目，按任务顺序执行和验收。工作区快照覆盖暂存区及 Git 可见的本地改动，任务差异只展示提案和受管文件写入。通过验收后保留本地修改，不自动提交、归档或合入。
+
+隔离模式及没有模式记录的旧提案沿用独立工作树。失败或中断的单项隔离提案只有在尚未实施、原规划完整且基线未变时才能迁回共享。迁移保留旧目录和历史，生成新修订，需重新确认实施。

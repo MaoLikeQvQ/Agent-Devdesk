@@ -4,9 +4,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.command-trace > .activity-toggle[aria-expanded=false]:not(:hover, :focus-visible) > .activity-chevron {
-  opacity: 0;
-}
+.command-trace > .activity-toggle > .activity-chevron { color: var(--muted); }
 .command-panel {
   margin-block: 6px;
   padding: 6px 9px;

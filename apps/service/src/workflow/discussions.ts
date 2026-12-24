@@ -1,3 +1,4 @@
+import { WorkspaceWrites } from "../workspace/shared-workspace.js";
 import { discussionTimeout } from "./discussion-timeout.js";
 import { publicMainTool } from "../activity-trace.js";
 import { updateMainTrace } from "@agent-devdesk/contracts/engine/trace.js";
@@ -25,6 +26,7 @@ import { AppError, errorMessage, now } from "../domain/domain.js";
 import type { Store } from "../storage/store.js";
 import { git, openSpec } from "../workspace/commands.js";
 import { SessionEditing } from "../workspace/session-edits.js";
+import { explicitGraph } from "../workspace/check-graph.js";
 import { workspaceWorkerTools } from "../engine/workspace-workers.js";
 import { proposalFiles, readText, within } from "../workspace/files.js";
 import { resolveRoleModel, resolveRoleRun } from "./role-run.js";
@@ -33,6 +35,7 @@ import type { CompactionReceipt } from "@agent-devdesk/contracts/engine/session-
 import { collectMainSessionStats } from "../agent/session-stats.js";
 import { assertPlanningFiles, assertProposal, proposalHash, readProgress } from "./proposals.js";
 import { targetHead } from "./delivery.js";
+import { SharedProposals } from "./shared-proposal.js";
 
 type Checks = Pick<Task, "testCommand" | "previewCommand" | "browserSteps">;
 type Job = { kind: NonNullable<MainDetail["busy"]>; activity: MainActivity; controller: AbortController; done: Promise<void> };
@@ -144,7 +147,8 @@ export class Discussions {
     this.edits = new SessionEditing(store.db, [data], id => {
       const session = store.session(id);
       if (session.target !== "main" || !session.projectId) throw new AppError(403, "PROJECT_MAIN_REQUIRED", "仅项目主会话可直接修改文件");
-      return { root: store.project(session.projectId).path, archived: session.archived, busy: this.jobs.has(id) };
+      return { root: store.project(session.projectId).path, archived: session.archived, busy: this.jobs.has(id),
+        project: "workspace:" + session.projectId, grants: store.roles(session.projectId).find(r => r.id === "main")?.tools };
     }, store.localCommands);
   }
 
@@ -174,7 +178,10 @@ export class Discussions {
     for (const job of jobs) job.controller.abort();
     return Promise.allSettled([...jobs.map(job => job.done), this.browsers.shutdown()]);
   }
-  cancel(id: string) { this.jobs.get(id)?.controller.abort(); }
+  cancel(id: string) {
+    this.edits.stopChecks(id);
+    this.jobs.get(id)?.controller.abort();
+  }
   private idle(id: string) {
     if (this.closing || this.jobs.has(id)) throw new AppError(409, "DISCUSSION_BUSY", "当前会话正在处理请求");
     return this.store.mainDetail(id);
@@ -313,6 +320,15 @@ export class Discussions {
     if (!queueId && this.store.queued(id).length) throw new AppError(409, "QUEUE_PENDING", "请先继续或移除待发消息");
     if (session.target !== "main") throw changed();
     const project = session.projectId === null ? null : this.store.project(session.projectId);
+    const steps = !queueId && !files.length && !references?.length && explicitGraph(text);
+    if (steps) {
+      if (!project || session.archived || previous) throw changed();
+      this.store.db.transaction(() => {
+        const saved = this.store.chat(id, "user", text);
+        this.edits.plans.accept(id, saved.id, { steps });
+      })();
+      return this.detail(id);
+    }
     const fileContext = discussionFiles(this.store, id, text, references);
     const mainActor = project ? this.mainActor(id, text, references) : this.ungroupedActor(id, text, session.preferences);
     const learning = this.store.workspaceMemory?.(session.projectId)?.knowledge?.learning;
@@ -415,6 +431,7 @@ export class Discussions {
     const { projectId } = session;
     if (!projectId || !scope || scope.id !== scopeId || proposal?.id !== draftId || proposal?.baseSha) throw changed();
     const mainActor = this.mainActor(id, goalOf(scope));
+    const workspaceMode = this.edits.state(id).workspaceMode ?? "shared";
     const prototype = prototypeContext(this.store, id);
     this.store.setDiscussion(id, { scope, proposal });
     return this.launch(id, "plan", async (signal, activity, progress) => {
@@ -432,12 +449,20 @@ export class Discussions {
       const proposalId = randomUUID();
       const draft = join(this.data, "sessions", id, "draft-" + proposalId);
       mkdirSync(dirname(draft), { recursive: true, mode: 0o700 });
-      // A detached checkout keeps proposal generation off the user's branch. Only the reviewed files survive.
-      if (base) await git(project.path, ["worktree", "add", "--detach", draft, base.sha], signal);
+      const detached = base && workspaceMode === "isolated";
+      if (base && detached) await git(project.path, ["worktree", "add", "--detach", draft, base.sha], signal);
       else mkdirSync(draft, { mode: 0o700 });
       let next: SessionProposal;
       try {
         const cwd = realpathSync(draft);
+        if (base && !detached) {
+          for (const config of ["openspec/config.yaml", "openspec/config.yml"]) {
+            if (!existsSync(join(project.path, config))) continue;
+            mkdirSync(join(cwd, "openspec"));
+            writeFileSync(join(cwd, config), readText(project.path, config).content, { flag: "wx" });
+            break;
+          }
+        }
         await prepareSpec(cwd, signal);
         const context = this.store.attachmentContext(messages.slice(-30));
         const generate = async (item?: PlanItem): Promise<TaskDraft> => {
@@ -450,13 +475,13 @@ export class Discussions {
           const folder = join(cwd, "openspec", "changes", change);
           const summary = await this.agent({ ...mainActor, cwd, proposalDir: folder, images: context.images, onModelProgress: progress,
             sessionDir: item ? join(mainActor.sessionDir, version) : mainActor.sessionDir,
-            sourceProject: base ? undefined : project.path,
+            sourceProject: detached ? undefined : project.path,
             prompt: planPrompt(part.title, goalOf(part), folder, overview) + planContext(scope, item) + prototype + context.text +
-              (base ? "" : "\n这是仅供审阅的草稿。原项目只读，请用绝对路径查看原文：" + project.path),
+              (detached ? "" : "\n这是仅供审阅的草稿。原项目只读，请用绝对路径查看原文：" + project.path),
           }, signal, trackTools(activity, progress));
           await openSpec(cwd, ["validate", change, "--type", "change", "--strict", "--no-interactive"], signal);
           await readProgress({ worktree: cwd, changeId: change }, signal);
-          return { ...proposalFiles(folder, 1), verification: part.verification ?? "web", id: version, prototypeContext: prototype || undefined,
+          return { ...proposalFiles(folder, 1), workspaceMode, verification: part.verification ?? "web", id: version, prototypeContext: prototype || undefined,
             summary: this.redact(summary), baseSha: base?.sha, targetBranch: base?.branch };
         };
         const tasks = [];
@@ -464,7 +489,7 @@ export class Discussions {
         next = await generate();
         if (tasks.length) next.tasks = tasks;
       } finally {
-        if (base) await git(project.path, ["worktree", "remove", "--force", draft]);
+        if (detached) await git(project.path, ["worktree", "remove", "--force", draft]);
         else await rm(draft, { recursive: true, force: true });
       }
       signal.throwIfAborted();
@@ -483,6 +508,14 @@ export class Discussions {
   confirm(id: string, proposalId: string, checks: Checks, approval?: "auto" | "human") {
     const { scope, proposal, session } = this.idle(id);
     if (!scope || !proposal || proposal.id !== proposalId) throw changed();
+    const workspaceMode = proposal.workspaceMode ?? "isolated";
+    const shared = workspaceMode === "shared";
+    const checkMode = () => {
+      if (proposal.workspaceMode && (this.edits.state(id).workspaceMode ?? "shared") !== workspaceMode)
+        throw new AppError(409, "WORKSPACE_MODE_CHANGED", "工作区模式已改变，请切回提案原模式或重新生成提案");
+    };
+    checkMode();
+    if (shared && approval === "auto") throw new AppError(409, "SHARED_APPROVAL", "共享实施不支持自动合入");
     if (!proposal.targetBranch || !proposal.baseSha) {
       throw new AppError(409, "PROJECT_GIT_REQUIRED", "此草稿仅供审阅。执行任务需要在项目根目录准备 Git 分支和初始提交，再重新拟提案");
     }
@@ -498,12 +531,12 @@ export class Discussions {
     const createdAt = now();
     const entries: { task: Task; draft: TaskDraft }[] = [];
     const addTask = (draft: TaskDraft, item?: PlanItem) => {
-      if (draft.baseSha !== proposal.baseSha || draft.targetBranch !== proposal.targetBranch) throw changed();
+      if (draft.baseSha !== proposal.baseSha || draft.targetBranch !== proposal.targetBranch || draft.workspaceMode !== proposal.workspaceMode) throw changed();
       const part = item ?? scope;
       const dependsOn = item?.dependsOn ?? scope.tasks?.map(child => child.key) ?? [];
       const goal = goalOf(part) + (item?.independentOutcome ? "\n\n独立交付成果\n" + item.independentOutcome : "");
       const task: Task = {
-        id: draft.id, projectId, prototypeContext: proposal.prototypeContext, title: part.title, goal, originMainSessionId: id,
+        id: draft.id, projectId, workspaceMode, prototypeContext: proposal.prototypeContext, title: part.title, goal, originMainSessionId: id,
         createdAt, updatedAt: createdAt, status: "review", revision: draft.revision, ...(!item && checks),
         verification: draft.verification ?? "web",
         deliveryPolicy: { approval: item ? "human" : approval ?? "human", evidenceRequired: true },
@@ -534,8 +567,16 @@ export class Discussions {
       };
       await checkBase();
       const created: { path: string; ref: string }[] = [];
+      const sharedFiles = new SharedProposals();
+      const reservation = new WorkspaceWrites(project.path, this.store.db);
+      if (shared) reservation.claimProject();
       try {
         for (const { task, draft } of entries) {
+          if (shared) {
+            task.worktree = project.path;
+            await sharedFiles.install(task, draft, signal);
+            continue;
+          }
           const path = join(this.data, "worktrees", task.id);
           const ref = "agent-devdesk/" + task.id;
           mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
@@ -559,10 +600,12 @@ export class Discussions {
         }
         await checkBase();
         signal.throwIfAborted();
+        checkMode();
         this.store.db.transaction(() => {
           if (this.store.mainDetail(id).proposal?.id !== proposal.id) throw changed();
           checkPrototype();
           for (const { task, draft } of entries) {
+            if (shared) assertProposal(task, draft, join(project.path, "openspec", "changes", task.changeId!), true);
             this.store.saveTask(task);
             this.store.saveProposal(task.id, { revision: draft.revision, files: draft.files, baseSha: task.baseSha,
               targetBranch: task.targetBranch, approvedAt: task.plan ? createdAt : undefined });
@@ -572,11 +615,14 @@ export class Discussions {
           this.store.setDiscussion(id, {});
         })();
       } catch (error) {
+        sharedFiles.rollback();
         for (const { path, ref } of created.reverse()) {
           await git(project.path, ["worktree", "remove", "--force", path]);
           await git(project.path, ["update-ref", "-d", "refs/heads/" + ref, proposal.baseSha!]);
         }
         throw error;
+      } finally {
+        reservation.release();
       }
       for (const { task } of entries) {
         this.store.event(task.id, "task.created", "已从主会话创建任务");

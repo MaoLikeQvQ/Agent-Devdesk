@@ -1,11 +1,12 @@
 import { existsSync, realpathSync } from "node:fs";
-import { delimiter, isAbsolute, join } from "node:path";
+import { commandPath, requireCommandPath } from "./command-environment.js";
+import { join } from "node:path";
 import type { FileChange } from "@agent-devdesk/contracts";
 import type { EditMode } from "@agent-devdesk/contracts/engine/session-edits.js";
 import { AppError } from "../domain/domain.js";
 import { findSystemGit } from "../engine/git-executor.js";
 import { sensitive } from "../engine/knowledge-events.js";
-import { run } from "./commands.js";
+import { run, type CommandObserver } from "./commands.js";
 
 function component(path: string) {
   const parts = path.split("/").slice(0, -1);
@@ -38,6 +39,7 @@ export function editApproval(mode: EditMode, path: string) {
 const gitChecks = new Map([
   ["git diff --check", ["diff", "--check", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all"]],
   ["git status --short", ["status", "--short", "--ignore-submodules=all"]],
+  ["git status --short --branch", ["status", "--short", "--branch", "--ignore-submodules=all"]],
 ]);
 const script = /^(?:pnpm (?:run )?|npm run )(?:test(?::[a-z0-9_-]+)?|typecheck|lint|build)$/;
 export function sessionCommand(command: string, mode: EditMode) {
@@ -51,15 +53,29 @@ export function sessionCommand(command: string, mode: EditMode) {
 
 export const sessionCommandTimeout = 30 * 60_000;
 
-export async function checkProject(root: string, command: string, mode: EditMode, signal: AbortSignal, onChunk?: (chunk: string) => void) {
-  const { git, args, label } = sessionCommand(command, mode);
-  const env = {
-    PATH: (process.env.PATH ?? "").split(delimiter).filter(path => isAbsolute(path)).join(delimiter),
+export function needsCommandApproval(mode: EditMode, git: boolean) {
+  return mode === "ask" || (mode === "smart" && !git);
+}
+
+export function checkEnvironment() {
+  return {
+    PATH: commandPath(process.env),
     HOME: process.env.HOME, SystemRoot: process.env.SystemRoot, CI: "1", NO_COLOR: "1",
     GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null",
     GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0",
   };
-  const options = { cwd: root, signal, timeout: sessionCommandTimeout, outputLimit: 8000, env, replaceEnv: true, cleanupGroup: true };
+}
+
+export async function checkProject(root: string, command: string, mode: EditMode, signal: AbortSignal,
+  onChunk?: (chunk: string) => void, attempt?: CommandObserver & { timeoutMs: number }) {
+  // A structured attempt must never select the full-access shell path.
+  if (attempt) mode = "smart";
+  const { git, args, label } = sessionCommand(command, mode);
+  const env = checkEnvironment();
+  // An empty PATH may cause execvp to search the project itself.
+  requireCommandPath(env);
+  const options = { cwd: root, signal, timeout: attempt?.timeoutMs ?? sessionCommandTimeout,
+    outputLimit: 8000, env, replaceEnv: true, cleanupGroup: true };
   let program = command.split(" ")[0];
   if (mode === "full") {
     // A shell is available only after the user selected full access for this
@@ -73,14 +89,14 @@ export async function checkProject(root: string, command: string, mode: EditMode
     program = findSystemGit(env.PATH);
     // Local clean filters can run arbitrary programs even for status/diff.
     const filters = await run(program, ["config", "--get-regexp", "^filter\\..*\\.(clean|process)$"], options);
-    if (filters.code !== 1) throw new AppError(403, "SESSION_GIT_FILTER", "仓库存在自定义过滤器或配置不可用，无法安全执行检查");
+    if (filters.interrupted || filters.code !== 1) throw new AppError(403, "SESSION_GIT_FILTER", "仓库存在自定义过滤器或配置不可用，无法安全执行检查");
     args.unshift("-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false");
   } else {
     const manifest = join(root, "package.json");
     if (!existsSync(manifest) || realpathSync(manifest) !== manifest)
       throw new AppError(409, "SESSION_SCRIPT_ROOT", "当前项目根目录缺少有效 package.json");
   }
-  const result = await run(program, args, { ...options, onChunk });
+  const result = await run(program, args, { ...options, onChunk, observer: attempt, shell: false });
   return receipt(label, result, git);
 }
 

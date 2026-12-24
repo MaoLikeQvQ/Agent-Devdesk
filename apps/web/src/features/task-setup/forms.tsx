@@ -1,7 +1,8 @@
-import { Button, TextField } from '@radix-ui/themes'
+import { Button, TextArea, TextField } from '@radix-ui/themes'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { FolderOpen, Plus, Trash2 } from 'lucide-react'
 import { useState } from 'react'
+import { parseBrowserSteps } from './browser-steps'
 import { api } from '../../shared/api/client'
 import { copy, stepLabel } from '../../shared/i18n/zh-CN'
 import type { BrowserStep, Task, VerificationConfig } from '../../shared/api/types'
@@ -38,7 +39,15 @@ export function normalizeChecks(config: VerificationConfig, commandOnly = false)
   }
 }
 
-export function VerificationFields({ value, change, commandOnly = false }: { commandOnly?: boolean; value: VerificationConfig; change: (value: VerificationConfig) => void }) {
+export function VerificationFields({ value, change, commandOnly = false, onPastePending }: {
+  commandOnly?: boolean
+  value: VerificationConfig
+  change: (value: VerificationConfig) => void
+  onPastePending: (pending: boolean) => void
+}) {
+  const [source, setSource] = useState('')
+  const [error, setError] = useState('')
+  const [applied, setApplied] = useState(0)
   const steps = value.browserSteps ?? []
   const [keys, setKeys] = useState(() => steps.map(() => crypto.randomUUID()))
 
@@ -52,6 +61,29 @@ export function VerificationFields({ value, change, commandOnly = false }: { com
     {!commandOnly && <div className="step-editor">
       <h3>{copy.browserSteps}</h3>
       <p className="muted">{copy.browserStepHelp}</p>
+      <details className="step-paste">
+        <summary>{copy.pasteSteps}</summary>
+        <p className="muted">{copy.pasteStepsHelp}</p>
+        <TextArea rows={4} aria-label={copy.pasteSteps} value={source} spellCheck={false}
+          placeholder={copy.stepsExample} onChange={event => {
+            setSource(event.target.value)
+            onPastePending(!!event.target.value.trim())
+            setError('')
+            setApplied(0)
+          }} />
+        <Button type="button" variant="ghost" className="button button-small" disabled={!source.trim()} onClick={() => {
+          const result = parseBrowserSteps(source)
+          if ('error' in result) return setError(result.error)
+          change({ ...value, browserSteps: result.steps })
+          setKeys(result.steps.map(() => crypto.randomUUID()))
+          setApplied(result.steps.length)
+          setSource('')
+          setError('')
+          onPastePending(false)
+        }}>{copy.replaceSteps}</Button>
+        <ErrorBox error={error} />
+        {!!applied && <p role="status">{copy.pastedSteps(applied)}</p>}
+      </details>
       {steps.map((step, index) => {
         const valueLabel = step.kind === 'goto' ? copy.stepPath : copy.stepValue
         return <div className="step-row" key={keys[index]}>
@@ -80,6 +112,7 @@ export function VerificationForm({ task, close }: { task: Task; close: () => voi
   const client = useQueryClient()
   const commandOnly = task.verification === 'non_application'
   const [checks, setChecks] = useState<VerificationConfig>({ testCommand: task.testCommand, previewCommand: task.previewCommand, browserSteps: task.browserSteps })
+  const [pastePending, setPastePending] = useState(false)
   const [validation, setValidation] = useState('')
   const mutation = useMutation({
     mutationFn: () => api.taskConfig(task, normalizeChecks(checks, commandOnly)),
@@ -91,7 +124,7 @@ export function VerificationForm({ task, close }: { task: Task; close: () => voi
   return <Modal title={copy.checkSetup} onClose={close}>
     <form className="form-stack" onSubmit={(event) => {
       event.preventDefault()
-      if (mutation.isPending) return
+      if (mutation.isPending || pastePending) return
       if (commandOnly && !checks.testCommand?.trim()) return setValidation(copy.testRequired)
       if (!commandOnly && checks.browserSteps?.length && !checks.previewCommand?.trim()) {
         setValidation(copy.previewRequired)
@@ -100,11 +133,12 @@ export function VerificationForm({ task, close }: { task: Task; close: () => voi
       setValidation('')
       mutation.mutate()
     }}>
-      <VerificationFields commandOnly={commandOnly} value={checks} change={setChecks} />
+      <VerificationFields commandOnly={commandOnly} value={checks} change={setChecks} onPastePending={setPastePending} />
+      {pastePending && <p className="muted" role="status">{copy.stepsPending}</p>}
       <ErrorBox error={mutation.error ?? validation} />
       <div className="dialog-actions">
         <Button type="button" variant="ghost" className="button" onClick={close}>{copy.cancel}</Button>
-        <Button type="submit" variant="ghost" className="button button-primary" disabled={mutation.isPending}><LoadingLabel pending={mutation.isPending}>{copy.save}</LoadingLabel></Button>
+        <Button type="submit" variant="ghost" className="button button-primary" disabled={mutation.isPending || pastePending}><LoadingLabel pending={mutation.isPending}>{copy.save}</LoadingLabel></Button>
       </div>
     </form>
   </Modal>

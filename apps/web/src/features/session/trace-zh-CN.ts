@@ -2,7 +2,7 @@ import { compactionLabels } from '@agent-devdesk/contracts/engine/contracts.js'
 import { browserActionLabels } from '@agent-devdesk/contracts/engine/browser.js'
 import type { LocalCommandDetail, ToolTrace } from '@agent-devdesk/contracts/engine/trace.js'
 
-function duration(ms: number) {
+export function duration(ms: number) {
   const seconds = Math.max(0, Math.floor(ms / 1000))
   const minutes = Math.floor(seconds / 60)
   return minutes ? minutes + ' 分' + (seconds % 60 ? ' ' + seconds % 60 + ' 秒' : '') : seconds + ' 秒'
@@ -17,6 +17,10 @@ export function commandProgress(progress: NonNullable<LocalCommandDetail['progre
 
 export const traceCopy = {
   browserAction: browserActionLabels,
+  toolOutcome(failed: number, cancelled: number, commandsOnly: boolean) {
+    const unit = commandsOnly ? ' 条' : ' 项'
+    return [failed && failed + unit + '失败', cancelled && cancelled + unit + '中断'].filter(Boolean).join('，')
+  },
   status: { running: '进行中', completed: '已完成', failed: '失败', cancelled: '已中断' },
   compact: {
     running: compactionLabels.compaction_start + ' · 可能需要一些时间',

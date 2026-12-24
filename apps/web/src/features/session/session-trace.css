@@ -15,9 +15,10 @@
   list-style: none;
 }
 .session-trace-group > .activity-toggle > span:not(.trace-target) { flex: none; }
-.session-trace-group > .activity-toggle[aria-expanded="false"]:not(:hover):not(:focus-visible) > .activity-chevron {
-  opacity: 0;
-}
+.session-trace-group .trace-outcome { font-size: 12px; color: var(--secondary); }
+.session-trace-group .trace-outcome::before { content: '·'; margin-right: 6px; color: var(--muted); }
+.session-trace-group .trace-outcome[data-failed] { color: var(--attention); }
+.session-trace-group .activity-chevron { color: var(--muted); }
 .trace-target {
   white-space: nowrap;
   overflow: hidden;
