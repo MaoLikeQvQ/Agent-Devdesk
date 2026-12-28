@@ -62,7 +62,18 @@
 .turn-stopped { color: var(--secondary); gap: 6px; font-size: 13px; }
 .turn-actions .rt-Button { min-height: 28px; }
 .turn-actions .rt-IconButton { margin: 0; width: 28px; height: 28px; }
-.edit-summary .changed-files + .turn-actions { margin-top: 6px; }
+.session-change-slot { display: contents; }
+.workspace-side-group .session-change-trigger[data-state="open"] { color: var(--ink); background: var(--paper); }
+.radix-themes .session-change-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  width: min(420px, calc(100vw - 24px));
+  padding: 14px;
+  font-size: 13px;
+}
+.session-change-list .changed-files { max-height: min(48vh, 420px); overflow: auto; overscroll-behavior: contain; }
+.session-change-list small[role="status"] { color: var(--secondary); }
 .edit-request {
   padding: 10px 12px;
   background: var(--well);

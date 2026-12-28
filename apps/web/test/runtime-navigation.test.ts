@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { previewFragment } from '../src/features/runtime/prototype/navigation'
-import { newSessionProjectId, sidebarSessions } from '../src/features/workbench/session-navigation'
+import { newSessionProjectId, selectedSidebarRow, sidebarSessions } from '../src/features/workbench/session-navigation'
 import { useUi } from '../src/features/workbench/workbench-state'
 import { readProjectTabs, restoredView, saveLayout, saveProjectTabs } from '../src/features/runtime/views/navigation'
 
@@ -26,6 +26,21 @@ test('new sessions follow the visible workspace, not a retained project selectio
   for (const view of ['skills', 'knowledge', 'requestLogs', 'settings']) {
     assert.equal(newSessionProjectId(view, 'old', 'local', sessions, 'engine-workspace'), null)
   }
+})
+
+test('only the visible project session takes precedence over the matching recent instance', () => {
+  const local = { id: 'same', projectId: 'p' }
+  const active = { ...local, engineProjectId: 'engine' }
+  const others = [local, { ...active, projectId: 'other' }, { ...active, engineProjectId: 'other' }]
+  const recent = [...others, active]
+  const groups = [{ project: { id: 'p' }, items: recent }]
+  assert.deepEqual(selectedSidebarRow(active, groups, () => true, recent), { row: active, recent: false })
+  assert.deepEqual(selectedSidebarRow(local, groups, () => true, recent), { row: local, recent: false })
+  for (const visible of [[], [{ project: { id: 'p' }, items: others }]]) {
+    assert.deepEqual(selectedSidebarRow(active, visible, () => true, recent), { row: active, recent: true })
+  }
+  assert.deepEqual(selectedSidebarRow(active, groups, () => false, recent), { row: active, recent: true })
+  assert.equal(selectedSidebarRow(active, groups, () => false, others)?.row, undefined)
 })
 
 test('project and recent search inputs exclude task records even after feedback', () => {

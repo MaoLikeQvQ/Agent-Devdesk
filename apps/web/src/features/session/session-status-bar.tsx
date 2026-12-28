@@ -1,4 +1,5 @@
 import { contextCopy } from './context-zh-CN'
+import { statusCopy } from './status-zh-CN'
 import { Popover, Button } from '@radix-ui/themes'
 import { Sparkles } from 'lucide-react'
 import { memo, useEffect, useState } from 'react'
@@ -104,9 +105,7 @@ export const SessionStatusBar = memo(function SessionStatusBar({
   const totalElapsedMs = stats.totalDurationMs + (activeElapsedMs ?? 0)
   const avgStepMs = stats.steps > 0 && totalElapsedMs > 0 ? totalElapsedMs / stats.steps : undefined
 
-  const cacheHitPct = stats.tokens.cacheHitRate !== null
-    ? Math.round(stats.tokens.cacheHitRate * 100)
-    : undefined
+  const turnElapsed = isLive ? copy.currentTurnElapsed : statusCopy.lastTurnElapsed
   const cacheHitExact = stats.tokens.cacheHitRate !== null
     ? `${(stats.tokens.cacheHitRate * 100).toFixed(1)}%`
     : undefined
@@ -143,7 +142,7 @@ export const SessionStatusBar = memo(function SessionStatusBar({
             <span className="status-pill-dot" data-live={isLive || undefined} aria-hidden="true" />
             <span className="count">{copy.turnsLabel(stats.turns)}</span>
             {currentTurnMs !== undefined && (
-              <span className="status-pill-secondary count">· {copy.currentTurnElapsed(formatShortDuration(currentTurnMs))}</span>
+              <span className="status-pill-secondary count">· {turnElapsed(formatShortDuration(currentTurnMs))}</span>
             )}
           </button>
         </Popover.Trigger>
@@ -175,7 +174,7 @@ export const SessionStatusBar = memo(function SessionStatusBar({
             {currentTurnMs !== undefined && <>
               <div className="status-popover-divider" aria-hidden="true" />
               <div>
-                <dt>{copy.thisTurnDuration}</dt>
+                <dt>{isLive ? copy.thisTurnDuration : statusCopy.lastTurnDuration}</dt>
                 <dd className="count">{formatLongDuration(currentTurnMs)}</dd>
               </div>
             </>}
@@ -189,12 +188,7 @@ export const SessionStatusBar = memo(function SessionStatusBar({
       <Popover.Root>
         <Popover.Trigger>
           <button type="button" className="status-pill-segment">
-            <Sparkles size={12} className="status-pill-sparkle" aria-hidden="true" />
-            <span className="count">{formatTok(stats.tokens.total)} tok</span>
-            {tps && <span className="count" title={copy.lastStepTps}>· {tps}</span>}
-            {cacheHitPct !== undefined && (
-              <span className="status-pill-secondary count">· {copy.cacheHitShort(cacheHitPct)}</span>
-            )}
+            <span className="count">{statusCopy.totalTokens(formatTok(stats.tokens.total))}</span>
           </button>
         </Popover.Trigger>
         <Popover.Content side="top" align="center" sideOffset={10} className="status-popover">
@@ -257,7 +251,7 @@ export const SessionStatusBar = memo(function SessionStatusBar({
       <Popover.Root>
         <Popover.Trigger>
           <button type="button" className="status-pill-segment status-pill-context">
-            <span className="status-pill-model" title={modelDisplay}>{modelDisplay}</span>
+            <span>{statusCopy.context}</span>
             <span className={'ctx-mini-bar tone-' + ctxTone} aria-hidden="true">
               <span className="ctx-mini-fill" style={{ width: `${ctxPctRounded}%` }} />
             </span>

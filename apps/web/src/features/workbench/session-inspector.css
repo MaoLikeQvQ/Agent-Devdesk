@@ -332,7 +332,18 @@
   overflow-y: auto;
 }
 
-/* 顶栏右侧分屏工具组微调 */
+/* 顶栏与 workspace-content 同级，按扣除窗口控件留白后的可用宽度展开。 */
+.workspace-header { container: workspace-header / inline-size; }
+.workspace-panel-label { display: none; }
+@container workspace-header (min-width: 800px) {
+  .workspace-side-group .rt-IconButton:has(.workspace-panel-label) {
+    width: auto;
+    padding-inline: 7px;
+    gap: 4px;
+    font-size: 12px;
+  }
+  .workspace-panel-label { display: inline; white-space: nowrap; }
+}
 .workspace-side-group {
   display: inline-flex;
   align-items: center;

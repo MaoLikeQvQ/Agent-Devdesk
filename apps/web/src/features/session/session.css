@@ -75,7 +75,7 @@
   background: var(--paper);
   min-width: 0;
   container: conversation / inline-size;
-  --chat-width: 736px;
+  --chat-width: clamp(736px, 540px + 25cqi, 960px);
   --gutter: clamp(16px, 4cqi, 32px);
   --chat-inset: max(var(--gutter), (100% - var(--chat-width)) / 2);
 }
@@ -129,6 +129,14 @@
   border-radius: 16px 16px 5px 16px;
 }
 .message > * { min-width: 0; }
+@container conversation (min-width: 640px) {
+  .message > .markdown { font-size: 15px; line-height: 1.75; }
+  .message > .markdown h1 { font-size: 20px; }
+  .message > .markdown h2 { font-size: 18px; }
+  .message > .markdown h3 { font-size: 16px; }
+  .message > .markdown :is(th, td) { font-size: 14px; }
+  .message > .markdown > :is(p, ul, ol, blockquote) { max-width: 54em; }
+}
 .conversation .markdown :not(pre) > code {
   background: var(--well-inset);
   border: 0;
@@ -250,11 +258,11 @@
   border-radius: 999px;
 }
 .composer-actions .composer-access-trigger.is-full {
-  background: color-mix(in srgb, var(--attention) 11%, var(--well));
+  background: transparent;
   color: var(--attention);
   font-weight: 540;
 }
-.composer-actions .composer-access-trigger.is-full:hover:not(:disabled) {
+.composer-actions .composer-access-trigger.is-full:is(:hover, [data-state="open"]):not(:disabled) {
   background: color-mix(in srgb, var(--attention) 16%, var(--well));
   color: var(--attention);
 }
@@ -1287,14 +1295,6 @@
 .status-pill-context {
   gap: 7px;
 }
-.status-pill-model {
-  max-width: 112px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--ink);
-  font-weight: 560;
-}
 .ctx-mini-bar {
   width: 34px;
   height: 5px;
@@ -1477,17 +1477,12 @@
   white-space: nowrap;
 }
 
-@container conversation (max-width: 660px) {
-  .status-pill-secondary { display: none; }
-  .status-pill-model { max-width: 72px; }
-  .status-pill-segment { padding-inline: 7px; }
-}
-@container conversation (max-width: 450px) {
-  .status-pill-model { display: none; }
+@container conversation (max-width: 540px) {
+  .ctx-mini-bar { display: none; }
   .status-pill-segment { gap: 4px; padding-inline: 5px; }
 }
-@container conversation (max-width: 360px) {
-  .status-pill-sparkle, .ctx-mini-bar { display: none; }
+@container conversation (max-width: 410px) {
+  .status-pill-secondary { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   .status-pill-dot[data-live="true"] { animation: none; }

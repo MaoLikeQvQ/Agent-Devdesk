@@ -145,10 +145,10 @@ export function ProjectContent({ destination, projectName, toggle, chooseProject
           chat(last.id)
         } else go({ page })
       }} />
-      <Tooltip content={copy.newSession}>
+      {!session && <Tooltip content={copy.newSession}>
         <IconButton variant="ghost" aria-label={copy.newSession} disabled={expired || create.isPending}
           onClick={() => create.mutate()}><Plus size={19} /></IconButton>
-      </Tooltip>
+      </Tooltip>}
       <DropdownMenu.Root>
         <DropdownMenu.Trigger>
           <IconButton variant="ghost" aria-label={text.actions}><Ellipsis size={18} /></IconButton>

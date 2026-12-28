@@ -117,6 +117,10 @@
 .sidebar-brand .rt-IconButton, .sidebar-section-heading .rt-IconButton { margin: 0; color: var(--muted); border-radius: var(--round-xs); }
 .sidebar-brand .rt-IconButton:hover, .sidebar-section-heading .rt-IconButton:hover { color: var(--ink); background: var(--sidebar-hover); }
 .sidebar-actions { display: grid; gap: 2px; flex: none; }
+.sidebar-new-session { display: grid; grid-template-columns: minmax(0, 1fr) 32px; gap: 2px; min-width: 0; }
+.sidebar-new-session .rt-IconButton { margin: 0; width: 32px; height: 32px; color: var(--muted); }
+.sidebar-new-session .rt-IconButton:is(:hover, [data-state="open"]) { background: var(--sidebar-hover); color: var(--ink); }
+.sidebar-project-menu .sidebar-target-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 
 .project-sidebar-content .sidebar-row {
   box-sizing: border-box;

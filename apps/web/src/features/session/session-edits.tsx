@@ -8,6 +8,7 @@ import { api } from '../../shared/api/client'
 import { copy } from '../../shared/i18n/zh-CN'
 import { ErrorBox, Modal } from '../../shared/ui/ui'
 import { SessionAccessMode } from './access-mode'
+import { SessionChanges } from './session-changes'
 import { ActivityDisclosure } from './activity-disclosure'
 import { CommandTrace } from './command-trace'
 import { useCheckPlans } from './check-plans'
@@ -120,8 +121,9 @@ function StoppedTurn() {
   return <span className="turn-stopped" role="status"><CircleStop size={14} aria-hidden />{t.turnStopped}</span>
 }
 
-function EditSummary({ sessionId, project, data, latest, checkOnly, showStop, send, disabled, onConvert }: Scope & {
-  data: SessionEdits; latest?: EditRun; checkOnly: boolean; showStop: boolean; send: (text: string) => void; disabled: boolean; onConvert: () => void
+function EditSummary({ sessionId, data, latest, checkOnly, showStop, send, disabled, onConvert }: {
+  sessionId: string; data: SessionEdits; latest?: EditRun; checkOnly: boolean; showStop: boolean
+  send: (text: string) => void; disabled: boolean; onConvert: () => void
 }) {
   const [convert, setConvert] = useState(false)
   const diff = useContext(OpenDiff)
@@ -134,12 +136,9 @@ function EditSummary({ sessionId, project, data, latest, checkOnly, showStop, se
   const canConvert = latest && latest.status !== 'proposed' && latest.status !== 'running' &&
     (resume || latest.files.some(file => !file.undone))
   const canResume = resume && data.workspaceMode !== 'isolated'
-  if (!canConvert && !data.files.length && !showStop) return null
+  if (!canConvert && !showStop) return null
   return <div className="edit-summary">
-    {!!data.files.length && <ActivityDisclosure className="changed-files" label={t.sessionDiff + t.count(data.files.length)}>
-      {data.files.map(file => <ChangedFile key={file.path} file={file} workspace={{ sessionId, project }} />)}
-    </ActivityDisclosure>}
-    {(canConvert || showStop) && <div className="turn-actions">
+    <div className="turn-actions">
       {showStop && <StoppedTurn />}
       {canResume ? <>
         <Button size="1" variant="soft" color="gray" disabled={disabled}
@@ -160,7 +159,7 @@ function EditSummary({ sessionId, project, data, latest, checkOnly, showStop, se
         </DropdownMenu.Root>
       </> : canConvert && <Button size="1" color="gray" variant="ghost" disabled={disabled}
         onClick={() => setConvert(true)}>{t.convert}</Button>}
-    </div>}
+    </div>
     {convert && <Modal title={t.convertTitle} onClose={() => setConvert(false)}>
       <p>{t.convertHint}</p>
       <div className="edit-actions">
@@ -244,14 +243,17 @@ export function useSessionEdits({ sessionId, project, projectId, enabled, busy, 
           onChange={mode => { if (mode !== data.mode) act({ action: 'mode', mode }) }} />
       </>
       : <Button variant="ghost" disabled className="composer-access-trigger">{error ? t.unavailable : t.loading}</Button>),
-    summary: enabled && data ? <EditSummary key={latest?.id} sessionId={sessionId} project={project} showStop={showStop}
-      data={data} latest={latest && !cards.has(latest.messageId) ? latest : undefined} checkOnly={checkOnly} disabled={disabled || blocked} send={send}
-      onConvert={() => act({ action: 'workspace', workspaceMode: 'isolated' }, {
-        // 切换会话会卸载当前监听器。原会话如已开始新一轮，也不追加旧请求。
-        onSuccess: result => {
-          if (!result.pending && result.runs.at(-1)?.id === latest?.id) send(t.convertPrompt)
-        },
-      })} /> : showStop && <StoppedTurn />,
+    summary: enabled && data ? <>
+      {!error && !!data.files.length && <SessionChanges key={sessionId} sessionId={sessionId} project={project} files={data.files} />}
+      <EditSummary key={latest?.id} sessionId={sessionId} showStop={showStop}
+        data={data} latest={latest && !cards.has(latest.messageId) ? latest : undefined} checkOnly={checkOnly} disabled={disabled || blocked} send={send}
+        onConvert={() => act({ action: 'workspace', workspaceMode: 'isolated' }, {
+          // 切换会话会卸载当前监听器。原会话如已开始新一轮，也不追加旧请求。
+          onSuccess: result => {
+            if (!result.pending && result.runs.at(-1)?.id === latest?.id) send(t.convertPrompt)
+          },
+        })} />
+    </> : showStop && <StoppedTurn />,
     approval: enabled && <>
       {shortcut}
       {planError}

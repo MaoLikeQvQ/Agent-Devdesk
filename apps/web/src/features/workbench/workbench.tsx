@@ -1,7 +1,8 @@
 import { Button as AnimatedButton } from '@animate-ui/react/primitives/buttons/button'
 import { Button, Dialog, IconButton, Theme, Tooltip } from '@radix-ui/themes'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Activity, BookOpen, Boxes, Home, PanelLeft, Plus, Settings2, X } from 'lucide-react'
+import { Activity, BookOpen, Boxes, Home, PanelLeft, Settings2, X } from 'lucide-react'
+import { SessionChangeHost } from '../session/session-changes'
 import { motion, useReducedMotion } from 'motion/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ProjectContent, type Destination } from './project-content'
@@ -493,7 +494,7 @@ export function Workbench() {
         {model ? <Settings snapshot={model} theme={theme} toggleTheme={toggle} /> : startupState}
       </main>}
       <div hidden={settings} className={'work-area' + (panelOpen && !fullPageView ? ' with-board' : '')}>
-        <main className="workspace" data-session={destination ? destination.view.page === 'chat' : !!session && !fullPageView}>
+        <SessionChangeHost><main className="workspace" data-session={destination ? destination.view.page === 'chat' : !!session && !fullPageView}>
           {destination ? <ProjectContent key={destination.project.runtimeId} destination={destination}
             toggle={!sidebarInTitleBar && sidebarToggle} projectName={project?.name ?? copy.allProjects}
             chooseProject={() => setSidebarOpen(true)} manage={() => showManager(true)} library={() => showLibrary(true)}
@@ -509,7 +510,6 @@ export function Workbench() {
                 {ready && !session && <Button variant="soft" size="1" onClick={()=>showManager(true)}>{work.projects}</Button>}
                 {ready && !session && <Button variant="soft" size="1" onClick={()=>showLibrary(true)}>{work.library}</Button>}
                 {session?.projectId && <PanelButtons active={sidePanel} toggle={toggleSidePanel} />}
-                {session && <Tooltip content={copy.newSession}><IconButton type="button" variant="ghost" aria-label={copy.newSession} onClick={addSession}><Plus size={19} /></IconButton></Tooltip>}
                 {selected && <Tooltip content={panelOpen ? copy.hideTaskDetails : copy.showTaskDetails}>
                   <AnimatedButton ref={panelToggle} type="button" className="animated-icon-button" tapScale={0.94} aria-controls="task-panel" aria-expanded={panelOpen}
                     aria-label={panelOpen ? copy.hideTaskDetails : copy.showTaskDetails} onClick={() => ui.set({ panelOpen: !panelOpen })}>
@@ -557,7 +557,7 @@ export function Workbench() {
                 </>)}
             </div>
           </>}
-        </main>
+        </main></SessionChangeHost>
         <aside className="task-panel" id="task-panel" hidden={!panelOpen || fullPageView} aria-label={copy.taskSections}>
           <motion.div className="task-panel-content" initial={false}
             animate={panelOpen ? { opacity: 1, x: 0 } : { opacity: 0, x: reduceMotion ? 0 : 8 }}

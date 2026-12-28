@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="UTF-8">
+<title>会话布局与变更入口回归</title>
+<div id="root"></div>
+<script type="module">
+  import { createElement as h } from 'react'
+  import { createRoot } from 'react-dom/client'
+  import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+  import { Theme } from '@radix-ui/themes'
+  import { api } from '../src/shared/api/client.ts'
+  import { SessionChangeHost } from '../src/features/session/session-changes.tsx'
+  import { WorkspaceHeader, PanelButtons } from '../src/features/workbench/workspace-header.tsx'
+  import { MainConversation } from '../src/features/session/main-conversation.tsx'
+  import { RuntimeChat } from '../src/features/runtime/chat/index.tsx'
+  import { Panes } from '../src/features/runtime/views/panes.tsx'
+  import { ProjectSidebar } from '../src/features/workbench/project-sidebar.tsx'
+  import { useUi } from '../src/features/workbench/workbench-state.ts'
+  import '../src/styles/index.css'
+  import '../src/features/runtime/runtime.css'
+
+  const params = new URLSearchParams(location.search)
+  const engine = params.has('engine')
+  const appearance = params.has('dark') ? 'dark' : 'light'
+  document.documentElement.dataset.theme = appearance
+  const registered = { id: 'p', name: '示例工程', path: '/example' }
+  const session = { id: 's', projectId: 'p', name: '会话布局回归', target: 'main', updatedAt: '2026-04-01T12:00:00Z' }
+  const messages = ['调整文件', '已修改文件。', '现在的情况？', '## 只读分析\n\n本轮没有修改文件。\n\n| 项目 | 结论 |\n| --- | --- |\n| 布局 | 自适应 |'].map((text, index) => ({
+    id: String(index), role: index % 2 ? 'assistant' : 'user', sessionId: 's', text, content: text, attachments: [], createdAt: new Date(1700000000000 + index).toISOString(),
+  }))
+  const files = params.has('empty') ? [] : [{ path: 'src/first.ts', added: 3, deleted: 1 }, { path: 'src/' + 'long/'.repeat(35) + 'second.ts', added: 2 }]
+  const stats = { turns: 19, steps: 25, toolCalls: 4, lastTurnDurationMs: 169000, totalDurationMs: 200000,
+    activeTurnStartedAt: params.has('live') ? new Date().toISOString() : undefined,
+    tokens: { total: 39200000, cacheHitRate: .97, output: 10, cacheRead: 0, cacheWrite: 0, uncachedInput: 100, estimatedUsd: null, cacheSavedUsd: null },
+    context: { currentTokens: 7700, contextWindow: 10000, peakTokens: 7900, modelId: 'example' } }
+  const actions = window.actions = [], diffs = window.diffs = []
+  const record = value => actions.push(value)
+  // No service, writes, agents or real filesystem access.
+  window.fetch = async (url, init = {}) => {
+    const { pathname: path, searchParams } = new URL(url, location.href)
+    if (path === '/api/request-logs') return Response.json({ enabled: false })
+    if (path === '/api/media/activity') return Response.json({ running: false })
+    if (path.endsWith('/knowledge/review') && JSON.parse(init.body).action === 'status') return Response.json({ scheduled: false })
+    if (init.method && init.method !== 'GET') { record(path); return Response.json({}, { status: 403 }) }
+    if (path.endsWith('/edits')) return Response.json({ workspaceMode: 'shared', mode: 'full', files,
+      runs: files.length ? [{ id: 'run', status: 'completed', messageId: '0', files: files.slice(0, 1), checks: [] }] : [] })
+    if (path.endsWith('/edits/diff')) { diffs.push([path, searchParams.get('path'), searchParams.get('runId')]); return Response.json({ diff: '', truncated: false }) }
+    if (path.endsWith('/memory')) return Response.json({ proposals: [], usage: [] })
+    if (path.endsWith('/context')) return Response.json(stats.context)
+    if (path.endsWith('/main/settings')) return Response.json({ availableThinkingLevels: [] })
+    if (path === '/api/sessions/s') return Response.json({ session, messages, stats })
+    return Response.json(path.endsWith('/messages') ? messages : [])
+  }
+  const project = api.engine.project({ id: 'engine', runtimeId: 'instance', status: 'running' })
+  const snapshot = { sessions: [session], busySessionIds: [], tasks: [], lastSeq: 0 }
+  const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  cache.setQueryData(['runtime', 'instance'], snapshot)
+  useUi.getState().selectSession('s', 'p')
+  const sidebar = h(ProjectSidebar, { ready: true, projects: [registered], sessions: engine ? [] : [session],
+    recentSessions: [engine ? { ...session, engineProjectId: project.id } : { id: 's' }], busySessionIds: [],
+    destination: engine ? { workspaceId: 'p', project, view: { page: 'chat', id: 's' } } : undefined,
+    addProjectSession: record, addProject: () => record('add'), clearProjectView: () => {} })
+  const chat = engine ? h(Panes, { projectId: project.id, scope: 's', conversation: h(RuntimeChat, { sessionId: 's', project, snapshot, model: 'example', refresh: () => {} }) })
+    : h(MainConversation, { id: 's', tasks: [], awaiting: [], connections: [], onReviewOpen: () => {} })
+  createRoot(document.getElementById('root')).render(h(QueryClientProvider, { client: cache }, h(Theme, { appearance },
+    h('div', { className: 'workbench-shell', 'data-sidebar-visible': true },
+      h('aside', { className: 'project-sidebar' }, sidebar),
+      h(SessionChangeHost, null, h('main', { className: 'workspace' },
+        h(WorkspaceHeader, { title: session.name, projectName: registered.name, chooseProject: () => {} }, h(PanelButtons, { toggle: record })),
+        h('div', { className: 'workspace-content' }, chat)))))))
+</script>
+</html>

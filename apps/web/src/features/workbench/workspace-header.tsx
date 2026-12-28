@@ -3,6 +3,8 @@ import { Columns3, FolderClosed, FolderTree, GitBranch, MessageSquare } from 'lu
 import type { ReactNode } from 'react'
 import { copy } from '../../shared/i18n/zh-CN'
 import { desktop } from '../../shared/platform/desktop'
+import { headerCopy } from './header-zh-CN'
+import { SessionChangeSlot } from '../session/session-changes'
 
 export function WorkspaceHeader({ toggle, title, icon, projectName, ungrouped, chooseProject, children }: {
   toggle: ReactNode
@@ -32,12 +34,14 @@ export function PanelButtons({ active, toggle }: { active?: Panel | null; toggle
     ['evolution', GitBranch, copy.openEvolution, copy.closeEvolution],
     ['files', FolderTree, copy.openProjectFiles, copy.closeProjectFiles],
   ] as const
-  return <div className="workspace-side-group" role="group" aria-label={copy.board}>
+  return <div className="workspace-side-group" role="group" aria-label={headerCopy.panels}>
+    <SessionChangeSlot />
     {panels.map(([id, Icon, show, hide]) => {
       const label = active === id ? hide : show
       return <Tooltip key={id} content={label}>
         <IconButton type="button" variant="ghost" aria-label={label} aria-pressed={active === id} onClick={() => toggle(id)}>
-          <Icon size={16} />
+          <Icon size={16} aria-hidden="true" />
+          <span className="workspace-panel-label">{headerCopy[id]}</span>
         </IconButton>
       </Tooltip>
     })}

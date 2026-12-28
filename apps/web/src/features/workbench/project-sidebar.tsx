@@ -1,5 +1,5 @@
 import { Button, DropdownMenu, IconButton, TextField, Tooltip } from '@radix-ui/themes'
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import { AnimatePresence, motion, useIsPresent, useReducedMotion } from 'motion/react'
 import { BookOpen, Boxes, ChevronDown, ChevronsDownUp, ChevronsUpDown, Ellipsis, FolderClosed, FolderCog, FolderMinus, FolderOpen, FolderPlus, House, LoaderCircle, Plus, Search, SquarePen, X } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import type { Project, ChatSession, RecentSession } from '@agent-devdesk/contracts'
@@ -12,11 +12,18 @@ import { runtime as labels } from '../runtime/zh-CN'
 import { ArchiveButton } from './session-archive'
 import { RequestLogLink } from '../request-logs/request-logs'
 import { useUi } from './workbench-state'
-import { newSessionProjectId, sidebarSessions, type ProjectSession } from './session-navigation'
+import { sidebarCopy } from './sidebar-zh-CN'
+import { newSessionProjectId, selectedSidebarRow, sidebarSessions, type ProjectSession } from './session-navigation'
 import type { Snapshot as ProjectSnapshot } from '@agent-devdesk/contracts/engine/contracts.js'
 import type { Destination } from './project-content'
 
 type SidebarSession = ChatSession | ProjectSession
+
+// AnimatePresence keeps the old row mounted during collapse.
+function SessionButton(props: React.ComponentProps<typeof Button>) {
+  const present = useIsPresent()
+  return <Button {...props} aria-current={present ? props['aria-current'] : undefined} />
+}
 
 export function ProjectSidebar({ ready, projects, sessions, recentSessions, openEngineSession, busySessionIds, addProject, addProjectSession, openProject, destination, clearProjectView, openSkills, openKnowledge, openLogs, openProjectSettings, footer, onChoose }: {
   ready: boolean
@@ -108,15 +115,20 @@ export function ProjectSidebar({ ready, projects, sessions, recentSessions, open
     return matches.length ? [{ project, items: matches }] : []
   })
 
+  const active = destination
+    ? activeChat ? { id: activeChat, projectId: destination.workspaceId, engineProjectId: destination.project.id } : undefined
+    : sessions.find(item => item.id === sessionId)
+  const selection = selectedSidebarRow(active, groups, isOpen, showRecent ? recent : [])
+
   function sessionRows(items: SidebarSession[], showProject = false) {
     return items.map(item => {
       const engine = 'engineProjectId' in item
-      const currentEngine = engine && destination?.project.id === item.engineProjectId
-      const selected = engine ? currentEngine && activeChat === item.id : sessionId === item.id
+      const currentEngine = engine && destination?.project.id === item.engineProjectId && destination.workspaceId === item.projectId
+      const selected = selection?.row === item && selection.recent === showProject
       const busy = engine ? currentEngine && running?.busySessionIds.includes(item.id) : busySessionIds.includes(item.id)
       const projectName = showProject && item.projectId ? projectNames.get(item.projectId) : undefined
-      return <div className="sidebar-project-line" key={engine ? item.engineProjectId + '/' + item.id : item.id}>
-        <Button type="button" variant="ghost" className="sidebar-row sidebar-session" title={item.name}
+      return <div className="sidebar-project-line" key={JSON.stringify([item.projectId, engine ? item.engineProjectId : null, item.id])}>
+        <SessionButton type="button" variant="ghost" className="sidebar-row sidebar-session" title={item.name}
           aria-current={view === 'workspace' && selected ? 'page' : undefined}
           onClick={() => {
             if (engine) openEngineSession(item)
@@ -130,7 +142,7 @@ export function ProjectSidebar({ ready, projects, sessions, recentSessions, open
           }}>
           <span>{item.name}{projectName && <small>{projectName}</small>}</span>
           {busy && <LoaderCircle className="spinner" size={14} role="img" aria-label={copy.runningAgent} />}
-        </Button>
+        </SessionButton>
         {!engine && <>
           <Tooltip content={copy.renameSession}>
             <IconButton type="button" variant="ghost" size="1" aria-label={copy.renameSessionLabel(item.name)}
@@ -214,13 +226,25 @@ export function ProjectSidebar({ ready, projects, sessions, recentSessions, open
           }}>{searchOpen ? <X size={17} /> : <Search size={17} />}</IconButton></Tooltip>
     </header>
     <nav className="sidebar-actions" aria-label={copy.navigation}>
-      {target && <Button variant="ghost" className="sidebar-row" disabled={!ready} title={copy.newProjectSession(target.name)}
-        onClick={() => addProjectSession(target.id)}>
-        <SquarePen size={16} /><span>{copy.newSession} · {target.name}</span>
-      </Button>}
-      <Button variant="ghost" className="sidebar-row" disabled={!ready} onClick={() => addProjectSession(null)}>
-        <SquarePen size={16} /><span>{copy.newSession}{target && ` · ${copy.ungrouped}`}</span>
-      </Button>
+      <div className="sidebar-new-session">
+        <Button type="button" variant="ghost" className="sidebar-row" disabled={!ready}
+          title={copy.newProjectSession(target?.name ?? copy.ungrouped)} onClick={() => addProjectSession(targetId)}>
+          <SquarePen size={16} /><span>{copy.newSession} · {target?.name ?? copy.ungrouped}</span>
+        </Button>
+        <DropdownMenu.Root>
+          <DropdownMenu.Trigger>
+            <IconButton type="button" variant="ghost" disabled={!ready} aria-label={sidebarCopy.chooseSessionProject}
+              title={sidebarCopy.chooseSessionProject}><ChevronDown size={16} /></IconButton>
+          </DropdownMenu.Trigger>
+          <DropdownMenu.Content align="end" className="sidebar-project-menu" aria-label={sidebarCopy.chooseSessionProject}>
+            {projects.map(item => <DropdownMenu.Item key={item.id} disabled={!ready} title={item.path}
+              onSelect={() => addProjectSession(item.id)}><FolderClosed size={15} /><span className="sidebar-target-name">{item.name}</span></DropdownMenu.Item>)}
+            <DropdownMenu.Item disabled={!ready} onSelect={() => addProjectSession(null)}><SquarePen size={15} />{copy.ungrouped}</DropdownMenu.Item>
+            <DropdownMenu.Separator />
+            <DropdownMenu.Item disabled={!ready} onSelect={addProject}><FolderPlus size={15} />{copy.addProject}</DropdownMenu.Item>
+          </DropdownMenu.Content>
+        </DropdownMenu.Root>
+      </div>
       <Button variant="ghost" className="sidebar-row" aria-current={view === 'workspace' && !sessionId && !current ? 'page' : undefined}
         onClick={() => chooseProject(null)}>
         <House size={16} /><span>{copy.home}</span>
@@ -285,7 +309,7 @@ export function ProjectSidebar({ ready, projects, sessions, recentSessions, open
                   </DropdownMenu.Content>
                 </DropdownMenu.Root>
                 <Tooltip content={copy.newProjectSession(project.name)}>
-                  <IconButton type="button" variant="ghost" size="1" aria-label={copy.newProjectSession(project.name)}
+                  <IconButton type="button" variant="ghost" size="1" disabled={!ready} aria-label={copy.newProjectSession(project.name)}
                     onClick={() => addProjectSession(project.id)}><SquarePen size={15} /></IconButton>
                 </Tooltip>
               </div>

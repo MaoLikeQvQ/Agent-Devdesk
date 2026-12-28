@@ -95,12 +95,16 @@ export function DiffLink({ workspace, path, children }: { workspace: DiffSource;
 }
 
 export function ChangedFile({ workspace, file }: { workspace: DiffSource; file: FileChange }) {
-  return <DiffLink workspace={workspace} path={file.path}>
+  return <DiffLink workspace={workspace} path={file.path}><FileLabel file={file} /></DiffLink>
+}
+
+export function FileLabel({ file }: { file: FileChange }) {
+  return <>
     <FileDiff size={14} aria-hidden /><span className="diff-path"><bdi dir="ltr">{file.path}</bdi></span>
     {file.untracked && <small>{copy.untracked}</small>}
     {file.added !== undefined && <span className="added">+{file.added}</span>}
     {file.deleted !== undefined && <span className="deleted">−{file.deleted}</span>}
-  </DiffLink>
+  </>
 }
 
 export function TaskChanges(workspace: Workspace) {
