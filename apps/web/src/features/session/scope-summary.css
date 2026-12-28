@@ -1,0 +1,20 @@
+.scope-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+.scope-summary > ul, .scope-summary > details > ul {
+  margin: 0;
+  padding-inline-start: 20px;
+  list-style: disc;
+  line-height: 1.7;
+}
+.scope-summary > small, .scope-summary > details > summary {
+  color: var(--secondary);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.scope-summary > details > summary { cursor: pointer; }
+.scope-summary > details > summary:focus-visible { outline: 2px solid currentColor; }

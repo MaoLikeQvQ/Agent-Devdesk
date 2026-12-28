@@ -62,7 +62,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             connection,
             pick_directory,
-            attachments::read_dropped_file
+            attachments::dropped_directories
         ])
         .setup(|app| {
             app.manage(Service::start(ServicePaths::from_app(app.handle())));

@@ -75,6 +75,7 @@
 
 .task-review {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-2);
   margin-block-end: var(--space-3);
   padding: var(--space-3);
@@ -83,6 +84,14 @@
   font-size: 13px;
 }
 .task-review h2 { margin: 0; font-size: 14px; }
+.task-review .review-results { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); }
+.task-review .review-risk { border-inline-start: 2px solid var(--attention); padding-inline-start: var(--space-2); }
+.task-review .review-risk strong { color: var(--attention); }
+.task-review .review-risk ul { list-style: disc; padding-inline-start: var(--space-4); margin: 0; white-space: pre-wrap; }
+.task-review .review-criteria li { justify-content: space-between; padding-block: var(--space-1); }
+.task-review .review-criteria li span { white-space: pre-wrap; }
+.task-review summary:focus-visible { outline: 2px solid var(--focus-ring); }
+.task-review details[open] > summary { margin-bottom: var(--space-2); }
 .task-review p { margin: 0; color: var(--secondary); white-space: pre-wrap; }
 .task-review summary { cursor: pointer; color: var(--ink); font-weight: 520; }
 .task-review pre { max-height: 32vh; overflow: auto; background: var(--well); padding: var(--space-2); }
@@ -183,6 +192,9 @@
 .task-records > details > summary { display: flex; align-items: center; gap: 10px; }
 .task-stage { flex-wrap: wrap; gap: 10px 16px; }
 .task-stage .status { font-size: 12px; }
+.review-next { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; color: var(--secondary); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.review-next button { margin: 0; }
+.check-history > summary { padding-block: 10px; cursor: pointer; font-size: 13px; color: var(--secondary); }
 .task-stage-progress { flex: 1 1 auto; flex-wrap: wrap; min-width: 110px; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--secondary); }
 .task-stage-progress progress {
   appearance: none;

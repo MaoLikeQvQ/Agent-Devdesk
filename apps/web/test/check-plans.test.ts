@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import type { CheckAttempt, CheckControl, CheckPlan, CheckStep } from '@agent-devdesk/contracts/engine/check-plans.js'
 import type { EditRun } from '@agent-devdesk/contracts/engine/session-edits.js'
 import { createEngineApi } from '../src/engine/index'
-import { checkPlanKey, checkSummary, checkTimeline, currentPlans, retryReason, stepReason } from '../src/features/session/check-plan-model'
+import { checkPlanKey, checkSummary, checkTimeline, currentPlans, foregroundPlan, planNotice, retryReason, stepReason } from '../src/features/session/check-plan-model'
 import { attemptTime, checkCopy as t } from '../src/features/session/check-plans-zh-CN'
 import { editTimeline } from '../src/features/session/edit-timeline'
 
@@ -115,4 +115,33 @@ test('silent command time advances only when running, then freezes at receipt or
   assert.match(attemptTime({ ...running, startedAt: undefined }, 90_000), /已用 未知/)
   assert.equal(t.exit(undefined), '退出码：未知')
   assert.equal(t.exit(0), '退出码：0')
+})
+
+test('foreground notices keep live work reachable without resurfacing obsolete failures', () => {
+  const completed = { ...plan, id: 'later', createdAt: 600, report: { ...plan.report, passed: true } }
+  assert.equal(foregroundPlan([]), undefined)
+  assert.equal(foregroundPlan([plan]), plan)
+  assert.equal(planNotice(plan), '测试需重试')
+  assert.equal(foregroundPlan([completed, plan]), undefined)
+  for (const intent of ['stopped', 'denied'] as const) {
+    assert.equal(foregroundPlan([plan, { ...completed, intent, report: plan.report }]), undefined)
+  }
+  for (const state of ['running', 'starting', 'approval'] as const) {
+    const live = { ...plan, steps: [{ ...failed, state, retryable: false }] }
+    assert.equal(foregroundPlan([live, completed]), live)
+    assert.equal(planNotice(live), `测试 · ${t.state[state]}`)
+  }
+  const paused = { ...plan, intent: 'paused' as const }
+  assert.equal(foregroundPlan([paused]), paused)
+  assert.equal(planNotice(paused), t.intent.paused)
+  assert.equal(planNotice({ ...plan, reason: 'permission' }), t.reason.permission)
+  assert.equal(planNotice({ ...plan, steps: [{ ...failed, state: 'unconfirmed' }] }), '测试 · 待核对')
+})
+
+test('pause waits for the current dispatch or approval version, stop stays available', () => {
+  for (const state of ['waiting', 'starting', 'running', 'approval'] as const) {
+    const summary = checkSummary({ ...plan, steps: [{ ...failed, state, attempts: [] }, blocked] })
+    assert.equal(summary.pause, state === 'running' || state === 'approval')
+    assert.equal(summary.stop, true)
+  }
 })

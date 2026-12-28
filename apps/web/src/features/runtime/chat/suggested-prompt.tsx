@@ -61,7 +61,7 @@ export function SuggestedPrompt<T extends Command>({ draft, save, clear, scope, 
   function command(name: Command) {
     const action = commands.find(item => item === name)
     if (!action) return setError(chat.unavailableCommand)
-    if (draft.files.length || draft.references?.length || !/^\/[a-z]*$/.test(draft.text.trim())) return setError(chat.commandOnly)
+    if (draft.files.length || draft.paths?.length || draft.references?.length || !/^\/[a-z]*$/.test(draft.text.trim())) return setError(chat.commandOnly)
     setCaret(-1)
     setError('')
     clear(draft)
@@ -141,6 +141,7 @@ export function SuggestedPrompt<T extends Command>({ draft, save, clear, scope, 
         </Button>)}
       </div>}
       <PromptInput key={scope} {...props} maxLength={maxLength} value={draft.text} files={draft.files}
+        paths={draft.paths} onPathsChange={paths => save({ ...draft, paths })}
         onValueChange={(text, node, caret) => {
           setError('')
           if (caret !== undefined) setCaret(-1)

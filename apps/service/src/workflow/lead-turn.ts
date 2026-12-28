@@ -12,7 +12,7 @@ import { Type } from 'typebox'
 import { previewRuntime } from '../previews/runtime.js'
 import { toolResult } from '../previews/tools.js'
 import { inspectPreview, runBrowser } from '../verification/browser.js'
-import { checkRecovery, projectTest, taskPreview } from './verification-command.js'
+import { checkRecovery, projectTest, taskPreview, verificationPreflight } from './verification-command.js'
 import { sharedDiagnostics } from './shared-diagnostics.js'
 import { git } from '../workspace/commands.js'
 import { checkTaskBranch, targetHead } from './delivery.js'
@@ -64,8 +64,11 @@ export class LeadTurn implements Tools {
   // a corrected command must always allow a fresh check.
   private async sourceCheck<T extends { success: boolean; recovery?: ReturnType<typeof checkRecovery> }>(task: Task, kind: 'test' | 'browser', command: string,
     action: () => Promise<T>) {
+    const issues = verificationPreflight(kind === 'test'
+      ? { testCommand: command, verification: 'non_application' }
+      : { previewCommand: task.previewCommand, browserSteps: task.browserSteps }, task.worktree!, this.signal)
     const key = task.workspaceMode === 'shared'
-      ? command + await sharedSnapshot(this.store, task, this.signal) : undefined
+      ? JSON.stringify([command, issues, await sharedSnapshot(this.store, task, this.signal)]) : undefined
     if (key && this.failedInputs.get(kind) === key) {
       throw new Error('相同输入的检查已失败，请查看上次输出并先定位问题，修复后再试。环境在外部恢复后可从新一轮继续。')
     }
@@ -76,6 +79,10 @@ export class LeadTurn implements Tools {
       this.sourceFailures.set(kind, label + '未通过。' + (recovery?.nextStep ?? '请查看本轮检查输出。'))
     }
     try {
+      for (const issue of issues) {
+        if (issue.blocking) throw new AppError(409, issue.code, issue.message)
+        this.store.event(task.id, 'check.preflight', issue.message)
+      }
       const result = await action()
       if (result.success) {
         this.failedInputs.delete(kind)
@@ -148,7 +155,7 @@ export class LeadTurn implements Tools {
     if (this.checking || this.submission) throw new Error('正在执行检查或已提交交付')
     this.checking = true
     try {
-      if (waitForCheck) await this.waitForCheck(task)
+      if (waitForCheck && task.workspaceMode === 'shared') await this.waitForCheck(task)
       this.current()
       this.options?.assertIdle?.()
       return await action()
@@ -272,7 +279,7 @@ export class LeadTurn implements Tools {
         }
         await checkTaskBranch(task, this.signal)
         this.receipt = undefined
-        return toolResult(await this.sourceCheck(task, 'browser', JSON.stringify([task.previewCommand, steps]), async () => {
+        return toolResult(await this.sourceCheck({ ...task, browserSteps: steps }, 'browser', JSON.stringify([task.previewCommand, steps]), async () => {
           const live = await taskPreview(this.store, task, task.worktree!, this.signal, this.redact)
           try {
             const result = await runBrowser({
@@ -421,6 +428,7 @@ export class LeadTurn implements Tools {
       candidateSha: task.candidateSha, receipt: this.receipt, submitted: !!this.submission,
       testCommand: task.testCommand, previewCommand: task.previewCommand, browserSteps: task.browserSteps,
       verificationMissing: verificationMissing(task),
+      preflight: task.worktree ? verificationPreflight(task, task.worktree, this.signal) : undefined,
       lastFailure: this.lastFailure(), evidenceRefs: this.references(task),
       verification: task.verification ?? 'web',
       deliveryPolicy: task.deliveryPolicy ?? { approval: 'human', evidenceRequired: true },
@@ -442,7 +450,8 @@ export class LeadTurn implements Tools {
   }
 
   private formalKey(task: Task, snapshot: string) {
-    return JSON.stringify([snapshot, task.testCommand, task.previewCommand, task.browserSteps])
+    const issues = verificationPreflight(task, task.worktree!, this.signal)
+    return JSON.stringify([snapshot, task.testCommand, task.previewCommand, task.browserSteps, issues])
   }
 
   private async deliver(reason: string, verify: (task: Task) => Promise<Task>) {

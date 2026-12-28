@@ -1,0 +1,44 @@
+.composer-actions:has(> .composer-tools-toggle) { flex-wrap: wrap; }
+.composer-actions .composer-tools-toggle {
+  flex: none;
+  gap: 4px;
+  padding-inline: 8px;
+}
+.composer-actions .composer-tools-toggle[aria-expanded="true"] {
+  color: var(--ink);
+  background: var(--well);
+}
+.composer-tools-row:not([hidden]) {
+  order: -1;
+  flex: 0 0 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--line-subtle);
+}
+.composer-tools-row > label {
+  display: inline-flex;
+  align-items: center;
+  padding-inline-end: 8px;
+  border-radius: var(--round-sm);
+  color: var(--secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+.composer-tools-row > label:is(:hover, :focus-within) {
+  color: var(--ink);
+  background: var(--well);
+}
+/* Surface existing job signals without duplicating activity polling. */
+.composer-actions .composer-tools-toggle:has(+ .composer-tools-row[hidden] :is(.terminal-trigger[data-running], .media-trigger .spinner, .media-trigger > span))::after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--attention);
+}
+@container conversation (max-width: 480px) {
+  .composer-tools-row > label { min-height: 36px; }
+  .composer-actions .composer-tools-toggle { padding-inline: 5px; }
+}

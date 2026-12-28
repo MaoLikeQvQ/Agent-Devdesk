@@ -5,6 +5,7 @@ import type { PlanItem, SessionProposal, TaskScope } from '@agent-devdesk/contra
 import { copy } from '../../shared/i18n/zh-CN'
 import { Choice, ErrorBox, MarkdownBody } from '../../shared/ui/ui'
 import { proposalDocuments, proposalTarget } from './proposal-model'
+import { ScopeSummary } from './scope-summary'
 import './proposal-review.css'
 
 export type ProposalActions = {
@@ -101,12 +102,9 @@ export function ProposalCard({ review, open, reject, trigger, expanded }: {
       <FileText size={17} aria-hidden="true" /><strong>{scope.title}</strong>
       <small>{proposalTarget(proposal) ? copy.proposalPending : copy.draftProposal}</small>
     </div>
-    <div className="proposal-goal"><MarkdownBody>{scope.goal}</MarkdownBody></div>
+    <ScopeSummary goal={scope.goal} criteria={scope.criteria}
+      verification={proposalTarget(proposal) ? undefined : copy.verificationMode[proposal.verification ?? 'web']} />
     {scope.tasks && <PlanOutline items={scope.tasks} />}
-    <details className="proposal-criteria">
-      <summary><ChevronDown size={14} />{copy.criteriaCount(scope.criteria.length)}</summary>
-      <Criteria items={scope.criteria} />
-    </details>
     <ProposalApproval review={review} />
     <div className="proposal-actions">
       <Button type="button" size="1" variant="ghost" ref={trigger} onClick={open} aria-expanded={expanded}>

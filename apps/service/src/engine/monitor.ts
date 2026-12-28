@@ -1,7 +1,6 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { Usage } from "@earendil-works/pi-ai";
 import type {
-  Check,
   Execution,
   MonitorDelivery,
   MonitorDeliveryFile,
@@ -11,7 +10,6 @@ import type {
   TaskMonitorView,
   TokenUsage,
 } from "@agent-devdesk/contracts/engine/contracts.js";
-import type { DeliveryPhase, DeliveryVersion } from "@agent-devdesk/contracts/engine/delivery.js";
 import type { CommandRunner } from "./engineering.js";
 import { now, Store, type ExecutionMonitorSnapshot } from "./store.js";
 import type { ServerConfig } from "./config.js";
@@ -366,21 +364,7 @@ export function buildMonitorView<T extends MonitorDelivery>(
   };
 }
 
-interface MonitorDeliveryProjection extends MonitorDelivery {
-  candidate: {
-    revision: number;
-    sha: string;
-    phase: DeliveryPhase | "preparing";
-    evidenceCount: number;
-    decision: DeliveryVersion["decision"];
-    application: DeliveryVersion["application"];
-    synchronization: DeliveryVersion["synchronization"];
-    completedAt: string | null;
-    blockedReason: string | null;
-    /** Only this exact candidate's latest results, including failures. */
-    latestChecks: Record<"candidate" | "integrated", Partial<Record<Check["kind"], string>>>;
-  } | null;
-}
+type MonitorDeliveryProjection = Required<MonitorDelivery>;
 
 const fullSha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 

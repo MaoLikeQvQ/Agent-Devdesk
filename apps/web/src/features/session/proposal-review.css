@@ -22,13 +22,7 @@
 .proposal-heading > svg, .proposal-outline svg { flex: none; color: var(--secondary); }
 .proposal-card small, .proposal-review small { font-size: 12px; line-height: 1.6; color: var(--secondary); }
 .proposal-heading small { flex: none; color: var(--attention); }
-.proposal-goal {
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-.proposal-goal .markdown { font-size: 13px; color: var(--secondary); }
+.proposal-card .scope-summary .markdown { font-size: 13px; color: var(--secondary); }
 .proposal-outline { display: grid; gap: 7px; }
 .proposal-outline .rt-Button { justify-self: start; }
 .proposal-criteria summary { cursor: pointer; list-style: none; color: var(--secondary); font-size: 12px; }

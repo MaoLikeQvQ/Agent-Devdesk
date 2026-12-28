@@ -7,6 +7,7 @@ import { api } from '../../shared/api/client'
 import type { BoardTask, MainDetail, ModelConnection } from '../../shared/api/types'
 import { copy } from '../../shared/i18n/zh-CN'
 import { ErrorBox, Loading, MarkdownBody } from '../../shared/ui/ui'
+import { PathMessage } from './path-tags'
 import { clearDraft, messageBody, useDraft, type Draft } from './drafts'
 import { MessageAttachments } from './attachments'
 import { ThinkingLabel } from './activity-disclosure'
@@ -25,6 +26,7 @@ import type { TaskTab } from '../workbench/workbench-state'
 import { EditWorkspace, TaskChanges } from './task-changes'
 import { ChatWindow } from './chat-window'
 import { PlanScope, ProposalCard, ProposalPanel, type ProposalActions } from './proposal-review'
+import { ScopeSummary } from './scope-summary'
 import { conversationRows } from './plan-progress'
 import { PlanProgressCard } from './plan-progress-card'
 import { BrowserHandoff } from './browser-handoff'
@@ -125,7 +127,7 @@ export function MainConversation({ id, tasks, openTask, openLead, awaiting, conn
   const pending = mutation.isPending || !!busy || edits.saving
   const projectId = query.data.session.projectId
   const submit = (draft: Draft) => {
-    if (mutation.isPending || edits.saving || (!draft.text.trim() && !draft.files.length)) return
+    if (mutation.isPending || edits.saving || (!draft.text.trim() && !draft.files.length && !draft.paths?.length)) return
     if (!busy || busy === 'chat') mutation.mutate({ action: busy ? 'queue' : 'messages', body: draft })
   }
   const approval = proposal?.workspaceMode !== 'shared' && policy && policy.id === proposal?.id ? policy.approval : 'human'
@@ -162,11 +164,10 @@ export function MainConversation({ id, tasks, openTask, openLead, awaiting, conn
             setReviewId(review.proposal.id)
           }} />
         : scope && <section className="scope-review">
-          <details key={scope.id}>
-            <summary><FileText size={16} /><strong>{scope.title}</strong><span>{scope.tasks ? copy.planSize(scope.tasks.length) : copy.criteriaCount(scope.criteria.length)}</span><ChevronRight size={14} /></summary>
+          <details key={scope.id} open>
+            <summary><FileText size={16} /><strong>{scope.title}</strong>{scope.tasks && <span>{copy.planSize(scope.tasks.length)}</span>}<ChevronRight size={14} /></summary>
             <div className="scope-content">
-              <MarkdownBody>{scope.goal}</MarkdownBody>
-              <ul>{scope.criteria.map((text, index) => <li key={index}>{text}</li>)}</ul>
+              <ScopeSummary goal={scope.goal} criteria={scope.criteria} verification={copy.verificationMode[scope.verification ?? 'web']} />
               {scope.tasks && <PlanScope scope={scope} />}
             </div>
           </details>
@@ -191,7 +192,7 @@ export function MainConversation({ id, tasks, openTask, openLead, awaiting, conn
         {queued.length > 0 && <div className="queued-messages">
           {queued.map((item, i) => <div key={item.id}>
             <small>{copy.queued}</small>
-            <span>{item.text || item.attachments?.map(file => file.name).join(', ')}</span>
+            <span>{item.text ? <PathMessage text={item.text}>{body => body}</PathMessage> : item.attachments?.map(file => file.name).join(', ')}</span>
             {!busy && i === 0 && <Button size="1" variant="soft" disabled={pending} onClick={() => mutation.mutate({ action: 'queued', body: { queueId: item.id, action: 'resume' } })}>{copy.sendNext}</Button>}
             <IconButton variant="ghost" size="1" disabled={mutation.isPending} aria-label={copy.removeQueued}
               onClick={() => mutation.mutate({ action: 'queued', body: { queueId: item.id, action: 'discard' } })}><X size={14} /></IconButton>
@@ -250,7 +251,9 @@ const MainHistory = memo(function MainHistory({ session, messages, edits, tasks,
           </div>
           {task && !grouped.has(task.id) && <TaskChanges task={task} />}
           {details.length > 0 && <MarkdownBody>{details.join('\n')}</MarkdownBody>}
-        </> : message.text && <>{!message.activity && <MarkdownBody>{message.text}</MarkdownBody>}<CopyMessage text={message.text} /></>}
+        </> : message.text && <>{!message.activity && (message.role === 'user'
+          ? <PathMessage text={message.text}>{body => <MarkdownBody>{body}</MarkdownBody>}</PathMessage>
+          : <MarkdownBody>{message.text}</MarkdownBody>)}<CopyMessage text={message.text} /></>}
       </article>}
       {edit?.changes}
     </Fragment>

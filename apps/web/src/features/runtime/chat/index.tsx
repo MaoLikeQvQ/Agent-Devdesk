@@ -21,6 +21,7 @@ import { referencesForSend } from './references'
 import { BrowserHandoff } from '../../session/browser-handoff'
 import { CopyMessage, MessageViewport, useMessageScroll } from '../../session/message-controls'
 import { messageBody } from '../../session/drafts'
+import { PathMessage } from '../../session/path-tags'
 import { Answer, MemoryCard, ProposalCard } from './cards'
 import { chat } from './zh-CN'
 import '../../session/session.css'
@@ -206,7 +207,9 @@ function Conversation({ project, snapshot, sessionId, refresh, onTask, session, 
               {progress && <EditWorkspace.Provider value={edits.history.get(progress.owner)?.workspace ?? (progress.status === 'running' ? edits.live : undefined)}>
                 <ReplyLog activity={progress} />
               </EditWorkspace.Provider>}
-              {message.content && <><MarkdownBody>{message.content}</MarkdownBody><CopyMessage text={message.content} /></>}
+              {message.content && <>{message.role === 'user'
+                ? <PathMessage text={message.content}>{body => <MarkdownBody>{body}</MarkdownBody>}</PathMessage>
+                : <MarkdownBody>{message.content}</MarkdownBody>}<CopyMessage text={message.content} /></>}
               {after && <EditWorkspace.Provider value={edits.history.get(after.owner)?.workspace ?? (after.live ? edits.live : undefined)}>
                 <SessionActivity entries={after.entries} live={after.live} />
               </EditWorkspace.Provider>}

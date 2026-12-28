@@ -1,12 +1,12 @@
 import type { CheckAttempt, CheckControl, CheckPlan, CheckStep } from '@agent-devdesk/contracts/engine/check-plans.js'
 import { Button } from '@radix-ui/themes'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ListChecks, SquareTerminal } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { ArrowUpToLine, ListChecks, SquareTerminal } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState, type Ref } from 'react'
 import type { sessionEdits } from '../../engine/session-edits'
 import { ActivityDisclosure } from './activity-disclosure'
 import { CommandTrace } from './command-trace'
-import { checkPlanKey, checkSummary, checkTimeline, currentPlans, retryReason, stepReason } from './check-plan-model'
+import { checkPlanKey, checkSummary, checkTimeline, currentPlans, foregroundPlan, planNotice, retryReason, stepReason } from './check-plan-model'
 import { attemptTime, checkCopy as t } from './check-plans-zh-CN'
 import { editCopy } from './session-edits-zh-CN'
 import './check-plans.css'
@@ -68,8 +68,30 @@ function Step({ plan, step, now, disabled, act }: {
   </li>
 }
 
-function CheckPlanCard({ client, queryKey, plan, unavailable, disconnected }: {
+// Keep the controls in the original message. The composer only links to that
+// instance when the user has scrolled away, never starting another request.
+function PlanShortcut({ plan, trigger }: { plan: CheckPlan; trigger: HTMLButtonElement }) {
+  const [visible, setVisible] = useState(true)
+  useEffect(() => {
+    const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting))
+    observer.observe(trigger)
+    return () => observer.disconnect()
+  }, [trigger])
+  if (visible) return null
+  const { completed, total } = plan.report
+  return <div className="check-shortcut">
+    <span role="status">{t.summary(completed, total)} · {planNotice(plan)}</span>
+    <Button size="1" variant="ghost" type="button" onClick={() => {
+      if (trigger.getAttribute('aria-expanded') === 'false') trigger.click()
+      trigger.focus({ preventScroll: true })
+      trigger.scrollIntoView({ block: 'start' })
+    }}><ArrowUpToLine size={14} aria-hidden />{t.locate}</Button>
+  </div>
+}
+
+function CheckPlanCard({ client, queryKey, plan, unavailable, disconnected, triggerRef }: {
   client: Client; queryKey: PlanKey; plan: CheckPlan; unavailable?: string; disconnected: boolean
+  triggerRef?: Ref<HTMLButtonElement>
 }) {
   const cache = useQueryClient()
   const sending = useRef(false)
@@ -106,19 +128,24 @@ function CheckPlanCard({ client, queryKey, plan, unavailable, disconnected }: {
     {t.progress(report.completed, report.total)}
     {intent !== 'active' && <> · {t.intent[intent]}</>}
     {active ? <> · {active.key} {t.kind[active.kind]} · {t.state[active.state]}</>
-      : !disconnected && intent === 'active' && <> · {report.passed ? t.passed : t.incomplete}</>}
+      : !disconnected && intent === 'active' && <> · {report.passed ? t.passed : planNotice(plan)}</>}
+    {report.passed && report.tests !== undefined && <> · {t.tests(report.tests)}</>}
     {attempt && <> · {attemptTime(attempt, now)}</>}
     {disconnected && <> · {t.saved}</>}
   </span></>
-  return <ActivityDisclosure className="check-plan" label={label} autoOpen>
-    <div className="check-row check-controls">
-      {(pause || resume) && <Button type="button" size="1" variant="soft" color={resume ? undefined : 'gray'}
-        disabled={disabled} onClick={() => act(resume ? 'resume' : 'pause')}>{resume ? t.resume : t.pause}</Button>}
-      {stop && <Button type="button" size="1" color="red" variant="soft" disabled={disabled} onClick={() => act('stop')}>{t.stop}</Button>}
-      {plan.reason && <span>{t.reason[plan.reason]}</span>}
-      {(unavailable || control.isPending) && <span role="status">{unavailable ?? t.busy}</span>}
-      {control.isError && <span role="alert">{t.controlError}</span>}
-    </div>
+  const needsAttention = !report.passed && (intent !== 'active' || !!plan.reason || !active ||
+    active.state === 'approval' || active.state === 'unconfirmed' || plan.steps.some(step =>
+      step.retryable || step.attempts.length > 1 || ['failed', 'timeout', 'interrupted'].includes(step.state)))
+  const controls = <div className="check-row check-controls">
+    {(pause || resume) && <Button type="button" size="1" variant="soft" color={resume ? undefined : 'gray'}
+      disabled={disabled} onClick={() => act(resume ? 'resume' : 'pause')}>{resume ? t.resume : t.pause}</Button>}
+    {stop && <Button type="button" size="1" color="red" variant="soft" disabled={disabled} onClick={() => act('stop')}>{t.stop}</Button>}
+    {plan.reason && (active || intent !== 'active' || disconnected) && <span>{t.reason[plan.reason]}</span>}
+    {!report.passed && (unavailable || control.isPending) && <span role="status">{unavailable ?? t.busy}</span>}
+    {control.isError && <span role="alert">{t.controlError}</span>}
+  </div>
+  return <ActivityDisclosure className="check-plan" label={label} autoOpen={needsAttention} triggerRef={triggerRef}
+    progress={() => controls}>
     <ol>{plan.steps.map(step => <Step key={step.key} plan={plan} step={step} now={now} disabled={disabled} act={act} />)}</ol>
     <div className="check-row"><strong>{disconnected ? t.saved : t.report}</strong>{counts}<span>{t.tests(report.tests)}</span></div>
     <small>{t.scope} {t.plan} <code>{plan.id}</code></small>
@@ -149,11 +176,14 @@ export function useCheckPlans({ client, projectId, runtimeId, sessionId, enabled
   const { groups, attempts } = useMemo(() => checkTimeline(enabled && data && !denied ? data : []), [enabled, data, denied])
   const disconnected = isError || isPaused
   const unavailable = disconnected ? t.readError : isolated ? t.isolated : syncing ? t.syncing : undefined
+  const foreground = enabled && !unavailable && data ? foregroundPlan(data) : undefined
+  const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null)
   const cards = useMemo(() => new Map(Array.from(groups, ([id, plans]) => [id, plans.map(plan =>
     <CheckPlanCard key={JSON.stringify([...queryKey, plan.id])} client={client} plan={plan} queryKey={queryKey}
-      unavailable={unavailable} disconnected={disconnected} />
-  )] as const)), [groups, queryKey, unavailable, disconnected, client])
+      triggerRef={plan === foreground ? setTrigger : undefined} unavailable={unavailable} disconnected={disconnected} />
+  )] as const)), [groups, queryKey, unavailable, disconnected, client, foreground])
   return {
+    shortcut: foreground && trigger && <PlanShortcut plan={foreground} trigger={trigger} />,
     attempts, cards,
     error: enabled && disconnected && <div className="check-row" role="alert">{t.readError}
       <Button type="button" size="1" variant="soft" onClick={() => void refetch()}>{t.refresh}</Button>

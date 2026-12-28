@@ -190,6 +190,7 @@
   background: var(--paper);
   box-shadow: var(--composer-shadow);
   cursor: text;
+  transition: background-color 120ms ease, border-color 120ms ease;
 }
 .composer .rt-TextAreaRoot { min-height: 38px; padding: 0; box-shadow: none; background: transparent; outline: none; }
 .composer .rt-TextAreaRoot:focus-within,
@@ -405,21 +406,41 @@
 }
 .composer-actions .composer-access + .composer-send { margin-left: auto; }
 
-.composer[data-dragging]::after {
-  content: attr(data-drop-label);
+.conversation[data-path-drop] { position: relative; isolation: isolate; }
+.conversation[data-path-drop]::after {
+  content: attr(data-path-drop);
   position: absolute;
-  inset: 4px;
-  z-index: 2;
+  inset: 0;
+  z-index: 20;
   pointer-events: none;
   display: grid;
   place-items: center;
-  background: color-mix(in srgb, var(--paper) 94%, transparent);
+  padding: var(--gutter);
+  text-align: center;
   color: var(--ink);
-  border: 1.5px dashed var(--line-strong);
-  border-radius: 13px;
-  font-size: 13px;
-  font-weight: 540;
+  font-size: 16px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--paper) 82%, transparent);
+  backdrop-filter: blur(4px);
+  box-shadow: inset 0 0 0 2px var(--focus);
 }
+.conversation .composer[data-dragging] {
+  background: var(--accent-wash);
+  border-color: var(--focus);
+}
+.path-tags { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; max-width: 100%; }
+.composer .path-tags { padding: 4px; max-height: min(24vh, 132px); overflow-y: auto; }
+.message-user .path-tags { justify-content: flex-end; }
+.path-tag {
+  display: inline-flex; align-items: center; gap: 5px; height: 24px;
+  max-width: min(100%, 250px); padding: 0 7px; font-size: 12px;
+  border: 1px solid var(--line); border-radius: 6px;
+  color: var(--secondary); background: var(--paper);
+}
+.path-tag > svg { flex: none; }
+.path-tag bdi { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.path-tag button { flex: none; margin: 0 -4px 0 0; width: 18px; height: 18px; color: inherit; }
+.path-tooltip { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* 附件草稿与预览 */
 .attachment-list { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

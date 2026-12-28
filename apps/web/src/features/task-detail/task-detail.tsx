@@ -1,15 +1,17 @@
 import { useQuery } from '@tanstack/react-query'
 import { RequestChanges } from './request-changes'
 import { diagnosticText } from './execution-model'
+import { approvalCheck, reviewCheck } from './review-model'
+import { reviewText } from './review-zh-CN'
 import { useExternalReview } from './use-external-review'
 import { ExecutionSummary } from './execution-summary'
 import { WorkReview } from './work-review'
 import { DeliveryDetails } from './delivery-details'
 import { GoalVersion, Team } from './coordination'
 import { PreviewControls } from '../previews/PreviewControls'
-import { Button, Tabs } from '@radix-ui/themes'
+import { Badge, Button, Tabs } from '@radix-ui/themes'
 import { Archive, ArrowLeft, CheckCheck, CheckCircle2, ChevronDown, ChevronRight, ClipboardList, CodeXml, GitBranch, GitMerge, Image, MessageSquare, Play, RefreshCw, RotateCcw, Settings2, Square, TriangleAlert } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api } from '../../shared/api/client'
 import { desktop } from '../../shared/platform/desktop'
 import { useUi, type TaskTab } from '../workbench/workbench-state'
@@ -78,10 +80,9 @@ function Screenshot({ path }: { path: string }) {
   return <img className="evidence-image" src={result.url} alt={copy.screenshotAlt} />
 }
 
-function CheckCard({ check, task }: { check: Check; task: Detail['task'] }) {
+function CheckCard({ check, task, matching }: { check: Check; task: Detail['task']; matching: boolean }) {
   const [show, setShow] = useState(false)
-  const approved = task.mergeApproval?.verificationId === check.verificationId && task.mergeSha === check.sha && !!task.mergeSha && !!task.mergeApproval
-  const matching = !!check.sha && check.sha === task.candidateSha && !!task.verificationId && check.verificationId === task.verificationId && check.revision === task.revision
+  const approved = approvalCheck(task, check)
   const evidenceLabel = task.workspaceMode === 'shared' ? copy.sharedEvidence : task.mergeSha && matching && !approved ? copy.mergedEvidence : copy.currentEvidence
   return <article className="check-card">
     <div className="check-heading">
@@ -98,15 +99,22 @@ function CheckCard({ check, task }: { check: Check; task: Detail['task'] }) {
       {check.screenshot && <Button variant="ghost" className="button button-small screenshot-toggle" aria-expanded={show} onClick={() => setShow((value) => !value)}><Image size={16} />{show ? copy.close : copy.previewScreenshot}</Button>}
     </div>
     <div className="check-body">
-      {check.sha && <Meta items={[[copy.checkVersion, check.sha]]} />}
+      {check.sha && <Meta items={[[task.workspaceMode === 'shared' ? copy.sharedSnapshot : copy.checkVersion, check.sha]]} />}
       {check.delivery ? <DeliveryDetails version={check.delivery} checkId={check.id} /> : check.output && <pre>{diagnosticText(check.output)}</pre>}
       {show && check.screenshot && <Screenshot key={check.screenshot} path={check.screenshot} />}
     </div>
   </article>
 }
 
-function Acceptance({ detail }: { detail: Detail }) {
+function Acceptance({ detail, moved }: { detail: Detail; moved: boolean }) {
   const { task, checks } = detail
+  const current: Check[] = [], history: Check[] = []
+  for (const check of checks) {
+    if (!moved && reviewCheck(task, check)) current.push(check)
+    else history.push(check)
+  }
+  const cards = (items: Check[], matching: boolean) => <div className="checks">{[...items].reverse().map(check =>
+    <CheckCard key={check.id} check={check} task={task} matching={matching} />)}</div>
   const hasConfiguration = task.workspaceMode === 'shared' || task.testCommand || task.previewCommand || task.browserSteps?.length
   const editable = !(task.plan && !task.plan.integration && task.status === 'ready') && !!hasConfiguration && !detail.deliveryStage && !detail.question && !activeStatuses.includes(task.status) && !isMerged(task)
   const [showConfig, setShowConfig] = useState(false)
@@ -116,9 +124,14 @@ function Acceptance({ detail }: { detail: Detail }) {
       {editable && <Button variant="ghost" className="button button-small" onClick={() => setShowConfig(true)}><Settings2 size={15} />{copy.advancedCheckSetup}</Button>}
     </div>
     {editable && showConfig && <VerificationForm task={task} close={() => setShowConfig(false)} />}
+    {task.reviewHeadSha && <div className="context-line"><span>{copy.latestReviewHead}</span><code>{task.reviewHeadSha}</code></div>}
     {task.candidateSha && <div className="context-line"><span>{task.workspaceMode === 'shared' ? copy.sharedSnapshot : copy.latestCandidate}</span><code>{task.candidateSha}</code></div>}
-    {checks.length ? <div className="checks">{[...checks].reverse().map((check) => <CheckCard key={check.id} check={check} task={task} />)}</div>
-      : <Empty icon={<CheckCheck size={24} />} title={copy.noChecks} />}
+    {current.length > 0 && cards(current, true)}
+    {history.length > 0 && <details className="check-history" open={!current.length && !!task.mergeSha}>
+      <summary>{copy.previousChecks} · {history.length}</summary>
+      {cards(history, false)}
+    </details>}
+    {!checks.length && <Empty icon={<CheckCheck size={24} />} title={copy.noChecks} />}
   </section>
 }
 
@@ -128,7 +141,8 @@ function ArchiveView({ detail, project }: { detail: Detail; project?: Project })
     <div className="panel-heading"><h2><Archive size={18} />{task.workspaceMode === 'shared' ? copy.deliveryReview : copy.archiveTitle}</h2></div>
     {task.workspaceMode === 'shared' ? <div className="archive-content">
       <Meta items={[[copy.branch, task.targetBranch ?? project?.branch], [copy.changeId, task.changeId],
-        [copy.baseCommit, task.baseSha], [copy.sharedSnapshot, task.candidateSha]]} />
+        [copy.baseCommit, task.baseSha], ...(task.reviewHeadSha ? [[copy.latestReviewHead, task.reviewHeadSha] as [string, string]] : []),
+        [copy.sharedSnapshot, task.candidateSha]]} />
       <p className="muted">{copy.sharedDelivery}</p>
     </div> : <div className="archive-content">
       <Meta items={[
@@ -148,6 +162,12 @@ export function TaskDetails({ id, project, initialTab = 'plan', onBack, onOpenSe
   onOpenSession?: () => void
 }) {
   const [tab, setTab] = useState(initialTab)
+  const acceptanceTab = useRef<HTMLButtonElement>(null)
+  function openChecks() {
+    setTab('acceptance')
+    acceptanceTab.current?.focus()
+    acceptanceTab.current?.scrollIntoView({ block: 'nearest' })
+  }
   const [editReview, setEditReview] = useState(false)
   const [confirm, setConfirm] = useState<{ taskId: string; shared: boolean; name: 'approve' | 'merge' | 'refresh' | 'migrateShared'; goalVersion: number; revision: number; candidateSha?: string; verificationId?: string; targetSha?: string }>()
   const detail = useTask(id)
@@ -166,6 +186,10 @@ export function TaskDetails({ id, project, initialTab = 'plan', onBack, onOpenSe
   const disk = external.review?.progress
   const progress = disk ?? task?.progress
   const reviewing = external.confirmation?.task
+  const reviewHead = external.confirmation?.headSha
+  const reviewHint = external.advanced ? copy.reviewAdvanced : external.canResume ? copy.reviewHint : copy.reviewOnly
+  const reviewLabel = external.loading ? copy.checkingWorkspace : external.input ? copy.awaitingReview :
+    external.review?.blocked ? copy.taskCheckBlocked : undefined
   const busy = action.isPending || external.mutation.isPending
   const shared = task?.workspaceMode === 'shared'
   const member = task?.plan && !task.plan.integration
@@ -199,7 +223,7 @@ export function TaskDetails({ id, project, initialTab = 'plan', onBack, onOpenSe
     if (!currentRun && !data?.question && data?.proposal?.revision === task.revision && canMigrateProposal(task)) buttons.push({ name: 'migrateShared', primary: false })
     if (task.archivePath) buttons.push({ name: 'verify', primary: !moved && task.resumeAt === 'verify' })
     if (task.archivePath && task.resumeAt !== 'implement') buttons.push({ name: 'repair', primary: false })
-    if (!data?.question && task.resumeAt && (!task.archivePath || task.resumeAt !== 'verify')) buttons.push({ name: 'resume', primary: !external.input && !external.loading })
+    if (external.canResume && !data?.question && task.resumeAt && (!task.archivePath || task.resumeAt !== 'verify')) buttons.push({ name: 'resume', primary: !external.input && !external.loading })
   }
   const confirmAction = (name: TaskAction) => {
     if (action.isPending) return
@@ -254,11 +278,13 @@ export function TaskDetails({ id, project, initialTab = 'plan', onBack, onOpenSe
           <time dateTime={task.updatedAt}>{copy.updated} {date(task.updatedAt)}</time>
         </div></div>
         <div className="task-stage">
-          <BoardStatusBadge task={{ ...task, planBlockers: data.planBlockers }} awaitingAnswer={!!data.question} />
+          {reviewLabel ? <Badge className="status status-waiting" variant="soft">
+            <span aria-hidden="true" />{reviewLabel}
+          </Badge> : <BoardStatusBadge task={{ ...task, planBlockers: data.planBlockers }} awaitingAnswer={!!data.question} />}
           {progress && progress.total > 0 && <div className="task-stage-progress">
             <progress aria-label={disk ? copy.diskProgress : copy.checklist} value={progress.complete} max={progress.total} />
-            <span>{disk ? copy.diskProgress : external.enabled ? copy.recordedProgress : ''} {progress.complete}/{progress.total}</span>
-            {disk && task.progress && <span>{copy.recordedProgress} {task.progress.complete}/{task.progress.total}</span>}
+            <span>{disk ? copy.diskProgress : external.enabled ? copy.recordedProgress : copy.checklist} {progress.complete}/{progress.total}</span>
+            {disk && task.progress && (disk.complete !== task.progress.complete || disk.total !== task.progress.total) && <span>{copy.recordedProgress} {task.progress.complete}/{task.progress.total}</span>}
           </div>}
           {external.enabled && <Button type="button" variant="ghost" size="1" title={copy.refreshProgress} aria-label={copy.refreshProgress}
             disabled={busy || external.loading} onClick={external.refresh}>
@@ -279,9 +305,11 @@ export function TaskDetails({ id, project, initialTab = 'plan', onBack, onOpenSe
           </div>
         </div>
       </div>
-      {(external.input || external.review?.reason) && <p className="muted" role="status">
-        {external.input ? copy.reviewHint : external.review?.reason}
-      </p>}
+      {(external.input || external.review?.reason) && <div className="review-next">
+        <span role="status">{external.input ? reviewHint : external.review?.reason}</span>
+        {disk?.remaining === 0 && <Button variant="ghost" size="1" type="button" disabled={busy || external.loading}
+          onClick={() => setEditReview(true)}><Settings2 size={14} />{copy.checkSetup}</Button>}
+      </div>}
       <ErrorBox error={external.error} retry={external.refresh} />
       {!!data.planBlockers?.length && <section className="plan-blockers">
         <h2>{copy.planNeedsAction}</h2>
@@ -292,8 +320,11 @@ export function TaskDetails({ id, project, initialTab = 'plan', onBack, onOpenSe
         </Button>)}
       </section>}
       {data.deliveryStage && <p role="status">{copy.deliveryStage[data.deliveryStage]}</p>}
-      {!shared && !active && ['ready', 'failed', 'interrupted'].includes(task.status) && <TaskReviewSummary detail={data}
-        target={targetUnavailable ? undefined : delivery.data?.targetSha} moved={moved} openChecks={() => setTab('acceptance')} />}
+      {active && !data.question && !data.deliveryStage && progress && progress.total > 0 && progress.remaining === 0 &&
+        <p className="muted">{reviewText.checkProgress}</p>}
+      {(task.status === 'delivered' || (!shared && !active && ['ready', 'failed', 'interrupted'].includes(task.status))) &&
+        <TaskReviewSummary key={[task.id, task.revision, task.verificationId].join('/')} detail={data}
+          target={targetUnavailable ? undefined : delivery.data?.targetSha} moved={moved} openChecks={tab === 'acceptance' ? undefined : openChecks} />}
       {!shared && <div className="task-previews"><PreviewControls projectId={task.projectId} task={task} /></div>}
       <ErrorBox error={delivery.error} retry={() => void delivery.refetch()} />
       {mergedRetry && <div className="context-line"><span>{copy.mergedPending}</span><code>{task.mergeSha}</code></div>}
@@ -302,7 +333,7 @@ export function TaskDetails({ id, project, initialTab = 'plan', onBack, onOpenSe
       <Tabs.Root value={tab} onValueChange={(value) => setTab(value as TaskTab)}>
         <Tabs.List className="detail-tabs" aria-label={copy.taskSections}>
           {tabs.map(({ value, label, icon: Icon }) =>
-            <Tabs.Trigger value={value} key={value}><Icon size={15} />{value === 'archive' && shared ? copy.deliveryReview : label}</Tabs.Trigger>
+            <Tabs.Trigger ref={value === 'acceptance' ? acceptanceTab : undefined} value={value} key={value}><Icon size={15} />{value === 'archive' && shared ? copy.deliveryReview : label}</Tabs.Trigger>
           )}
         </Tabs.List>
         <Tabs.Content value="plan" className="task-tab">
@@ -311,24 +342,27 @@ export function TaskDetails({ id, project, initialTab = 'plan', onBack, onOpenSe
           <Plan key={[task.id, task.goalVersion, task.revision, task.workspaceMode].join('/')} detail={data} />
         </Tabs.Content>
         <Tabs.Content value="execution" className="task-tab">
-          {shared && <ExecutionSummary detail={data} historical={!!disk} openChecks={() => setTab('acceptance')} />}
           <div className="task-records">
+            {shared && <ExecutionSummary detail={data} historical={external.enabled || !!task.reviewHeadSha}
+              openChecks={openChecks} />}
             <Team task={task} results={data.workerResults} />
             <RunHistory detail={data} />
           </div>
         </Tabs.Content>
         <Tabs.Content value="code" className="task-tab"><Code task={task} projectPath={project?.path} allowUndo={!active && !currentRun && !data.question} /></Tabs.Content>
-        <Tabs.Content value="acceptance" className="task-tab"><Acceptance key={task.goalVersion ?? 1} detail={data} /></Tabs.Content>
+        <Tabs.Content value="acceptance" className="task-tab"><Acceptance key={task.goalVersion ?? 1} detail={data} moved={moved} /></Tabs.Content>
         <Tabs.Content value="archive" className="task-tab"><ArchiveView detail={data} project={project} /></Tabs.Content>
       </Tabs.Root>
     </>}
     {editReview && external.enabled && task && <VerificationForm key={task.updatedAt} task={task} close={() => setEditReview(false)} />}
     {reviewing && <Modal className="review-workspace" title={copy.reviewWorkspace} onClose={external.close}>
       <div className="form-stack">
-        <p>{copy.reviewWorkspaceHelp}</p>
+        <p>{copy.reviewWorkspaceHelp} {reviewHead && reviewHead !== reviewing.baseSha && copy.reviewCommitHelp}</p>
         <Meta items={[
           [copy.projectDirectory, reviewing.worktree ?? project?.path],
           [copy.branch, reviewing.targetBranch ?? project?.branch],
+          ...(reviewHead && reviewHead !== reviewing.baseSha ? [[copy.baseCommit, reviewing.baseSha] as [string, string | undefined]] : []),
+          ...(reviewHead ? [[copy.reviewHead, reviewHead] as [string, string]] : []),
           [copy.changeId, reviewing.changeId],
           [copy.testCommand, reviewing.testCommand],
           ...(reviewing.verification === 'non_application' ? [] : [[copy.previewCommand, reviewing.previewCommand] as [string, string | undefined]]),

@@ -12,7 +12,7 @@ export function canInspectReview({ task, proposal, question, deliveryStage, rech
 
 export function reviewMatches(task: Task, review: ExternalReview) {
   return review.revision === task.revision && review.goalVersion === (task.goalVersion ?? 1) &&
-    review.updatedAt === task.updatedAt
+    review.updatedAt === task.updatedAt && (!review.baseSha || review.baseSha === task.baseSha)
 }
 
 export function reviewInput(task: Task, review?: ExternalReview): ExternalReviewInput | undefined {
@@ -23,9 +23,20 @@ export function reviewInput(task: Task, review?: ExternalReview): ExternalReview
 
 export function sameReview(task: Task, approved: Task, input: ExternalReviewInput, current?: ExternalReviewInput) {
   return task.id === approved.id && task.projectId === approved.projectId && task.worktree === approved.worktree &&
-    task.targetBranch === approved.targetBranch && task.verification === approved.verification &&
+    task.baseSha === approved.baseSha && task.targetBranch === approved.targetBranch && task.verification === approved.verification &&
     task.testCommand === approved.testCommand && task.previewCommand === approved.previewCommand &&
     JSON.stringify(task.browserSteps) === JSON.stringify(approved.browserSteps) &&
     current?.snapshot === input.snapshot && current.revision === input.revision &&
     current.goalVersion === input.goalVersion && current.updatedAt === input.updatedAt
+}
+
+// A newer commit may be eligible for verification while still blocking development.
+export function reviewActions(review?: ExternalReview) {
+  const advanced = !!review?.headSha && !!review.baseSha && review.headSha !== review.baseSha
+  return { advanced, allowResume: !!review && !review.blocked && !advanced }
+}
+
+export function currentCheck(task: Task, check: Detail['checks'][number]) {
+  return !!check.sha && check.sha === task.candidateSha && !!task.verificationId &&
+    check.verificationId === task.verificationId && check.revision === task.revision
 }

@@ -19,7 +19,7 @@ export function useRuntimeDraft(id: string) {
   function save(next: Draft) {
     useDrafts.setState({ [id]: next })
     try {
-      if (next.text) sessionStorage.setItem(key, encodeDraft(next))
+      if (next.text || next.paths?.length) sessionStorage.setItem(key, encodeDraft(next))
       else sessionStorage.removeItem(key)
       setWarning('')
     } catch {

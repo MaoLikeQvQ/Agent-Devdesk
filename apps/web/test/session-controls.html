@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="UTF-8">
+<title>会话入口、工具与授权回归</title>
+<main id="sample"></main>
+<script type="module">
+  import { createElement as h, useState } from 'react'
+  import { createRoot } from 'react-dom/client'
+  import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+  import { Theme } from '@radix-ui/themes'
+  import { PromptInput } from '../src/features/session/prompt-input.tsx'
+  import { SessionAccessMode } from '../src/features/session/access-mode.tsx'
+  import { ProposalCard } from '../src/features/runtime/chat/cards.tsx'
+  import { ProjectSidebar } from '../src/features/workbench/project-sidebar.tsx'
+  import { useUi } from '../src/features/workbench/workbench-state.ts'
+  import '../src/styles/index.css'
+  import '../src/features/runtime/chat/chat.css'
+
+  const params = new URLSearchParams(location.search)
+  const appearance = params.has('dark') ? 'dark' : 'light'
+  document.documentElement.dataset.theme = appearance
+  // Keep the fixture local. No messages, terminal launches or real approvals.
+  window.fetch = async () => Response.json({ jobs: [], assets: [], running: true, pending: params.get('pending') })
+  useUi.getState().selectProject('a')
+  const project = { id: 'a', name: '示例工程' }
+  function Example() {
+    const [value, set] = useState('保留草稿')
+    const [files, attach] = useState([])
+    const [events, record] = useState([])
+    const log = event => record(previous => [...previous, event])
+    return h('div', { className: 'conversation runtime-chat', style: { height: 'auto' } },
+      h('div', { className: 'composer-wrap' }, h(PromptInput, {
+        value, files, onFilesChange: attach, privacyScope: { sessionId: 's', projectId: 'a' },
+        label: '草稿', disabled: false, onValueChange: set, onSubmit: () => log('send'),
+        accessControl: h(SessionAccessMode, { value: 'full', onChange: log }),
+      })),
+      ...[false, true].map((quick, i) => h(ProposalCard, {
+        key: i, project, sessionId: 's', pending: true, decide: (action, approval) => log([action, approval]),
+        proposal: { id: 'p' + i, title: '提案', goal: '目标', criteria: [],
+          review: quick ? { quick: { baseBranch: 'test', baseSha: 'abcdef' } } : undefined },
+      })),
+      h('output', { id: 'events' }, JSON.stringify(events)),
+      h('div', { style: { height: 500, width: 245 } }, h(ProjectSidebar, {
+        ready: true, projects: [project], sessions: [], recentSessions: [], busySessionIds: [],
+        addProjectSession: log, clearProjectView: () => {},
+      })))
+  }
+  createRoot(document.querySelector('#sample')).render(h(QueryClientProvider, { client: new QueryClient() },
+    h(Theme, { appearance }, h(Example))))
+</script>
+</html>

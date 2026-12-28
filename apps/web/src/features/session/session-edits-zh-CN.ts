@@ -1,8 +1,13 @@
 export const editCopy = {
   workspace: '本会话工作区',
+  accessDetail: {
+    ask: '运行检查命令前也会询问。',
+    smart: 'Git 状态和差异检查自动执行，项目脚本先询问。',
+    full: '命令以本机用户权限运行，可访问项目外文件。',
+  },
   workspaceOptions: {
-    shared: { label: '共享', title: '共享当前分支', hint: '直接在项目目录协作，沿用本会话的操作权限。' },
-    isolated: { label: '隔离', title: '隔离任务', hint: '先审阅提案，确认后在独立工作区实施。' },
+    shared: { label: '共享', title: '共享当前分支', hint: '按会话权限直接编辑当前项目目录，其他协作者可立即看到修改。' },
+    isolated: { label: '隔离', title: '隔离任务', hint: '确认提案后在独立工作区开发，合入后才会更新目标分支。' },
   },
   workspaceUnavailable: '工作区切换未生效，请刷新后重试。',
   verification: { current: '本轮文件与检查通过时一致', stale: '检查已过期，请重新验证', unchecked: '尚无有效检查' },

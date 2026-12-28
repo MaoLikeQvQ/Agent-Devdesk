@@ -20,9 +20,9 @@ export function ExecutionSummary({
   const latest = latestLead(detail)
   if (!latest && !issue && !next) return null
   const showChecks = !question && (blocked || task.status === 'failed' || task.status === 'interrupted')
-  return <section className="task-report" aria-label={copy.runOverview}>
+  const report = <section className="task-report" aria-label={historical ? copy.previousAttempt : copy.runOverview}>
     <header>
-      <h2>{historical ? copy.previousAttempt : copy.runOverview}</h2>
+      {!historical && <h2>{copy.runOverview}</h2>}
       {latest && <time dateTime={latest.startedAt}>{date(latest.startedAt)}{latest.endedAt && ' – ' + date(latest.endedAt)}</time>}
       {showChecks && <Button variant="ghost" size="1" type="button" onClick={openChecks}>{copy.viewCheckDetails}<ChevronRight size={14} /></Button>}
     </header>
@@ -46,4 +46,9 @@ export function ExecutionSummary({
       <summary>{copy.failureDetails}</summary><pre>{diagnosticText(task.error)}</pre>
     </details>}
   </section>
+  if (!historical) return report
+  return <details key={latest?.id ?? task.updatedAt}>
+    <summary><ChevronRight size={14} />{copy.previousAttempt}<span>{date(latest?.endedAt ?? task.updatedAt)}</span></summary>
+    {report}
+  </details>
 }

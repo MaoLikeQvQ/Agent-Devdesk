@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { ExternalReview, Task, TaskDetail } from '@agent-devdesk/contracts'
-import { canInspectReview, reviewInput, sameReview } from '../src/features/task-detail/external-review'
+import { canInspectReview, currentCheck, reviewActions, reviewInput, sameReview } from '../src/features/task-detail/external-review'
 
 const task: Task = {
   id: 'task', projectId: 'project', title: '本地验收', workspaceMode: 'shared', worktree: '/project',
@@ -50,4 +50,38 @@ test('confirmation becomes invalid when scope, commands, browser steps or snapsh
     { id: 'other' }, { projectId: 'other' }, { worktree: '/new' }, { testCommand: 'other' },
     { previewCommand: 'other' }, { browserSteps: [] }, { targetBranch: 'new' },
   ]) assert.equal(sameReview({ ...task, ...patch }, task, input, input), false)
+})
+
+test('advanced HEAD allows only snapshot revalidation while preserving both progress records', () => {
+  const original = { ...task, baseSha: 'a'.repeat(40) }
+  const moved = { ...review, baseSha: original.baseSha, headSha: 'b'.repeat(40), blocked: true }
+  assert.deepEqual(reviewActions(moved), { advanced: true, allowResume: false })
+  assert.equal(reviewActions({ ...moved, blocked: false }).allowResume, false)
+  assert.equal(reviewActions({ ...moved, headSha: original.baseSha, blocked: false }).allowResume, true)
+  const input = reviewInput(original, moved)!
+  assert.equal(input.snapshot, moved.snapshot)
+  assert.equal(moved.progress?.complete, 20)
+  assert.equal(original.progress?.complete, 17)
+  assert.equal(reviewInput({ ...original, baseSha: moved.headSha }, moved), undefined)
+  assert.equal(sameReview({ ...original, baseSha: moved.headSha }, original, input, input), false)
+})
+
+test('blocked inspection keeps progress visible but grants neither development nor verification', () => {
+  const blocked = { ...review, eligible: false, blocked: true, reason: '分支已变化' }
+  assert.equal(reviewActions(blocked).allowResume, false)
+  assert.equal(reviewActions(undefined).allowResume, false)
+  assert.equal(reviewInput(task, blocked), undefined)
+  assert.equal(blocked.progress?.complete, 20)
+})
+
+test('history separates old checks even if the new run uses the same snapshot', () => {
+  const verified = { ...task, candidateSha: 'candidate', verificationId: 'new' }
+  const check: TaskDetail['checks'][number] = {
+    id: 'check', taskId: task.id, kind: 'test', name: 'test', success: false, output: '',
+    revision: task.revision, verificationId: 'new', sha: 'candidate',
+  }
+  assert.equal(currentCheck(verified, check), true)
+  for (const patch of [{ verificationId: 'old' }, { sha: 'older' }, { revision: 1 }, { sha: undefined }]) {
+    assert.equal(currentCheck(verified, { ...check, ...patch }), false)
+  }
 })

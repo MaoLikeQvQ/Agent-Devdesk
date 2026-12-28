@@ -12,7 +12,7 @@ import { runtime as labels } from '../runtime/zh-CN'
 import { ArchiveButton } from './session-archive'
 import { RequestLogLink } from '../request-logs/request-logs'
 import { useUi } from './workbench-state'
-import { sidebarSessions, type ProjectSession } from './session-navigation'
+import { newSessionProjectId, sidebarSessions, type ProjectSession } from './session-navigation'
 import type { Snapshot as ProjectSnapshot } from '@agent-devdesk/contracts/engine/contracts.js'
 import type { Destination } from './project-content'
 
@@ -53,6 +53,8 @@ export function ProjectSidebar({ ready, projects, sessions, recentSessions, open
   const needle = search.trim().toLocaleLowerCase()
   const showRecent = needle ? searchRecentOpen : recentOpen
   const current = projects.find(item => item.id === projectId)
+  const targetId = newSessionProjectId(view, projectId, sessionId, sessions, destination?.workspaceId)
+  const target = projects.find(item => item.id === targetId)
   useEffect(() => {
     if (projectId) setExpanded(state => ({ ...state, [projectId]: true }))
     if (projectId || sessionId) setSearch('')
@@ -212,7 +214,13 @@ export function ProjectSidebar({ ready, projects, sessions, recentSessions, open
           }}>{searchOpen ? <X size={17} /> : <Search size={17} />}</IconButton></Tooltip>
     </header>
     <nav className="sidebar-actions" aria-label={copy.navigation}>
-      <Button variant="ghost" className="sidebar-row" disabled={!ready} onClick={() => addProjectSession(null)}><SquarePen size={16} /><span>{copy.newSession}</span></Button>
+      {target && <Button variant="ghost" className="sidebar-row" disabled={!ready} title={copy.newProjectSession(target.name)}
+        onClick={() => addProjectSession(target.id)}>
+        <SquarePen size={16} /><span>{copy.newSession} · {target.name}</span>
+      </Button>}
+      <Button variant="ghost" className="sidebar-row" disabled={!ready} onClick={() => addProjectSession(null)}>
+        <SquarePen size={16} /><span>{copy.newSession}{target && ` · ${copy.ungrouped}`}</span>
+      </Button>
       <Button variant="ghost" className="sidebar-row" aria-current={view === 'workspace' && !sessionId && !current ? 'page' : undefined}
         onClick={() => chooseProject(null)}>
         <House size={16} /><span>{copy.home}</span>
@@ -276,7 +284,7 @@ export function ProjectSidebar({ ready, projects, sessions, recentSessions, open
                     </DropdownMenu.Item>)}
                   </DropdownMenu.Content>
                 </DropdownMenu.Root>
-                <Tooltip content={copy.newSession}>
+                <Tooltip content={copy.newProjectSession(project.name)}>
                   <IconButton type="button" variant="ghost" size="1" aria-label={copy.newProjectSession(project.name)}
                     onClick={() => addProjectSession(project.id)}><SquarePen size={15} /></IconButton>
                 </Tooltip>

@@ -1,9 +1,9 @@
 import { accessSync, constants, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 
-function hasPnpm(directory: string) {
+export function hasExecutable(directory: string, name: string) {
   if (!isAbsolute(directory) || directory.includes(delimiter)) return false;
-  const file = join(directory, "pnpm");
+  const file = join(directory, name);
   try {
     accessSync(file, constants.X_OK);
     return statSync(file).isFile();
@@ -12,7 +12,7 @@ function hasPnpm(directory: string) {
   }
 }
 
-function nvmBins(root: string) {
+export function nvmBins(root: string) {
   if (!isAbsolute(root) || root.includes(delimiter)) return [];
   const versions = join(root, "versions", "node");
   let installed: string[];
@@ -40,6 +40,7 @@ function nvmBins(root: string) {
 
 /** Finder launches the managed service without the login shell's PATH. */
 export function desktopPnpmBin(path: string[], home: string, env: NodeJS.ProcessEnv) {
+  const hasPnpm = (directory: string) => hasExecutable(directory, "pnpm");
   if (path.some(hasPnpm)) return;
   const preferred = [env.PNPM_HOME, env.NVM_BIN, join(home, "Library", "pnpm"), join(home, ".volta", "bin")];
   return preferred.find(directory => directory && hasPnpm(directory))

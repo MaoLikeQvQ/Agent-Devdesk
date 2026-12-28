@@ -7,13 +7,14 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { IPty } from "node-pty";
 import type { TerminalProfile, TerminalSize } from "@agent-devdesk/contracts";
+import { toolHomes } from "../workspace/command-environment.js";
 
 const requireModule = createRequire(import.meta.url);
 const run = promisify(execFile);
 
 function childEnvironment() {
   // Do not pass service, model, proxy or agent credentials to the user's new shell.
-  const env: Record<string, string> = { COLORTERM: "truecolor", TERM_PROGRAM: "Agent-Devdesk" };
+  const env: Record<string, string> = { ...toolHomes(process.env), COLORTERM: "truecolor", TERM_PROGRAM: "Agent-Devdesk" };
   for (const key of ["HOME", "PATH", "USER", "LOGNAME", "LANG", "LC_CTYPE", "TMPDIR", "TEMP", "TMP",
     "SystemRoot", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PATHEXT"]) {
     if (process.env[key]) env[key] = process.env[key];

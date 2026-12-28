@@ -33,7 +33,7 @@
     const edits = useSessionEdits({ sessionId: owner.id, project: owner.project, projectId: 'project', enabled: true,
       messages, busy: false, blocked: false, send: () => { throw Error('计划操作不可发消息') } })
     return h(CommandWorkspace, { ...owner, planAttempts: edits.planAttempts },
-      edits.history.get('request')?.changes, edits.approval,
+      h('div', { id: 'history' }, edits.history.get('request')?.changes, h('div', { id: 'spacer' })), edits.approval,
       h(SessionActivity, { entries: [trace, { ...trace, id: 'old' }], live: false }))
   }
   const assert = (ok, message) => { if (!ok) throw Error(message) }
@@ -105,6 +105,19 @@
     resume.click(); resume.click()
     await click('允许本次')
     await until(() => visible('已用 3 秒') && visible('依赖：B（失败）'), '历史时间或依赖结果丢失')
+    const history = sample.querySelector('#history')
+    const toggle = history.querySelector('.check-plan > .activity-toggle')
+    toggle.click()
+    await until(() => toggle.getAttribute('aria-expanded') === 'false', '未收起检查详情')
+    assert(button('停止检查') && !button('停止检查').disabled, '收起后停止操作丢失')
+    history.style.cssText = 'height:180px;overflow:auto'
+    sample.querySelector('#spacer').style.height = '600px'
+    history.scrollTop = history.scrollHeight
+    await click('查看步骤')
+    await until(() => !button('查看步骤') && toggle.getAttribute('aria-expanded') === 'true', '定位后未回到原计划')
+    assert(document.activeElement === toggle && visible('测试需重试'), '定位丢失键盘焦点或重试提示')
+    history.removeAttribute('style')
+    sample.querySelector('#spacer').removeAttribute('style')
     assert(!details.length && !visible('LOCAL_ONLY'), '折叠时读取了本机详情')
     assert(sample.querySelectorAll('.session-trace .command-trace').length === 1, '旧命令丢失或计划命令重复')
     sample.querySelector('.check-plan .command-trace .activity-toggle').click()
@@ -116,6 +129,21 @@
     assert(!button('继续') && visible('测试数：未知'), '停止后错误恢复或伪造统计')
     assert(calls.map(item => item.action).join() === 'pause,resume,approve,retry,stop', '操作重复或缺失')
     assert(new Set(calls.map(item => item.operationId)).size === calls.length, '复用了操作键')
+    plan.id = 'fresh'
+    plan.steps = [{ key: 'A', kind: 'test', state: 'running', retryable: false, dependsOn: [], attempts: [] }]
+    plan.intent = 'active'
+    plan.report = { completed: 0, total: 1, passed: false, counts: { running: 1 } }
+    const update = () => cache.invalidateQueries({ queryKey: ['check-plans'] })
+    await update()
+    await until(() => visible('运行中') && button('暂停'), '运行中未显示状态和控制')
+    const fresh = history.querySelector('.check-plan > .activity-toggle')
+    assert(fresh.getAttribute('aria-expanded') === 'false', '常规运行应默认显示摘要')
+    plan.version++
+    plan.steps[0].state = 'success'
+    plan.report = { completed: 1, total: 1, passed: true, counts: { success: 1 }, tests: 3 }
+    await update()
+    await until(() => visible('全部通过') && visible('测试数：3'), '完成摘要未显示结果')
+    assert(!button('停止检查') && !button('查看步骤'), '完成后仍然提示干预')
   }
   try {
     await verify(false)

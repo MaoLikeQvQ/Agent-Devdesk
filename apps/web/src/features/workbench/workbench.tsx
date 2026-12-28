@@ -21,6 +21,7 @@ import { SunMoon } from '../../shared/ui/animate-ui/sun-moon'
 import { ErrorBox, Loading, Modal } from '../../shared/ui/ui'
 import { Conversation } from '../session/conversation'
 import { useDrafts } from '../session/drafts'
+import { pathCopy } from '../session/path-zh-CN'
 import { Settings, SettingsNavigation } from '../settings/settings'
 import { TaskTrashDialog } from '../settings/task-trash'
 import { taskTrashGroups } from '../task-board/trash'
@@ -39,8 +40,11 @@ import { useTheme } from './theme'
 import { useUi, type SettingsTab } from './workbench-state'
 import { activeMain, type ProjectSession } from './session-navigation'
 import { WorkspaceHome } from './workspace-home'
+import { HomeDashboard, homeRuntimeKey, readHomeSnapshot } from './home-dashboard'
+import { homeActionsCopy } from './home-actions-zh-CN'
+import { homeViewAvailable, type HomeRuntime } from './home-items'
 
-type OpenProjectOptions = { startNew?: boolean; launch?: boolean; recent?: ProjectSession }
+type OpenProjectOptions = { startNew?: boolean; launch?: boolean; recent?: ProjectSession; home?: HomeRuntime }
 
 function handleContextMenu(event: MouseEvent) {
   if (event.defaultPrevented) return
@@ -132,8 +136,24 @@ export function Workbench() {
     const { data } = await runtimes.refetch({ throwOnError: true })
     return data?.find(item => item.path === owner.path && item.status === 'running' && item.runtimeId)
   }
+  // Refresh a stale dashboard link without replaying the user's old selection.
+  // A replacement instance gets its own query when the project list changes.
+  async function refreshHomeProject({ engineProjectId, runtimeId }: Pick<HomeRuntime, 'engineProjectId' | 'runtimeId'>) {
+    const result = await runtimes.refetch()
+    if (result.isSuccess && result.data.some(item => item.status === 'running' && item.id === engineProjectId && item.runtimeId === runtimeId)) {
+      await client.invalidateQueries({ queryKey: homeRuntimeKey(engineProjectId, runtimeId), exact: true })
+    }
+  }
   const enter = useMutation({
-    mutationFn: async ({ id, startNew, launch, recent }: { id: string } & OpenProjectOptions) => {
+    mutationFn: async ({ id, startNew, launch, recent, home }: { id: string } & OpenProjectOptions) => {
+      if (home) {
+        const current = await runningProject(id)
+        if (!current || home.projectId !== id || current.id !== home.engineProjectId || current.runtimeId !== home.runtimeId)
+          throw new Error(homeActionsCopy.unavailable)
+        const { project, data } = await readHomeSnapshot(current)
+        if (!homeViewAvailable(home, data)) throw new Error(homeActionsCopy.unavailable)
+        return { project, workspaceId: id, view: home.view }
+      }
       const summary = launch || recent ? await api.engine.openFromWorkspace(id).catch(error => {
         if (!recent && error instanceof ApiError && error.code === 'PROJECT_FOLDER_ONLY') return null
         throw error
@@ -299,20 +319,34 @@ export function Workbench() {
   useEffect(() => {
     if (!ready || !desktop.available()) return
     let active = true
+    let dragging: Element | null = null
+    function highlight(conversation: Element | null, available = false) {
+      if (dragging !== conversation) {
+        dragging?.removeAttribute('data-path-drop')
+        dragging = conversation
+      }
+      const hint = available ? pathCopy.drop : pathCopy.unavailable
+      if (dragging && dragging.getAttribute('data-path-drop') !== hint) dragging.setAttribute('data-path-drop', hint)
+    }
     const listening = desktop.onFolderDrop((event) => {
       if (!active) return
-      if (projectFormOpen) setNativeDragging(event.type === 'enter' || event.type === 'over')
+      const hovering = event.type === 'enter' || event.type === 'over'
+      if (projectFormOpen) setNativeDragging(hovering)
       if (!projectFormOpen && !sidebarOpen) {
         const position = event.type === 'leave' ? null : event.position
-        const target = position && document.elementFromPoint(position.x / devicePixelRatio, position.y / devicePixelRatio)?.closest('.composer')
-        document.querySelectorAll('.composer').forEach(form => form.toggleAttribute('data-dragging', form === target && event.type !== 'drop'))
+        const hit = position && document.elementFromPoint(position.x / devicePixelRatio, position.y / devicePixelRatio)
+        const dialog = document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"], dialog[open]')
+        const conversation = hit?.closest('.conversation')
+        const form = hit?.closest('form.composer') ?? conversation?.querySelector('form.composer')
+        const target = form && (!dialog || dialog.contains(form)) && form.querySelector('textarea:enabled:not([readonly])') ? form : null
+        const zone = conversation && (!dialog || dialog.contains(conversation)) ? conversation : null
+        highlight(hovering ? zone : null, !!target)
         if (event.type === 'drop' && target) {
-          target.dispatchEvent(new CustomEvent('attachment-drop', { detail: event.paths }))
-          return
+          target.dispatchEvent(new CustomEvent<string[]>('path-drop', { detail: event.paths }))
         }
+        if (conversation || form || dialog) return
       }
       if (event.type !== 'drop') return
-      if (!projectFormOpen && !sidebarOpen && document.querySelector('[role="dialog"][data-state="open"]')) return
       setSidebarOpen(false)
       setProjectFormOpen(true)
       setNativeDrop({ path: event.paths.length === 1 ? event.paths[0] : undefined })
@@ -332,6 +366,7 @@ export function Workbench() {
     window.addEventListener('keydown', handleOpen)
     return () => {
       active = false
+      highlight(null)
       window.removeEventListener('keydown', handleOpen)
       void listening.then((unlisten) => unlisten?.())
     }
@@ -372,10 +407,13 @@ export function Workbench() {
     else setSidebarVisible(!sidebarVisible)
   }
   const closeProjectForm = () => { setProjectFormOpen(false); setNativeDrop(undefined); setNativeDragging(false) }
+  const homeTrigger = useRef<HTMLButtonElement | null>(null)
   const closeTaskPanel = () => {
+    const trigger = homeTrigger.current
+    homeTrigger.current = null
     ui.set({ panelOpen: false })
     if (session) panelToggle.current?.focus()
-    else requestAnimationFrame(() => boardHeading.current?.focus())
+    else requestAnimationFrame(() => (trigger?.getClientRects().length ? trigger : boardHeading.current)?.focus())
   }
 
   const sessionBoard = session?.projectId && sidePanel && !panelOpen && (
@@ -502,7 +540,21 @@ export function Workbench() {
                   <Conversation key={session.id} id={session.taskId} openDetails={() => ui.openTask(session.taskId)}
                     onOrigin={selected?.originMainSessionId ? () => ui.selectSession(selected.originMainSessionId!, selected.projectId) : undefined} />
                 </ChatWindow>
-                : <WorkspaceHome tasks={tasks} projects={projects} usage={model.usage} showProject={!ui.projectId} awaitingAnswerTaskIds={model.awaitingAnswerTaskIds ?? []} openTask={ui.openTask} boardHeading={boardHeading} />)}
+                : <>
+                  <HomeDashboard key={ui.projectId} snapshot={model} projectId={ui.projectId} stale={snapshot.isError}
+                    runtimes={runtimes} refreshProject={refreshHomeProject} create={addSession} open={(target, trigger) => {
+                      if (target.kind === 'runtime') return openProject(target.projectId, { home: target })
+                      if (target.kind === 'session') {
+                        clearProjectView()
+                        return ui.selectSession(target.id, target.projectId)
+                      }
+                      homeTrigger.current = trigger
+                      ui.openTask(target.id, target.tab)
+                    }} />
+                  <WorkspaceHome tasks={tasks} projects={projects} usage={model.usage} showProject={!ui.projectId}
+                    awaitingAnswerTaskIds={model.awaitingAnswerTaskIds ?? []} boardHeading={boardHeading}
+                    openTask={id => { homeTrigger.current = null; ui.openTask(id) }} />
+                </>)}
             </div>
           </>}
         </main>
@@ -537,8 +589,13 @@ export function Workbench() {
       </Modal>}
       {enter.isPending && <Modal title={labels.opening} onClose={() => {}}><Loading /></Modal>}
       {enter.isError && <Modal title={labels.open} onClose={enter.reset}>
-        <ErrorBox error={enter.error} retry={() => enter.mutate(enter.variables)} />
-        {!enter.variables.recent && enter.error instanceof ApiError && enter.error.code === 'PROJECT_ROOT' && <div className="form-stack">
+        <ErrorBox error={enter.error} retryLabel={enter.variables.home ? homeActionsCopy.refresh : copy.retry} retry={() => {
+          const { home } = enter.variables
+          if (!home) return enter.mutate(enter.variables)
+          enter.reset()
+          void refreshHomeProject(home)
+        }} />
+        {!enter.variables.home && !enter.variables.recent && enter.error instanceof ApiError && enter.error.code === 'PROJECT_ROOT' && <div className="form-stack">
           <p>{labels.legacyHint}</p>
           <Button onClick={() => openWorkspaceSession(enter.variables.id, enter.variables.startNew)}>{labels.legacy}</Button>
         </div>}

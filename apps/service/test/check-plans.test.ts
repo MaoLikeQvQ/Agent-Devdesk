@@ -33,6 +33,46 @@ test("only a complete bounded DAG is accepted; unrelated conversation and single
     assert.throws(() => graph({ steps: invalid }));
 });
 
+test("explicit plans accept independent horizontal spacing around dependency separators", () => {
+  const expected = [
+    { key: "A", kind: "typecheck", dependsOn: [] },
+    { key: "B", kind: "test", dependsOn: [] },
+    { key: "C", kind: "build", dependsOn: ["A", "B"] },
+  ];
+  const spacing = ["", " ", "\t", "\u3000", "  ", "\t\t", "\u3000\u3000", " \t\u3000 \t"];
+  for (const left of spacing) {
+    for (const right of spacing) {
+      const input = `创建项目检查计划：A 类型检查，B 测试，C 构建依赖 A${left}、${right}B。`;
+      assert.deepEqual(explicitGraph(input), expected, JSON.stringify(input));
+    }
+  }
+  assert.deepEqual(explicitGraph("创建项目检查计划：A1 类型检查，B2 测试，C3 构建依赖 B2 、 A1。"), [
+    { key: "A1", kind: "typecheck", dependsOn: [] },
+    { key: "B2", kind: "test", dependsOn: [] },
+    { key: "C3", kind: "build", dependsOn: ["B2", "A1"] },
+  ]);
+});
+
+test("explicit plans reject empty dependency items and never join dependencies across lines", () => {
+  for (const list of ["、B", "A、", "A、、B", "A、 \t\u3000、B", "A、 B、 ",
+    "A\n、B", "A、\nB", "A\r\n、B", "A、\r\nB", "A\r、B", "A、\rB"]) {
+    assert.equal(explicitGraph(`创建项目检查计划：A 类型检查，B 测试，C 构建依赖 ${list}。`), undefined, JSON.stringify(list));
+  }
+});
+
+test("explicit plans preserve graph errors for duplicate or unknown dependencies, duplicate steps and cycles", () => {
+  for (const body of ["A 类型检查，B 测试，C 构建依赖 A、 A", "A 类型检查，B 测试，C 构建依赖 A、 Z",
+    "A 类型检查，A 测试", "A 类型检查依赖 B，B 测试依赖 A"]) {
+    assert.throws(() => explicitGraph(`创建项目检查计划：${body}。`), { code: "INVALID_CHECK_GRAPH" }, body);
+  }
+});
+
+test("questions, single commands and single steps do not create explicit plans", () => {
+  for (const input of ["如何建立项目检查计划：A 类型检查，B 测试？", "pnpm test", "建立项目检查计划：A 测试"]) {
+    assert.equal(explicitGraph(input), undefined, input);
+  }
+});
+
 test("legacy SQLite rows survive incremental schema setup, expiration, close and reopen without manufacturing plans", async t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "plan-legacy-")));
   const file = join(root, "old.sqlite"), now = new Date().toISOString();

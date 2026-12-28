@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Button } from '@radix-ui/themes'
+import { Button, Progress } from '@radix-ui/themes'
+import { checklistProgress, taskAction } from './progress'
+import { progressText } from './progress-zh-CN'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Snapshot, Task } from '@agent-devdesk/contracts/engine/contracts.js'
 import type { EngineProject } from '../../../engine'
@@ -61,6 +63,9 @@ function Panel({ project, snapshot, task, refresh, onSession, onDelete, revision
   const action = useMutation({ mutationFn: (kind: 'pause' | 'resume') => api[kind](), onSettled: reload })
   const session = snapshot.sessions.find((s) => s.target === 'task' && s.taskId === task.id)
   const resume = task.status === 'paused' || task.status === 'failed'
+  const next = taskAction(task.status, session?.pendingQuestionId)
+  const status = t.status[task.status]
+  const phase = task.phase.trim()
   return (
     <div className="runtime-task">
       <header>
@@ -68,12 +73,16 @@ function Panel({ project, snapshot, task, refresh, onSession, onDelete, revision
           {task.id} · {t.goal} {task.goalRevision} · {t.elapsed} <TaskTime project={project} elapsed={task.elapsed} />
         </small>
         <h3>{task.title}</h3>
-        <p>
-          {t.status[task.status]} · {task.phase}
-        </p>
-        {task.pauseReason && <p>{task.pauseReason}</p>}
+        <div role="status" className="runtime-task-status">
+          <strong>{status}</strong>
+          {phase && phase !== status && phase !== task.pauseReason && <span>{task.phase}</span>}
+          {next === 'review' && tab !== 'delivery' && <span>{progressText.review}</span>}
+        </div>
+        {task.pauseReason && task.pauseReason !== status && <p>{task.pauseReason}</p>}
         <div className="runtime-task-row">
-          {session && <Button onClick={() => onSession(session.id)}>{t.lead}</Button>}
+          {session && <Button variant={next === 'answer' ? 'solid' : 'soft'} onClick={() => onSession(session.id)}>
+            {next === 'answer' ? progressText.answer : t.lead}
+          </Button>}
           {snapshot.sessions.some((s) => s.id === task.originMainSessionId) && (
             <Button variant="soft" onClick={() => onSession(task.originMainSessionId)}>
               {t.main}
@@ -81,7 +90,7 @@ function Panel({ project, snapshot, task, refresh, onSession, onDelete, revision
           )}
           {task.status !== 'completed' && task.status !== 'pausing' && (
             <Button
-              variant="soft"
+              variant={next === 'resume' ? 'solid' : 'soft'}
               disabled={action.isPending}
               onClick={() => action.mutate(resume ? 'resume' : 'pause')}
             >
@@ -150,6 +159,7 @@ function Recovery({ ctx, task, openDelivery }: { ctx: Context; task: Task; openD
 function Plan({ ctx, task }: { ctx: Context; task: Task }) {
   const detail = useRead(ctx, 'detail', ctx.api.detail)
   const [show, setShow] = useState(false)
+  const progress = detail.data && checklistProgress(detail.data.todos)
   return (
     <>
       <p>{task.confirmedGoal}</p>
@@ -159,14 +169,21 @@ function Plan({ ctx, task }: { ctx: Context; task: Task }) {
         <Pending query={detail} />
       ) : (
         <>
-          <h4>
-            {t.todos} · {detail.data.todos.filter((todo) => todo.done).length}/{detail.data.todos.length}
-          </h4>
-          {detail.data.todos.map((todo) => (
-            <p key={todo.id}>
-              {todo.done ? '☑' : '☐'} {todo.text}
-            </p>
-          ))}
+          <h4>{t.todos}{progress && ` · ${progressText.count(progress.done, progress.total)}`}</h4>
+          {progress ? (
+            <>
+              <Progress size="1" aria-label={t.todos} value={100 * progress.done / progress.total} />
+              {progress.done === progress.total && <small>{progressText.boundary}</small>}
+              <ul className="runtime-task-checklist">
+                {detail.data.todos.map(todo => (
+                  <li key={todo.id} data-done={todo.done}>
+                    <small>{todo.done ? progressText.done : progressText.pending}</small>
+                    <span>{todo.text}</span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : <p>{progressText.empty}</p>}
           <Events events={detail.data.events} />
         </>
       )}

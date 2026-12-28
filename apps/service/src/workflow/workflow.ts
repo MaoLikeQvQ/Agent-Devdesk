@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, realpathSync, readdirSync, mkdirSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { projectFolder } from "../workspace/project-folders.js";
-import { projectTest, taskPreview } from "./verification-command.js";
+import { projectTest, taskPreview, verificationPreflight } from "./verification-command.js";
 import { git, openSpec, run } from "../workspace/commands.js";
 import { AppError, errorMessage, now, RoleConfig } from "../domain/domain.js";
 import type { Project, RoleId, Check, Task } from "../domain/domain.js";
@@ -31,7 +31,7 @@ import { ProjectRuntimeManager } from "../agent/project-runtime.js";
 import { previewRuntime } from "../previews/runtime.js";
 import { readMaterial } from "./delivery-materials.js";
 import { renderReport, requiredChecks, reviewEvidence } from "./review-evidence.js";
-import { assertReviewCurrent, confirmExternalReview, externalReport, validateExternalPlan } from "./external-review.js";
+import { assertExternalSnapshot, confirmExternalReview, externalReport, validateExternalPlan } from "./external-review.js";
 import { workerControls, workerResult, workerResultParameters } from "./worker-tools.js";
 import { resolveHarness } from "../agent/harness.js";
 import { assertIntegrated, dependencies, includeDependencies } from "./task-plan.js";
@@ -353,11 +353,10 @@ export class Workflow {
         await validateExternalPlan(this, task, signal);
         const verified = await this.verify(task, signal, "external");
         const delivery = await externalReport(this, verified, signal);
-        await assertSharedSnapshot(this.store, verified, signal);
-        assertReviewCurrent(this, verified, signal);
+        await assertExternalSnapshot(this, verified, signal);
         this.store.db.transaction(() => {
           this.saveCheck(verified, "review", "外部改动复验报告", true, renderReport(delivery), { delivery });
-          this.store.update(id, { status: "delivered", resumeAt: undefined }, "外部改动复验通过，已保留工作区，未提交或合入");
+          this.store.update(id, { status: "delivered", resumeAt: undefined }, "外部改动复验通过，本轮未执行提交或合入");
         })();
       } finally {
         writes.release();
@@ -937,10 +936,12 @@ export class Workflow {
     const cwd = input.worktree;
     const shared = input.workspaceMode === "shared";
     if (!cwd || !input.candidateSha || (!shared && !input.archivePath)) throw new AppError(409, "CANDIDATE_MISSING", "当前没有已归档的候选");
-    await checkTaskBranch(input, signal);
-    if (shared) await assertSharedSnapshot(this.store, input, signal);
-    else assertArchive(input, this.store.proposal(input.id, input.revision));
-    if (mode === "external") assertReviewCurrent(this, input, signal);
+    if (mode === "external") await assertExternalSnapshot(this, input, signal);
+    else {
+      await checkTaskBranch(input, signal);
+      if (shared) await assertSharedSnapshot(this.store, input, signal);
+      else assertArchive(input, this.store.proposal(input.id, input.revision));
+    }
     const task = postMerge ? { ...input, verificationId: randomUUID() } : this.store.update(input.id, { status: "verifying", verificationId: randomUUID(), mergeIntent: undefined, error: undefined, resumeAt: shared ? "implement" : "verify" }, shared ? "正在验收当前项目目录" : "验证已归档的候选提交");
     signal.throwIfAborted();
     const sha = task.candidateSha!;
@@ -970,6 +971,18 @@ export class Workflow {
           throw new AppError(409, "VERIFY_DEPENDENCIES_FAILED", "验收依赖安装失败，测试尚未执行。请查看依赖准备记录后重新验收");
         }
       }
+      // A preview configuration issue must not hide the project's test result.
+      const preflight = (kind: "test" | "browser") => {
+        for (const item of verificationPreflight(task, verification, signal)) {
+          if (item.kind !== kind) continue;
+          if (item.blocking) {
+            this.saveCheck(task, item.kind, "验收环境预检", false, item.message);
+            throw new AppError(409, item.code, item.message);
+          }
+          this.store.event(task.id, "check.preflight", item.message);
+        }
+      };
+      preflight("test");
       const test = await projectTest(task.testCommand, verification, signal,
         line => this.store.event(task.id, "check.test_output", this.redact(line))).catch(error => {
           signal.throwIfAborted();
@@ -979,11 +992,9 @@ export class Workflow {
       this.saveCheck(task, "test", "项目测试", test.code === 0, test.output, { exitCode: test.code });
       if (test.code) throw new AppError(409, "TEST_FAILED", "项目测试失败");
       if (web && task.previewCommand && task.browserSteps) {
+        preflight("browser");
         // A test may have rewritten the project or the preview script since confirmation.
-        if (mode === "external") {
-          await assertSharedSnapshot(this.store, task, signal);
-          assertReviewCurrent(this, task, signal);
-        }
+        if (mode === "external") await assertExternalSnapshot(this, task, signal);
         let browserResult: Awaited<ReturnType<typeof runBrowser>>;
         try {
           const live = await taskPreview(this.store, task, verification, signal, line => this.redact(line));
@@ -1001,7 +1012,8 @@ export class Workflow {
         if (!browserResult.success) throw new AppError(409, "BROWSER_FAILED", "浏览器验收失败，详情见步骤与截图");
       }
       if (shared) {
-        await assertSharedSnapshot(this.store, task, signal);
+        if (mode === "external") await assertExternalSnapshot(this, task, signal);
+        else await assertSharedSnapshot(this.store, task, signal);
         return task;
       }
       const changed = await git(verification, ["status", "--porcelain"], signal);

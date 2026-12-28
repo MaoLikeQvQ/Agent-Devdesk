@@ -6,6 +6,7 @@ import type { MemoryProposal } from '@agent-devdesk/contracts/engine/memory.js'
 import type { EngineProject } from '../../../engine'
 import { MarkdownBody, ErrorBox } from '../../../shared/ui/ui'
 import { useDraft } from '../../session/drafts'
+import { ScopeSummary } from '../../session/scope-summary'
 import { chat } from './zh-CN'
 import { ProposalPrototypes } from '../prototype'
 
@@ -58,10 +59,13 @@ export function ProposalCard({ project, sessionId, proposal, pending, decide }: 
   const data = file.data
   const review = proposal.review
   const quick = review?.quick
+  const acceptLabel = quick
+    ? (approval === 'auto' ? chat.acceptSmallTaskAuto : chat.acceptSmallTask)
+    : (approval === 'auto' ? chat.acceptAuto : chat.accept)
   return <div className="runtime-card">
     <strong>{proposal.title}</strong>
-    <MarkdownBody>{proposal.goal}</MarkdownBody>
-    <ul>{proposal.criteria.map((item, index) => <li key={index}>{item}</li>)}</ul>
+    <ScopeSummary goal={proposal.goal} criteria={proposal.criteria} showBoundary={pending}
+      verification={quick ? undefined : chat.verification[proposal.verification ?? 'web']} />
     {quick && <>
       <p>{chat.smallTaskExecution} · {chat.verification[proposal.verification ?? 'web']}</p>
       <small>{chat.targetBranch} <code>{quick.baseBranch}</code> · {chat.baseCommit} <code title={quick.baseSha}>{quick.baseSha.slice(0, 12)}</code></small>
@@ -79,11 +83,12 @@ export function ProposalCard({ project, sessionId, proposal, pending, decide }: 
       {data?.kind === 'unavailable' && chat.unavailable}
     </details>}
     <ProposalPrototypes key={proposal.id} project={project} sessionId={sessionId} proposal={proposal} />
+    {pending && !proposal.taskId && <small aria-live="polite">{chat.approvalHint[approval]}</small>}
     {pending && <div className="runtime-actions">
       {!proposal.taskId && <label>{chat.approval} <select value={approval} onChange={event => setApproval(event.target.value === 'auto' ? 'auto' : 'human')}>
         <option value="human">{chat.human}</option><option value="auto">{chat.auto}</option>
       </select></label>}
-      <Button onClick={() => decide('confirm', proposal.taskId ? undefined : approval)}>{proposal.taskId ? chat.update : quick ? chat.acceptSmallTask : chat.accept}</Button>
+      <Button onClick={() => decide('confirm', proposal.taskId ? undefined : approval)}>{proposal.taskId ? chat.update : acceptLabel}</Button>
       <Button variant="soft" color="red" onClick={() => decide('reject')}>{chat.reject}</Button>
     </div>}
   </div>

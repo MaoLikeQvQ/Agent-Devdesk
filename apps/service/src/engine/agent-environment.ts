@@ -1,7 +1,7 @@
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { homedir } from "node:os";
-import { desktopPnpmBin } from "./desktop-pnpm.js";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { desktopToolPath } from "./desktop-tool-path.js";
+import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { gitEnvironment } from "./git-environment.js";
 import { bundledOpenSpecCommandDirectory } from "./openspec-runtime.js";
 
@@ -13,18 +13,16 @@ import { bundledOpenSpecCommandDirectory } from "./openspec-runtime.js";
 export function initializeAgentProcessEnvironment() {
   const sdkBin = join(getAgentDir(), "bin");
   const openSpecBin = bundledOpenSpecCommandDirectory();
-  const path = (process.env.PATH ?? "").split(delimiter).filter(Boolean);
+  const managed = process.platform === "darwin" && process.env.AGENT_DEVDESK_MANAGED === "1";
+  const path = (process.env.PATH ?? "").split(delimiter).filter(managed ? isAbsolute : Boolean);
   const canonical = (value: string) => {
     const absolute = resolve(value.replace(/^"(.+)"$/, "$1"));
     return process.platform === "win32" ? absolute.toLowerCase() : absolute;
   };
   const hostPath = path.filter(directory =>
     ![sdkBin, openSpecBin].some(added => canonical(added) === canonical(directory)));
-  const commandPath = [...hostPath, dirname(process.execPath)];
-  if (process.platform === "darwin" && process.env.AGENT_DEVDESK_MANAGED === "1") {
-    const pnpmBin = desktopPnpmBin(commandPath, homedir(), process.env);
-    if (pnpmBin) commandPath.push(pnpmBin);
-  }
+  const inherited = [...hostPath, dirname(process.execPath)];
+  const commandPath = managed ? desktopToolPath(inherited, homedir(), process.env) : inherited;
   // Include the SDK bin directory at the end so Pi does not prepend it.
   // OpenSpec retains its packaged command entry; host tools keep their order.
   const env = gitEnvironment({

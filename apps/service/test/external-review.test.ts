@@ -152,3 +152,65 @@ test("停止复验和检查期间写入新文件都不能签发交付报告", as
   assert.match(changed.error ?? "", /共享目录或暂存内容已变化/);
   assert.equal(store.checks(id).some(check => check.kind === "review"), false);
 });
+
+async function commit(root: string) {
+  await git(root, ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgSign=false",
+    "commit", "--allow-empty", "-m", "external work"]);
+  return git(root, ["rev-parse", "HEAD"]);
+}
+
+test("同分支后继提交只允许独立复验，保留原批准基线并拒绝跨提交复用确认", async t => {
+  const { id, root, workflow, store, mark, inspect, confirmation, run, proposal } = await fixture(t);
+  mark(true);
+  const stale = await confirmation();
+  await git(root, ["add", "openspec"]);
+  const first = await commit(root);
+  const review = await inspect();
+  assert.equal(review.headSha, first);
+  assert.equal(review.baseSha, proposal.baseSha);
+  assert.equal(review.progress?.complete, 1);
+  assert.equal(review.blocked, true);
+  assert.equal(review.eligible, true, review.reason);
+  await assert.rejects(workflow.startExternalReview(id, stale));
+  const previous = await confirmation();
+  const head = await commit(root);
+  await assert.rejects(workflow.startExternalReview(id, previous));
+  assert.equal(store.checks(id).length, 0);
+  const delivered = await run();
+  assert.equal(delivered.status, "delivered", delivered.error);
+  assert.equal(delivered.reviewHeadSha, head);
+  assert.equal(delivered.baseSha, proposal.baseSha);
+  assert.equal(store.proposal(id, 1)?.baseSha, proposal.baseSha);
+  assert.equal(await git(root, ["rev-parse", "HEAD"]), head);
+  assert.equal(await git(root, ["status", "--porcelain"]), "");
+});
+
+test("切换分支、历史重写和冲突均保留已读磁盘进度，禁止复验", async t => {
+  const { root, mark, inspect } = await fixture(t);
+  mark(true);
+  await git(root, ["switch", "-c", "other"]);
+  const wrong = await inspect();
+  assert.equal(wrong.progress?.complete, 1);
+  assert.equal(wrong.eligible, false);
+  await git(root, ["checkout", "--orphan", "replacement"]);
+  await commit(root);
+  await git(root, ["branch", "-M", "test"]);
+  const rewritten = await inspect();
+  assert.equal(rewritten.progress?.complete, 1);
+  assert.equal(rewritten.eligible, false);
+  assert.match(rewritten.reason!, /原任务基线/);
+  await git(root, ["reset", "--soft", "other"]);
+  writeFileSync(join(root, "conflict"), "one");
+  await git(root, ["add", "conflict"]);
+  await commit(root);
+  await git(root, ["switch", "other"]);
+  writeFileSync(join(root, "conflict"), "two");
+  await git(root, ["add", "conflict"]);
+  await commit(root);
+  await git(root, ["switch", "test"]);
+  await assert.rejects(git(root, ["-c", "user.name=T", "-c", "user.email=t@example.invalid", "merge", "other"]));
+  const conflict = await inspect();
+  assert.equal(conflict.progress?.complete, 1);
+  assert.equal(conflict.eligible, false);
+  assert.match(conflict.reason!, /冲突/);
+});

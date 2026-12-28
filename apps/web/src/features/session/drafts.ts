@@ -3,7 +3,9 @@ import type { AttachmentUpload } from '@agent-devdesk/contracts'
 import type { ChatReference } from '@agent-devdesk/contracts/engine/contracts.js'
 import { copy } from '../../shared/i18n/zh-CN'
 
-export type Draft = { text: string; files: File[]; references?: ChatReference[] }
+import { withPaths, type PathRef } from './path-references'
+
+export type Draft = { text: string; files: File[]; references?: ChatReference[]; paths?: PathRef[] }
 const empty: Draft = { text: '', files: [] }
 export const useDrafts = create<Record<string, Draft>>(() => ({}))
 
@@ -33,5 +35,5 @@ function upload(file: File): Promise<AttachmentUpload> {
 }
 
 export async function messageBody(draft: Draft) {
-  return { text: draft.text.trim(), attachments: await Promise.all(draft.files.map(upload)) }
+  return { text: withPaths(draft.text, draft.paths), attachments: await Promise.all(draft.files.map(upload)) }
 }

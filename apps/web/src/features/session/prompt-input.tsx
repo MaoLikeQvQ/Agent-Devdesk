@@ -3,7 +3,11 @@ import { Button, IconButton, Popover, TextArea, Tooltip } from '@radix-ui/themes
 import { ArrowUp, Plus, ShieldCheck, Square } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type TextareaHTMLAttributes } from 'react'
 import { copy } from '../../shared/i18n/zh-CN'
+import { invoke } from '@tauri-apps/api/core'
 import { desktop } from '../../shared/platform/desktop'
+import { mergePaths, withPaths, type PathRef } from './path-references'
+import { PathTags } from './path-tags'
+import { pathCopy } from './path-zh-CN'
 import type { PrivacyScope } from '@agent-devdesk/contracts'
 import { PiButton } from '../pi'
 import { SessionMedia } from '../media'
@@ -11,6 +15,7 @@ import { PrivacyDialog } from './privacy-dialog'
 import { privacyCopy } from './privacy-zh-CN'
 import { DraftAttachments } from './attachments'
 import { TerminalButton } from '../terminal'
+import { ComposerTools } from './composer-tools'
 
 const defaultLimits = { count: 8, totalBytes: 12 * 1024 * 1024, message: copy.attachmentLimits }
 
@@ -29,6 +34,8 @@ function adjustHeight(field: HTMLTextAreaElement) {
 type PromptInputProps = {
   value: string
   privacyScope?: PrivacyScope
+  paths?: PathRef[]
+  onPathsChange?: (paths: PathRef[]) => void
   files: File[]
   onFilesChange: (files: File[]) => void
   onValueChange: (value: string, field: HTMLTextAreaElement, caret?: number) => void
@@ -49,14 +56,15 @@ type PromptInputProps = {
   autoFocus?: boolean
 }
 
-export function PromptInput({ value, privacyScope, files, onFilesChange, onValueChange, onSubmit, onStop, queue, disabled, label, sessionModel, ungrouped, maxLength = 32000, attachmentLimits = defaultLimits, access, accessControl, suggestions, ...props }: PromptInputProps) {
+export function PromptInput({ value, paths = [], onPathsChange, privacyScope, files, onFilesChange, onValueChange, onSubmit, onStop, queue, disabled, label, sessionModel, ungrouped, maxLength = 32000, attachmentLimits = defaultLimits, access, accessControl, suggestions, ...props }: PromptInputProps) {
   const { count: maxFiles, totalBytes: maxBytes, message: limitMessage } = attachmentLimits
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const form = useRef<HTMLFormElement>(null)
   const privacyTrigger = useRef<HTMLButtonElement>(null)
   const [privacyOpen, setPrivacyOpen] = useState(false)
   const [reading, setReading] = useState(false)
-  const canSend = !disabled && !reading && (!!value.trim() || files.length > 0)
+  const tooLong = withPaths(value, paths).length > maxLength
+  const canSend = !disabled && !reading && !tooLong && (!!value.trim() || files.length > 0 || paths.length > 0)
   const fileInput = useRef<HTMLInputElement>(null)
   const [fileError, setFileError] = useState('')
   const composing = useRef(false)
@@ -108,32 +116,35 @@ export function PromptInput({ value, privacyScope, files, onFilesChange, onValue
     textareaRef.current?.focus()
   }
 
+  // The user can keep typing while the desktop identifies directories.
+  const latest = useRef({ paths, onPathsChange, disabled })
+  useLayoutEffect(() => { latest.current = { paths, onPathsChange, disabled } })
   useEffect(() => {
     const node = form.current
-    if (!node || !desktop.available() || disabled || reading) return
-    async function drop(event: Event) {
-      const paths = (event as CustomEvent<string[]>).detail
-      if (files.length + paths.length > maxFiles) return setFileError(limitMessage)
+    if (!node || !desktop.available()) return
+    let active = true
+    let pending = Promise.resolve()
+    function drop(event: Event) {
+      if (latest.current.disabled) return
+      const incoming = (event as CustomEvent<string[]>).detail
       setReading(true)
-      let remaining = maxBytes - files.reduce((sum, file) => sum + file.size, 0)
-      let name = ''
-      try {
-        const incoming: File[] = []
-        for (const path of paths) {
-          name = path.split(/[/\\]/).pop() ?? ''
-          const bytes = await desktop.readDroppedFile(path)
-          remaining -= bytes.byteLength
-          if (remaining < 0) return setFileError(limitMessage)
-          incoming.push(new File([bytes], name))
-        }
-        addFiles(incoming)
-      } catch (error) {
-        setFileError(typeof error === 'string' ? error : copy.attachmentError(name))
-      } finally { setReading(false) }
+      setFileError('')
+      textareaRef.current?.focus()
+      const folders = invoke<string[]>('dropped_directories', { paths: incoming }).catch(() => [])
+      const batch = pending.then(async () => {
+        const directories = await folders
+        if (!active) return
+        const current = latest.current
+        const next = mergePaths(current.paths, incoming, directories)
+        current.paths = next
+        current.onPathsChange?.(next)
+        if (pending === batch) setReading(false)
+      })
+      pending = batch
     }
-    node.addEventListener('attachment-drop', drop)
-    return () => node.removeEventListener('attachment-drop', drop)
-  }, [disabled, reading, files, onFilesChange, maxFiles, maxBytes, limitMessage])
+    node.addEventListener('path-drop', drop)
+    return () => { active = false; node.removeEventListener('path-drop', drop) }
+  }, [])
 
   function submit() {
     if (!canSend || stopping) return
@@ -142,7 +153,7 @@ export function PromptInput({ value, privacyScope, files, onFilesChange, onValue
   }
 
   return <>
-  <form ref={form} className="composer" data-drop-label={copy.dropFiles}
+  <form ref={form} className="composer"
     onPaste={event => {
       if (!event.clipboardData.files.length) return
       event.preventDefault()
@@ -151,30 +162,36 @@ export function PromptInput({ value, privacyScope, files, onFilesChange, onValue
     onDragOver={event => {
       if (!event.dataTransfer.types.includes('Files')) return
       event.preventDefault()
+      if (desktop.available()) return
       event.dataTransfer.dropEffect = disabled || reading ? 'none' : 'copy'
       event.currentTarget.toggleAttribute('data-dragging', !disabled && !reading)
     }}
     onDragLeave={event => {
-      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) event.currentTarget.removeAttribute('data-dragging')
+      if (!desktop.available() && !event.currentTarget.contains(event.relatedTarget as Node | null)) event.currentTarget.removeAttribute('data-dragging')
     }}
     onDrop={event => {
       event.currentTarget.removeAttribute('data-dragging')
       if (!event.dataTransfer.types.includes('Files')) return
       event.preventDefault()
       event.stopPropagation()
-      addFiles(Array.from(event.dataTransfer.files))
+      // Native drops already deliver absolute paths through the workbench.
+      if (!desktop.available()) addFiles(Array.from(event.dataTransfer.files))
     }}
     onSubmit={event => { event.preventDefault(); submit() }}
     onClick={event => {
       const target = event.target as Element
-      if (event.currentTarget.contains(target) && !target.closest('button, input, a')) textareaRef.current?.focus()
+      if (event.currentTarget.contains(target) && !target.closest('button, input, a, .composer-tools-row')) textareaRef.current?.focus()
     }}>
     <DraftAttachments files={files} disabled={disabled || reading} remove={index => {
       setFileError('')
       onFilesChange(files.filter((_, i) => i !== index))
       textareaRef.current?.focus()
     }} />
-    {fileError && <p role="alert" className="composer-error">{fileError}</p>}
+    <PathTags paths={paths} disabled={disabled || reading} remove={path => {
+      onPathsChange?.(paths.filter(item => item.path !== path))
+      textareaRef.current?.focus()
+    }} />
+    {(fileError || tooLong) && <p role="alert" className="composer-error">{fileError || pathCopy.limit(maxLength)}</p>}
     <TextArea {...props} {...suggestions} maxLength={maxLength} aria-description={copy.messageHint} aria-label={label} ref={textareaRef} rows={1} value={value} disabled={disabled}
       onCompositionStart={event => { composing.current = true; suggestions?.onCompositionStart?.(event) }}
       onCompositionEnd={event => { composing.current = false; suggestions?.onCompositionEnd?.(event) }}
@@ -196,20 +213,22 @@ export function PromptInput({ value, privacyScope, files, onFilesChange, onValue
         <IconButton type="button" variant="ghost" aria-label={copy.addAttachments} disabled={disabled || reading}
           onClick={() => fileInput.current?.click()}><Plus size={19} /></IconButton>
       </Tooltip>
-      {privacyScope && <PiButton key={privacyScope.sessionId} scope={privacyScope} />}
-      {privacyScope && <SessionMedia scope={privacyScope} />}
-      {privacyScope?.projectId && <TerminalButton scope={privacyScope} disabled={disabled || reading} draft={value}
-        maxLength={maxLength} onDraft={next => {
-          const field = textareaRef.current
-          if (!field) return
-          onValueChange(next, field, next.length)
-          requestAnimationFrame(() => { field.focus(); field.setSelectionRange(next.length, next.length) })
-        }} />}
-      {privacyScope && <Tooltip content={privacyCopy.title}>
-        <IconButton ref={privacyTrigger} type="button" variant="ghost" aria-label={privacyCopy.title} aria-haspopup="dialog" onClick={() => setPrivacyOpen(true)}>
-          <ShieldCheck size={16} />
-        </IconButton>
-      </Tooltip>}
+      {privacyScope && <ComposerTools key={privacyScope.sessionId}
+        pi={<PiButton scope={privacyScope} />}
+        media={<SessionMedia scope={privacyScope} />}
+        terminal={privacyScope.projectId && <TerminalButton scope={privacyScope} disabled={disabled || reading} draft={value}
+          maxLength={maxLength} onDraft={next => {
+            const field = textareaRef.current
+            if (!field) return
+            onValueChange(next, field, next.length)
+            requestAnimationFrame(() => { field.focus(); field.setSelectionRange(next.length, next.length) })
+          }} />}
+        privacy={<Tooltip content={privacyCopy.title}>
+          <IconButton ref={privacyTrigger} type="button" variant="ghost" aria-label={privacyCopy.title} aria-haspopup="dialog" onClick={() => setPrivacyOpen(true)}>
+            <ShieldCheck size={16} />
+          </IconButton>
+        </Tooltip>}
+      />}
       {accessControl ?? (!ungrouped && <Popover.Root>
         <Popover.Trigger>
           <Button type="button" variant="ghost" className="composer-access">{access?.label ?? (sessionModel ? copy.readOnly : copy.taskAccess)}</Button>

@@ -3,6 +3,7 @@ import { Check } from 'lucide-react'
 import { useState } from 'react'
 import type { EditMode } from '@agent-devdesk/contracts/engine/session-edits.js'
 import { copy } from '../../shared/i18n/zh-CN'
+import { editCopy } from './session-edits-zh-CN'
 
 const modes: readonly EditMode[] = ['ask', 'smart', 'full']
 
@@ -61,7 +62,7 @@ export function SessionAccessMode({ value, onChange, disabled }: {
           >
             <div className="access-option-text">
               <strong>{opt.title}</strong>
-              <small>{opt.description}</small>
+              <small>{opt.description}。{editCopy.accessDetail[item]}</small>
             </div>
             {selected && <Check size={16} className="access-option-check" aria-hidden="true" />}
           </button>

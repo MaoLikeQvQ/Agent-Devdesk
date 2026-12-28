@@ -217,7 +217,7 @@ export function useSessionEdits({ sessionId, project, projectId, enabled, busy, 
   }, [cache, data?.runs, data?.files, sessionId, project])
 
   const disabled = busy || mutation.isPending || !!error || !!data?.pending || !!data?.runs.some(run => run.status === 'running')
-  const { cards, attempts, error: planError } = useCheckPlans({
+  const { cards, attempts, shortcut, error: planError } = useCheckPlans({
     client, sessionId, projectId: project?.id ?? projectId, runtimeId: project?.runtimeId, enabled, busy,
     lastMessage: messages?.at(-1)?.id, isolated: data?.workspaceMode === 'isolated', syncing: !data || !!error || mutation.isPending,
   })
@@ -253,6 +253,7 @@ export function useSessionEdits({ sessionId, project, projectId, enabled, busy, 
         },
       })} /> : showStop && <StoppedTurn />,
     approval: enabled && <>
+      {shortcut}
       {planError}
       <ErrorBox error={mutation.error ?? error} retry={() => { mutation.reset(); void refetch() }} />
       {data?.pending && !error && <Approval key={data.pending.id} request={data.pending} act={act} disabled={mutation.isPending} />}

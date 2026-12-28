@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { previewFragment } from '../src/features/runtime/prototype/navigation'
-import { sidebarSessions } from '../src/features/workbench/session-navigation'
+import { newSessionProjectId, sidebarSessions } from '../src/features/workbench/session-navigation'
 import { useUi } from '../src/features/workbench/workbench-state'
 import { readProjectTabs, restoredView, saveLayout, saveProjectTabs } from '../src/features/runtime/views/navigation'
 
@@ -12,6 +12,19 @@ test('preview links carry short navigation IDs only and support clearing the sel
   for (const invalid of [null, [], { page: '../index' }, { id: 'a'.repeat(81) }, { data: {} },
     { 'a b': 'c' }, Object.fromEntries(Array.from({ length: 9 }, (_, i) => ['k' + i, 'x']))]) {
     assert.equal(previewFragment(invalid), undefined)
+  }
+})
+
+test('new sessions follow the visible workspace, not a retained project selection', () => {
+  const sessions = [{ id: 'local', projectId: 'p' }, { id: 'free', projectId: null }]
+  assert.equal(newSessionProjectId('workspace', null, null, sessions), null)
+  assert.equal(newSessionProjectId('workspace', 'p', null, sessions), 'p')
+  assert.equal(newSessionProjectId('workspace', 'old', 'local', sessions), 'p')
+  assert.equal(newSessionProjectId('workspace', 'old', 'free', sessions), null)
+  assert.equal(newSessionProjectId('workspace', 'old', 'missing', sessions), null)
+  assert.equal(newSessionProjectId('workspace', 'old', 'local', sessions, 'engine-workspace'), 'engine-workspace')
+  for (const view of ['skills', 'knowledge', 'requestLogs', 'settings']) {
+    assert.equal(newSessionProjectId(view, 'old', 'local', sessions, 'engine-workspace'), null)
   }
 })
 

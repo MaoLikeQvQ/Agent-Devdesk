@@ -3,13 +3,13 @@ import type { ExternalReviewInput, Task } from '@agent-devdesk/contracts'
 import { useState } from 'react'
 import { api } from '../../shared/api/client'
 import type { Detail } from '../../shared/api/types'
-import { canInspectReview, reviewInput, reviewMatches, sameReview } from './external-review'
+import { canInspectReview, reviewActions, reviewInput, reviewMatches, sameReview } from './external-review'
 
 export function useExternalReview(id: string, detail: Detail | undefined, openChecks: () => void) {
   const client = useQueryClient()
   const task = detail?.task
   const enabled = !!detail && canInspectReview(detail)
-  const [confirmation, setConfirmation] = useState<{ task: Task; input: ExternalReviewInput }>()
+  const [confirmation, setConfirmation] = useState<{ task: Task; input: ExternalReviewInput; headSha?: string }>()
   // Reading the working tree can be costly. Don't repeat it on the task's polling interval.
   const inspection = useQuery({
     queryKey: ['external-review', id, task?.revision, task?.goalVersion, task?.updatedAt],
@@ -31,8 +31,10 @@ export function useExternalReview(id: string, detail: Detail | undefined, openCh
       ])
     },
   })
-  const valid = confirmation && task && sameReview(task, confirmation.task, confirmation.input, input)
+  const valid = confirmation && task && confirmation.headSha === review?.headSha && sameReview(task, confirmation.task, confirmation.input, input)
+  const { advanced, allowResume } = reviewActions(review)
   return {
+    advanced, canResume: !enabled || (!inspection.isFetching && allowResume),
     enabled, review, input, confirmation, valid, mutation,
     loading: inspection.isFetching,
     error: enabled && inspection.error,
@@ -40,7 +42,7 @@ export function useExternalReview(id: string, detail: Detail | undefined, openCh
     open: () => {
       if (!input || !task || mutation.isPending) return
       mutation.reset()
-      setConfirmation({ task, input })
+      setConfirmation({ task, input, headSha: review?.headSha })
     },
     close: () => {
       if (mutation.isPending) return

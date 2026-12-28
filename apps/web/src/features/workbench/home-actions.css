@@ -1,0 +1,84 @@
+.workspace-home .home-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px 32px;
+  align-items: start;
+}
+
+@container workspace (max-width: 760px) {
+  .workspace-home .home-actions { grid-template-columns: minmax(0, 1fr); }
+}
+
+.workspace-home .home-actions-heading,
+.workspace-home .home-actions-heading h2,
+.workspace-home .home-action-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.workspace-home .home-actions-heading {
+  justify-content: space-between;
+  min-height: 36px;
+  padding-inline: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.workspace-home .home-actions-heading h2 {
+  margin: 0;
+  font-size: 17px;
+  color: var(--ink);
+}
+
+.workspace-home .home-actions ul {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.workspace-home .home-action-row {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 8px;
+  width: 100%;
+  height: auto;
+  margin: 0;
+  padding: 9px 8px;
+  text-align: left;
+  font-size: 14px;
+  color: var(--ink);
+  border-radius: var(--round-sm);
+}
+
+.workspace-home .home-action-row:hover { background: var(--surface-hover); }
+.workspace-home .home-action-row:active { background: var(--selected); }
+.workspace-home .home-actions button:focus-visible { outline: 2px solid var(--focus-ring); }
+.workspace-home .home-actions-empty { color: var(--secondary); }
+
+.workspace-home .home-action-meta {
+  grid-column: 1 / -1;
+  font-weight: 400;
+  font-size: 12px;
+  color: var(--secondary);
+}
+
+.workspace-home .home-action-meta small {
+  flex: none;
+  margin-inline-start: auto;
+  font-size: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
+.workspace-home .home-action-row :is(bdi, small) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-home .home-action-status { font-size: 12px; }
+.workspace-home .home-actions section { --tone: var(--secondary); }
+.workspace-home .home-actions [data-group='attention'] { --tone: var(--attention); }
+.workspace-home .home-actions [data-group='running'] { --tone: var(--running); }
+.workspace-home .home-actions [data-group='done'] { --tone: var(--success); }
+.workspace-home .home-actions :is(h2 svg, .home-action-status) { color: var(--tone); }

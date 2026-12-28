@@ -21,6 +21,7 @@ import {
   type DeliveryCheckPhase,
   type DeliveryPolicy,
   type DeliverySummary,
+  type DeliveryVersion,
   type DeliveryVerification,
   type ReviewAttention,
 } from "./delivery.js";
@@ -527,6 +528,20 @@ export interface MonitorDeliveryFile {
   source: string;
 }
 export interface MonitorDelivery {
+  /** Older monitors did not publish this projection. Missing is not a passing check. */
+  candidate?: {
+    revision: number;
+    sha: string;
+    phase: DeliveryVersion["phase"] | "preparing";
+    evidenceCount: number;
+    decision: DeliveryVersion["decision"];
+    application: DeliveryVersion["application"];
+    synchronization: DeliveryVersion["synchronization"];
+    completedAt: string | null;
+    blockedReason: string | null;
+    /** Only this exact candidate's latest results, including failures. */
+    latestChecks: Record<"candidate" | "integrated", Partial<Record<Check["kind"], string>>>;
+  } | null;
   files: MonitorDeliveryFile[];
   filesComplete: boolean;
   filesNote: string | null;

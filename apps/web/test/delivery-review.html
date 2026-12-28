@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="UTF-8">
+<title>范围、进度与交付审阅回归</title>
+<div id="root"></div>
+<script type="module">
+  import { createElement as h } from 'react'
+  import { createRoot } from 'react-dom/client'
+  import { Theme } from '@radix-ui/themes'
+  import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+  import { MainConversation } from '../src/features/session/main-conversation.tsx'
+  import { ProposalCard } from '../src/features/runtime/chat/cards.tsx'
+  import { RuntimeTask } from '../src/features/runtime/task/index.tsx'
+  import { TaskDetails } from '../src/features/task-detail/task-detail.tsx'
+  import '../src/styles/index.css'
+  import '../src/features/runtime/chat/chat.css'
+
+  // Only synthetic local responses. No real approvals, agents, repositories or service.
+  const params = new URLSearchParams(location.search)
+  const appearance = params.has('dark') ? 'dark' : 'light'
+  document.documentElement.dataset.theme = appearance
+  const now = '2026-04-01T12:00:00Z'
+  const sha = 'a'.repeat(40)
+  const scope = { id: 'scope', title: '项目首页', goal: '仅调整工作概览，不改变服务端授权。',
+    criteria: ['键盘可操作', '缺失数据有提示', '停止后不重启', '保留草稿'], verification: 'web' }
+  const report = { taskId: 't', revision: 2, goalVersion: 1, candidateSha: sha, verificationId: 'current',
+    summary: '新增工作概览', usage: '打开首页', limitations: ['仅显示运行工程'], unverified: ['桌面安装包'], evidence: [] }
+  const task = { ...scope, id: 't', projectId: 'p', goal: scope.goal + '\n\n验收条件\n- ' + scope.criteria.join('\n- '),
+    revision: 2, candidateSha: sha, verificationId: 'current', progress: { complete: 4, total: 4, remaining: 0 },
+    workspaceMode: 'shared', status: 'delivered', createdAt: now, updatedAt: now, targetBranch: 'main' }
+  const check = { taskId: 't', name: '项目测试', kind: 'test', sha, verificationId: 'current', revision: 2, success: true, output: '本轮报告' }
+  const detail = { task, checks: [{ ...check, id: 'old', name: '历史成功', verificationId: 'old' },
+    { ...check, id: 'test' }, { ...check, id: 'web', name: '界面检查', kind: 'browser' },
+    { ...check, id: 'summary', name: '交付报告', kind: 'review', delivery: report }],
+    runs: [], messages: [], events: [], proposalHistory: [] }
+  if (params.has('recovery')) {
+    Object.assign(task, { workspaceMode: 'isolated', status: 'interrupted', resumeAt: 'verify', archivePath: 'archive' })
+    detail.checks.splice(1, 3, { ...check, id: 'failure', success: false })
+  }
+  const proposal = { ...scope, id: 'proposal', baseSha: sha, targetBranch: 'main', files: [], revision: 1, summary: '修改首页' }
+  const calls = window.calls = []
+  const record = (...args) => calls.push(args)
+  window.fetch = async (url, options = {}) => {
+    const path = new URL(url, location.href).pathname
+    if (path === '/api/media/activity') return Response.json({ running: false })
+    if (path === '/api/web-access/sources') return Response.json([])
+    if (path === '/api/workspace-knowledge/p/knowledge/review' && JSON.parse(options.body).action === 'status') return Response.json({ scheduled: false })
+    if (path === '/api/tasks/t/delivery') return Response.json({ targetSha: sha, candidateSha: sha, moved: false })
+    if (options.method && options.method !== 'GET') { record(path); return Response.json({}, {status:403}) }
+    if (path === '/api/tasks/t') return Response.json(detail)
+    if (path === '/api/sessions/s/memory') return Response.json({ proposals: [], usage: [] })
+    if (path === '/api/sessions/s') return Response.json({ session: { id: 's', projectId: null, target: 'main' },
+      messages: [], scope, proposal: params.has('proposal') ? proposal : undefined })
+    return Response.json({})
+  }
+  const version = { ...report, goalRevision: 1, phase: 'pending_review', verification: 'web', application: null,
+    evidence: [{ id: 'ev', kind: 'test', phase: 'candidate', title: '测试日志', description: '测试输出', check: { command: 'pnpm test', exitCode: 0, output: '记录内容' } }] }
+  const engineTask = { ...task, status: params.has('running') ? 'running' : params.has('failed') ? 'failed' : 'pending_review',
+    goalRevision: 1, confirmedGoal: scope.goal, phase: '核对工作概览', changeName: 'overview', deliverySummary: version }
+  const api = {
+    deliveries: async () => ({ currentRevision: 2, versions: [version, { ...version, revision: 1, phase: 'invalidated' }] }),
+    delivery: async revision => ({ version: { ...version, revision }, current: revision === 2,
+      target: { branch: 'main', expectedSha: sha, currentSha: params.has('moved') ? 'moved' : sha },
+      review: { canApprove: false, canRequest: true, canRequestChanges: false, blockedReason: '需补充浏览器检查' } }),
+    deliveryDiff: async () => ({ diff: '+ overview' }),
+    detail: async () => ({ events: [], todos: [{ id: 'todo', done: true, text: '加入工作概览' }] }),
+    monitor: async () => {
+      if (params.has('error')) throw Error('监控读取失败')
+      return { taskId: 't', delivery: { goalRevision: 1, files: [{ path: 'path/'.repeat(25), source: 'workspace' }], filesComplete: false,
+        candidate: { phase: version.phase, revision: 2, sha, latestChecks: { candidate: { test: 'test' }, integrated: {} } },
+        checks: [{ ...check, id: 'test', codeSha: sha, phase: 'candidate', goalRevision: 1, deliveryRevision: 2, createdAt: now, exitCode: 0 }] } }
+    },
+  }
+  const project = { id: 'p', runtimeId: 'instance', knowledge: { review: async () => ({}) }, clock: { getNow: () => 0 }, task: () => api }
+  const snapshot = { tasks: [engineTask], lastSeq: 1, sessions: [{ id: 's', taskId: 't', target: 'task', pendingQuestionId: params.has('running') ? 'q' : null }] }
+  const content = params.has('main') ? h(MainConversation, { id: 's', tasks: [], awaiting: [], connections: [], onReviewOpen: () => {} })
+    : params.has('card') ? h('div', { className: 'runtime-chat' }, h(ProposalCard, { project, sessionId: 's', proposal, pending: true, decide: record }))
+    : params.has('workspace') ? h(TaskDetails, { id: 't', initialTab: 'execution', onBack: record })
+    : h(RuntimeTask, { project, taskId: 't', snapshot, refresh: () => {}, onSession: record })
+  createRoot(document.getElementById('root')).render(h(QueryClientProvider, { client: new QueryClient({ defaultOptions: { queries: { retry: false } } }) },
+    h(Theme, { appearance }, h('div', { style: { height: '100vh', overflow: 'auto' } }, content))))
+</script>
+</html>

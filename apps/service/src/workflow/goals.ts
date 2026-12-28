@@ -33,7 +33,7 @@ export function changeGoal(workflow: Workflow, id: string, input: GoalChange) {
       status: "draft", goal: input.goal, verification: "web", mergeApproval: undefined, goalVersion: version + 1, goalHistory: [...(task.goalHistory ?? []), previous],
       worktreeBranch: task.workspaceMode === "shared" ? undefined : "agent-devdesk/" + id + "-v" + (version + 1),
       worktree: undefined, changeId: undefined,
-      prototypeContext: undefined, team: undefined, baseSha: undefined, targetBranch: undefined, planHash: undefined, candidateSha: undefined,
+      prototypeContext: undefined, team: undefined, reviewHeadSha: undefined, baseSha: undefined, targetBranch: undefined, planHash: undefined, candidateSha: undefined,
       archivePath: undefined, mergeSha: undefined, resumeAt: undefined, verificationId: undefined, progress: undefined,
       error: undefined, initialConfigHash: undefined, completedTasksHash: undefined,
     });

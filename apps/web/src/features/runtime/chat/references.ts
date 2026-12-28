@@ -68,7 +68,9 @@ export function referencesForSend(draft: Draft) {
 
 export function decodeDraft(value: string | null): Draft {
   if (!value) return { text: '', files: [] }
-  const { text, references } = JSON.parse(value)
+  const { text, references, paths } = JSON.parse(value)
+  if (paths !== undefined && (!Array.isArray(paths) || paths.some(item =>
+    typeof item?.path !== 'string' || !item.path || typeof item.directory !== 'boolean'))) throw new Error()
   if (typeof text !== 'string' || text.length > 50000 || !Array.isArray(references) || references.length > 100) {
     throw new Error()
   }
@@ -80,9 +82,9 @@ export function decodeDraft(value: string | null): Draft {
     }
     checked.push(ref)
   }
-  return { text, files: [], references: checked }
+  return { text, files: [], references: checked, ...(paths?.length ? { paths } : {}) }
 }
 
 export function encodeDraft(draft: Draft) {
-  return JSON.stringify({ text: draft.text, references: draft.references ?? [] })
+  return JSON.stringify({ text: draft.text, references: draft.references ?? [], paths: draft.paths })
 }

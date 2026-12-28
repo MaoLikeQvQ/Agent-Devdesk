@@ -41,10 +41,15 @@ export type Task = {
   testCommand?: string; previewCommand?: string; browserSteps?: BrowserStep[];
   baseSha?: string; targetBranch?: string; worktree?: string; changeId?: string; planHash?: string; candidateSha?: string;
   archivePath?: string; mergeSha?: string; error?: string; resumeAt?: "plan" | "implement" | "verify"; mergeIntent?: string; verificationId?: string;
+  reviewHeadSha?: string;
   initialConfigHash?: string; completedTasksHash?: string;
   progress?: { total: number; complete: number; remaining: number };
 };
 export type ExternalReview = {
+  baseSha?: string;
+  headSha?: string;
+  /** A changed checkout can be eligible for review without permitting edits. */
+  blocked?: boolean;
   eligible: boolean;
   reason?: string;
   progress?: Task["progress"];

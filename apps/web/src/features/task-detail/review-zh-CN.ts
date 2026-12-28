@@ -1,0 +1,18 @@
+export const reviewText = {
+  identity: '版本与分支',
+  scope: '检查结果针对整个版本，不能代替逐条验收。',
+  missing: '尚无匹配当前版本的交付报告，请查看检查记录。',
+  pending: '候选尚未合入。请先核对变更、未验证项和证据，再决定是否合入。',
+  incomplete: '当前版本缺少通过记录，请先查看失败或未验证的检查。',
+  rechecking: '正在重新检查合入版本，以下为上次记录。',
+  historical: '仅供查阅，不作为当前版本的验收依据。',
+  noProjection: '无法核对当前版本的检查记录，请刷新后重试。',
+  awaiting: '请核对变更和证据。确认后将合入目标分支，再对合入版本进行复验。',
+  unavailable: '当前不能批准此版本，请核对阻塞原因或刷新任务。',
+  changes: '当前任务的变更文件',
+  records: '全部检查记录（含历史版本）',
+  approvedReport: '合入前的交付说明',
+  filesPartial: '仅部分文件',
+  checkProgress: '清单已完成，验收结果请查看「验收」。',
+  pendingAuto: '候选尚未合入。已授权自动合入，请核对当前状态和检查记录。',
+}

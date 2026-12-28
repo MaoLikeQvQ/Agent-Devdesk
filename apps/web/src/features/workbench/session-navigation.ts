@@ -1,5 +1,12 @@
 import type { ChatSession, RecentEngineSession, RecentSession } from '@agent-devdesk/contracts'
 
+export function newSessionProjectId(view: string, projectId: string | null, sessionId: string | null,
+  sessions: Pick<ChatSession, 'id' | 'projectId'>[], workspaceId?: string) {
+  if (view !== 'workspace') return null
+  if (workspaceId) return workspaceId
+  return sessionId ? sessions.find(item => item.id === sessionId)?.projectId ?? null : projectId
+}
+
 export function activeMain(item: { target: 'main' | 'task'; archived?: boolean }) {
   return item.target === 'main' && !item.archived
 }

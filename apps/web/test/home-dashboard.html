@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="UTF-8">
+<title>工作概览 · 界面回归</title>
+<div id="root"></div>
+<script type="module">
+  // Run the real workbench with in-memory responses. Never contact the service.
+  const params = new URLSearchParams(location.search)
+  const now = '2026-03-01T12:00:00Z'
+  const project = { id: 'workspace', name: '工作台示例', path: '/example', branch: 'main' }
+  const repo = { ...project, id: 'git', name: '工程示例' + '长名称'.repeat(20), path: '/git' }
+  const summary = { ...repo, id: 'engine', runtimeId: 'instance', status: 'running', active: false }
+  const session = { id: 'main', name: '继续上次讨论', target: 'main', projectId: null, taskId: null, createdAt: now, updatedAt: now }
+  const task = (id, status) => ({ id, title: id, projectId: project.id, status, goal: '回归测试', revision: 1, createdAt: now, updatedAt: now })
+  const tasks = [task('核对依赖', 'review'), task('检查中断', 'interrupted'), task('构建失败', 'failed'),
+    task('检查代码', 'verifying'), task('交付结果', 'delivered')]
+  const snapshot = { projects: [project, repo], sessions: [session], tasks, skills: [], connections: [], roles: [],
+    recentSessions: [{ id: session.id, lastMessageAt: now }], busySessionIds: [], awaitingAnswerTaskIds: [],
+    usage: { totalTokens: 1234, todayTokens: 200, estimatedUsd: null, todayEstimatedUsd: null } }
+  const data = { tasks: [{ ...task('工程审批', 'pending_review'), deliverySummary: { revision: 2 }, updatedAt: '2026-03-02T00:00:00Z' }],
+    sessions: [], busySessionIds: [], pendingMainActionIds: [], lastSeq: 0 }
+  const state = window.fixture = { summary, data, writes: [], fail: params.has('fail'), reads: [] }
+  const base = '/api/v2/projects'
+  window.fetch = async (url, init = {}) => {
+    const path = new URL(url, location.href).pathname
+    if (path === '/api/media/activity' && init.method === 'POST') {
+      state.reads.push(path)
+      return Response.json({ running: false })
+    }
+    if (init.method && init.method !== 'GET') {
+      state.writes.push(path)
+      if (path === '/api/sessions' && init.method === 'POST') {
+        const created = { ...session, id: 'new', name: '未分组示例' }
+        snapshot.sessions.push(created)
+        return Response.json(created)
+      }
+      return Response.json({}, { status: 403 })
+    }
+    state.reads.push(path)
+    if (path === '/api/snapshot') return Response.json(params.has('empty')
+      ? { ...snapshot, projects: [], sessions: snapshot.sessions.slice(1), tasks: [], recentSessions: [] } : snapshot)
+    if (path === base) return Response.json([summary, { ...summary, id: 'stopped', path: '/example', status: 'stopped' }])
+    if (path === base + '/engine') return Response.json(summary)
+    if (path === base + '/engine/snapshot') return state.fail ? Response.json({}, { status: 503 }) : Response.json(data)
+    if (path === base + '/engine/model-usage') return Response.json({ total: 12345, models: [] })
+    const current = snapshot.sessions.find(item => path === '/api/sessions/' + item.id)
+    if (current) return Response.json({ session: current, messages: [] })
+    if (path.startsWith('/api/tasks/')) {
+      const item = tasks.find(t => t.id === decodeURIComponent(path.split('/').at(-1)))
+      if (item) return Response.json({ task: item, checks: [], runs: [], events: [], messages: [] })
+    }
+    return Response.json({}, { status: 404 })
+  }
+  await import('../src/main.tsx')
+
+  // ?verify: replace the review after rendering, then refresh without replaying
+  // the obsolete link or opening the new version on the user's behalf.
+  if (params.has('verify')) {
+    async function until(find, message) {
+      const end = performance.now() + 5000
+      while (!find()) {
+        if (performance.now() > end) throw Error(message)
+        await new Promise(resolve => requestAnimationFrame(resolve))
+      }
+      return find()
+    }
+    const review = title => [...document.querySelectorAll('.home-action-row')].find(row => row.innerText.includes(title))
+    const button = await until(() => review('工程审批'), '未加载工程审批')
+    data.tasks[0].deliverySummary.revision++
+    data.tasks[0].title = '新版工程审批'
+    button.click()
+    const refresh = await until(() => document.querySelector('[role="dialog"] [role="alert"] button'), '旧版本未被拦截')
+    if (refresh.innerText !== '刷新首页') throw Error('不应重试旧版本')
+    refresh.click()
+    await until(() => review('新版工程审批') && !document.querySelector('[role="dialog"]'), '未刷新审批版本')
+    if (state.writes.length || new URL(location.href).searchParams.has('project')) throw Error('刷新不得写入或自动跳转')
+    document.body.dataset.verified = 'true'
+  }
+</script>
+</html>

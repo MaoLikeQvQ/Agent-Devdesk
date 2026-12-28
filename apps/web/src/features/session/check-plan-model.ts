@@ -45,10 +45,38 @@ export function checkSummary(plan: CheckPlan) {
   const closed = intent === 'stopped' || intent === 'denied' || report.passed
   return {
     active, counts,
-    pause: !closed && intent === 'active' && !!active && !unknown,
+    // Preparing inputs and starting a process both advance the plan version.
+    // Offer pause on the stable running or approval snapshot, never the draft.
+    pause: !closed && intent === 'active' && !unknown && (active?.state === 'running' || active?.state === 'approval'),
     resume: !closed && (intent === 'paused' || !!unknown || (!running && !approval && !!plan.reason)),
     stop: !closed,
   }
+}
+
+// A live plan can outlast a later conversation turn. Otherwise only the latest
+// plan can prompt for recovery; never resurrect an older failed check.
+export function foregroundPlan(plans: readonly CheckPlan[]) {
+  let latest: CheckPlan | undefined
+  let live: CheckPlan | undefined
+  for (const plan of plans) {
+    if (!latest || plan.createdAt >= latest.createdAt) latest = plan
+    if (plan.intent !== 'active' || plan.report.passed) continue
+    const state = checkSummary(plan).active?.state
+    if ((state === 'running' || state === 'starting' || state === 'approval') &&
+        (!live || plan.createdAt >= live.createdAt)) live = plan
+  }
+  if (live) return live
+  return latest && checkSummary(latest).stop ? latest : undefined
+}
+
+export function planNotice(plan: CheckPlan) {
+  const { active } = checkSummary(plan)
+  if (plan.intent !== 'active') return t.intent[plan.intent]
+  if (active && active.state !== 'waiting') return `${t.kind[active.kind]} · ${t.state[active.state]}`
+  if (plan.reason) return t.reason[plan.reason]
+  const retry = plan.steps.find(step => step.retryable && !retryReason(plan, step))
+  if (retry) return t.needsRetry(t.kind[retry.kind])
+  return active ? `${t.kind[active.kind]} · ${t.state[active.state]}` : t.incomplete
 }
 
 export function retryReason(plan: CheckPlan, step: CheckStep) {

@@ -1,5 +1,5 @@
 import { existsSync, realpathSync } from "node:fs";
-import { commandPath, requireCommandPath } from "./command-environment.js";
+import { commandPath, requireCommandPath, toolHomes } from "./command-environment.js";
 import { join } from "node:path";
 import type { FileChange } from "@agent-devdesk/contracts";
 import type { EditMode } from "@agent-devdesk/contracts/engine/session-edits.js";
@@ -59,7 +59,7 @@ export function needsCommandApproval(mode: EditMode, git: boolean) {
 
 export function checkEnvironment() {
   return {
-    PATH: commandPath(process.env),
+    ...toolHomes(process.env), PATH: commandPath(process.env),
     HOME: process.env.HOME, SystemRoot: process.env.SystemRoot, CI: "1", NO_COLOR: "1",
     GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null",
     GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0",
@@ -81,7 +81,7 @@ export async function checkProject(root: string, command: string, mode: EditMode
     // A shell is available only after the user selected full access for this
     // conversation. Never persist arbitrary command arguments in the activity log.
     const result = await run(command, [], { ...options, onChunk, shell: true, env: {
-      PATH: env.PATH, HOME: env.HOME, SystemRoot: env.SystemRoot, CI: "1", NO_COLOR: "1",
+      ...toolHomes(process.env), PATH: env.PATH, HOME: env.HOME, SystemRoot: env.SystemRoot, CI: "1", NO_COLOR: "1",
     } });
     return receipt(label, result, git);
   } else if (git) {

@@ -17,6 +17,11 @@ export const chat = {
   review: (revision: number) => '查看交付版本 ' + revision,
   answer: '回答', submit: '提交回答', suggested: '推荐', scope: '如需调整范围，请在下方输入修改意见。',
   accept: '创建并执行', update: '确认调整目标', reject: '拒绝', approval: '交付审批', human: '人工审批', auto: '自动审批并合入',
+  acceptAuto: '授权自动合入并执行', acceptSmallTaskAuto: '确认范围并授权自动合入',
+  approvalHint: {
+    human: '确认后开始开发。检查通过后，仍需你验收并批准合入。',
+    auto: '确认后开始开发。检查通过后可直接合入本地目标分支，不再等待你确认。',
+  },
   acceptSmallTask: '确认范围并执行', smallTaskExecution: '小任务 · TaskLead 独立执行',
   targetBranch: '目标分支', baseCommit: '基线提交', verification: { web: '网页验收', non_application: '命令验收' },
   unavailable: '文件无法预览', task: '查看任务', receiver: (role: string) => '发送给 ' + role,

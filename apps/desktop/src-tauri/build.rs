@@ -3,7 +3,7 @@ fn main() {
         tauri_build::AppManifest::new().commands(&[
             "connection",
             "pick_directory",
-            "read_dropped_file",
+            "dropped_directories",
         ]),
     ))
     .expect("failed to build the Tauri application");

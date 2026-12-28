@@ -36,10 +36,10 @@ export function explicitGraph(text: string) {
   if (parts.length < 2) return;
   const steps: CheckDefinition[] = [];
   for (const part of parts) {
-    const match = /^([A-Z]\d?)\s+(.+?)(?:\s*依赖\s*([A-Z]\d?(?:、[A-Z]\d?)*))?$/.exec(part.trim());
+    const match = /^([A-Z]\d?)\s+(.+?)(?:\s*依赖\s*([A-Z]\d?(?:[ \t\u3000]*、[ \t\u3000]*[A-Z]\d?)*))?$/.exec(part.trim());
     const kind = match && names.get(match[2]);
     if (!match || !kind) return;
-    steps.push({ key: match[1], kind, dependsOn: match[3]?.split("、") ?? [] });
+    steps.push({ key: match[1], kind, dependsOn: match[3]?.split(/[ \t\u3000]*、[ \t\u3000]*/) ?? [] });
   }
   return graph({ steps });
 }

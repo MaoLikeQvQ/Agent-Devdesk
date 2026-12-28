@@ -8,7 +8,22 @@
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
-.check-plan .activity-toggle { text-align: start; }
+.check-shortcut {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 10px;
+  margin-bottom: 6px;
+  border-radius: var(--round-sm);
+  background: var(--well);
+  color: var(--secondary);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.check-shortcut .rt-Button { flex: none; margin: 0; min-height: 30px; }
+.check-plan .activity-toggle { text-align: start; scroll-margin-block-start: 8px; }
 .check-plan > .activity-toggle { color: var(--ink); font-weight: 500; }
 .check-plan > .activity-body { padding: 4px; }
 .check-plan ol { list-style: none; padding: 0; margin: 8px 0; border-bottom: 1px solid var(--line); }

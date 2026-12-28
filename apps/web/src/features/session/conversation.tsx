@@ -17,6 +17,7 @@ import { TaskChanges, TaskWorkspace } from './task-changes'
 import { PreviewControls } from '../previews/PreviewControls'
 import { CopyMessage, MessageViewport, useMessageScroll } from './message-controls'
 import { PromptInput } from './prompt-input'
+import { PathMessage } from './path-tags'
 import { SessionStatusBar } from './session-status-bar'
 import { liveOutput, taskProgress } from './live-output'
 
@@ -71,7 +72,8 @@ function ConversationBody({ detail, openDetails, onOrigin }: { detail: Detail; o
           {history.map(message => <article key={message.id}>
             <small>{copy.goalVersion(message.goalVersion ?? 1)} · {displayRole(message.role)}</small>
             <MessageAttachments files={message.attachments} />
-            <MarkdownBody>{message.text}</MarkdownBody>
+            {message.role === 'user' ? <PathMessage text={message.text}>{body => <MarkdownBody>{body}</MarkdownBody>}</PathMessage>
+              : <MarkdownBody>{message.text}</MarkdownBody>}
           </article>)}
         </details>}
         {task.goal && <article className="message message-user" aria-label={copy.goal}>
@@ -88,7 +90,9 @@ function ConversationBody({ detail, openDetails, onOrigin }: { detail: Detail; o
             {run?.endedAt && <ActivityReply text={(prefixes.get(run.id) ?? '') + message.text} start={run.startedAt} end={run.endedAt} label={(run.actor ?? displayRole(run.role)) + ' · ' + copy.thought}
               calls={Array.from(calls.get(run.id)?.values() ?? [])} />}
             <MessageAttachments files={message.attachments} />
-            {message.text && <>{!run?.endedAt && <MarkdownBody>{message.text}</MarkdownBody>}<CopyMessage text={message.text} /></>}
+            {message.text && <>{!run?.endedAt && (message.role === 'user'
+              ? <PathMessage text={message.text}>{body => <MarkdownBody>{body}</MarkdownBody>}</PathMessage>
+              : <MarkdownBody>{message.text}</MarkdownBody>)}<CopyMessage text={message.text} /></>}
           </article>
         })}
         {liveRuns.map(({ run, stream, waiting, retry }) => <article key={run.id} className="message message-stream">
@@ -113,7 +117,7 @@ function TaskAnswer({ task, question, onSubmit }: {
   task: Detail['task']; question: NonNullable<Detail['question']>; onSubmit: () => void
 }) {
   const client = useQueryClient()
-  const { draft, edit, setFiles, clear } = useDraft(task.id + '/' + (task.goalVersion ?? 1) + '/' + question.id)
+  const { draft, edit, setFiles, save, clear } = useDraft(task.id + '/' + (task.goalVersion ?? 1) + '/' + question.id)
   const submitting = useRef(false)
   const mutation = useMutation({
     mutationFn: async (sent: Draft) => api.message(task.id, {
@@ -127,7 +131,7 @@ function TaskAnswer({ task, question, onSubmit }: {
   })
 
   function submit() {
-    if ((!draft.text.trim() && !draft.files.length) || submitting.current) return
+    if ((!draft.text.trim() && !draft.files.length && !draft.paths?.length) || submitting.current) return
     onSubmit()
     submitting.current = true
     mutation.mutate(draft)
@@ -139,7 +143,8 @@ function TaskAnswer({ task, question, onSubmit }: {
       <MarkdownBody>{question.text}</MarkdownBody>
     </aside>
     <ErrorBox error={mutation.error} />
-    <PromptInput value={draft.text} files={draft.files} onFilesChange={setFiles} onValueChange={edit}
+    <PromptInput key={question.id} value={draft.text} files={draft.files} onFilesChange={setFiles} onValueChange={edit}
+      paths={draft.paths} onPathsChange={paths => save({ ...draft, paths })}
       onSubmit={submit} disabled={mutation.isPending} label={copy.answerTask} placeholder={copy.answerPlaceholder} />
   </>
 }
