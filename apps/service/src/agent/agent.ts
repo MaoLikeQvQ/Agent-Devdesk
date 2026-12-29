@@ -322,7 +322,7 @@ export type LiveActor = {
   session: Awaited<ReturnType<typeof createAgentSession>>['session'];
   sessionManager: SessionManager;
   resourceLoader: DefaultResourceLoader;
-  active: { input: AgentInput; signal: AbortSignal; tools: Map<string, ToolDefinition> };
+  active: { summaryLimited: boolean; input: AgentInput; signal: AbortSignal; tools: Map<string, ToolDefinition> };
   recordUsage: (entry: SessionEntry | undefined) => void;
 };
 
@@ -498,7 +498,7 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
     tools.push(...(capabilities?.names ?? []));
     const bindings = new Map(customTools.map(tool => [tool.name, tool]));
     const create = async () => {
-      const active = { input, signal, tools: bindings };
+      const active = { input, signal, tools: bindings, summaryLimited: false };
       const { model: base, modelRuntime } = await createModelRuntime(input.model, signal, input.thinkingLevel);
       // Main 与 TaskLead 保留扩展思考强度映射，Worker 使用模型原生支持的档位。
       const model = input.role === 'worker' ? base : {
@@ -550,6 +550,7 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
               }
             });
             pi.on('session_before_compact', event => {
+              if (active.summaryLimited) return { cancel: true };
               if (protect && event.reason !== 'manual') {
                 if (compacted) return { cancel: true };
                 compacted = true;
@@ -661,10 +662,14 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
           };
           if (settingsManager.getRetryEnabled() !== (routing ? false : retry))
             settingsManager.applyOverrides({ retry: { enabled: routing ? false : retry } });
+          // Pi can proceed to the full prompt after a failed threshold summary.
+          if (active.summaryLimited && options?.signal && options.signal === session.agent.signal)
+            return localModelError(current, compactionLabels.compaction_limit);
+          const summary = summaryBudget.request(current, context, options);
           const run = (requestSignal = options?.signal, providerEvent?: (data: unknown) => void,
-            watch?: WatchModelRequest) => stream(current, context, {
+            watch?: WatchModelRequest) => stream(current, summary.context, {
             ...options,
-            ...summaryBudget.limit(current, context, options),
+            ...summary.options,
             signal: requestSignal,
             onProviderStreamEvent: providerEvent ? (data, currentModel) => {
               providerEvent(data);
@@ -707,12 +712,22 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
     };
     const run = async (actor: LiveActor, reused: boolean) => {
       const { session, sessionManager, resourceLoader, recordUsage } = actor;
-      Object.assign(actor.active, { input, signal, tools: bindings });
+      Object.assign(actor.active, { input, signal, tools: bindings, summaryLimited: false });
       if (actor.file) input.onSessionFile?.(actor.file);
       let aborting: Promise<void> | undefined;
       const abort = () => { aborting ??= session.abort(); };
       const recorder = new ActivityRecorder(cwd, input.model.apiKey, resourceLoader.getSkills().skills, input.commands, input.role === 'main');
-      const unsubscribe = session.subscribe(observeEvents(emit, secret, cwd, recorder, signal, input.onModelProgress));
+      let completed = false;
+      const observe = observeEvents((kind, text, data, trace) => {
+        if (trace?.kind === 'compaction' && trace.outputLimit) actor.active.summaryLimited = true;
+        emit(kind, text, data, trace);
+      }, secret, cwd, recorder, signal, input.onModelProgress);
+      const unsubscribe = session.subscribe(event => {
+        // Threshold maintenance may run after a valid final answer.
+        if (event.type === 'message_end' && event.message.role === 'assistant')
+          completed = event.message.stopReason === 'stop';
+        observe(event);
+      });
       signal.addEventListener('abort', abort, { once: true });
       try {
         signal.throwIfAborted();
@@ -738,6 +753,7 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
           preflightResult: () => signal.throwIfAborted(),
         });
         signal.throwIfAborted();
+        if (actor.active.summaryLimited && !completed) throw new Error(compactionLabels.compaction_limit);
         const final = session.messages.findLast(message => message.role === 'assistant');
         if (final?.stopReason === 'error' || final?.stopReason === 'aborted') {
           if (final.errorMessage === localOverflow) throw new Error('达到压缩阈值，上下文压缩未完成');
@@ -747,7 +763,7 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
         const report = submission?.result();
         if (report) return JSON.stringify({ status: report.status, summary: redact(report.summary) });
         const output = redact(messageText(final)).trim();
-        if (!output) throw new Error('本轮运行没有返回可用的助手消息');
+        if (!output) throw new Error(actor.active.summaryLimited ? compactionLabels.compaction_limit : '本轮运行没有返回可用的助手消息');
         return output;
       } finally {
         signal.removeEventListener('abort', abort);

@@ -1,4 +1,4 @@
-import type { Api, Model, TranscriptContext } from "@earendil-works/pi-ai";
+import type { Api, Model, SimpleStreamOptions, TranscriptContext } from "@earendil-works/pi-ai";
 import { clampMaxTokensToContext } from "@earendil-works/pi-ai/api/simple-options";
 import { estimateContextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { buildSessionProjection, findCutPoint, type SessionManager, type SessionBeforeCompactEvent, type SettingsManager } from "@earendil-works/pi-coding-agent";
@@ -32,13 +32,30 @@ export class SummaryBudget {
     });
   }
 
-  limit(model: Model<Api>, context: object, options?: { signal?: AbortSignal; maxTokens?: number }) {
+  request(model: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions) {
     const run = options?.signal && this.runs.get(options.signal);
-    if (!run) return;
+    if (!run) return { context };
     run.first ??= context;
     const prefix = run.split && (!run.history || run.first !== context);
     const cap = Math.max(1, Math.floor(run.reserve * (prefix ? 0.5 : 0.8)));
-    return { maxTokens: Math.min(cap, model.maxTokens > 0 ? model.maxTokens : cap, options?.maxTokens ?? cap) };
+    const maxTokens = Math.min(cap, model.maxTokens > 0 ? model.maxTokens : cap, options?.maxTokens ?? cap);
+    // Reasoning shares the output cap with the handoff. Leave room for both,
+    // and keep Pi's original context intact for retries and split detection.
+    const target = Math.min(prefix ? 1024 : 2048, Math.max(1, Math.floor(maxTokens / 3)));
+    const instruction = `Keep the complete summary under ${target} tokens. Prioritize current goals, constraints, decisions, changed files, verification and unresolved work. Merge repeated steps and omit raw logs and code dumps.`;
+    const messages = context.messages.map(message => {
+      if (message.role !== "user") return message;
+      const content = typeof message.content === "string"
+        ? message.content + "\n\n" + instruction
+        : [...message.content, { type: "text" as const, text: instruction }];
+      return { ...message, content };
+    });
+    const reasoning = options?.reasoning;
+    const lower = reasoning && ["medium", "high", "xhigh", "max"].includes(reasoning);
+    return {
+      context: { ...context, messages },
+      options: { maxTokens, ...(lower ? { reasoning: "low" as const } : {}) },
+    };
   }
 }
 

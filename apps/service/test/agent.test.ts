@@ -46,6 +46,46 @@ test("Main cancellation during Pi startup settles without a request and allows t
   assert.equal(requests, 1);
 });
 
+test("Main stops after a capped threshold summary and can compact again next turn", { timeout: 12_000 }, async t => {
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), "devdesk-main-cap-")));
+  const runtime = new ProjectRuntimeManager();
+  const store = new Store(join(cwd, "trial.sqlite"));
+  const requests: string[] = [];
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    requests.push(body);
+    res.setHeader("content-type", "text/event-stream");
+    if (requests.length === 1) res.end(anthropicTextResponse("first"));
+    else if (requests.length === 2)
+      res.end(anthropicTextResponse("saved").replace('"input_tokens":1', '"input_tokens":32000'));
+    else if (requests.length <= 4) res.end(anthropicTextResponse("unfinished", "max_tokens"));
+    else res.end(anthropicTextResponse("next turn"));
+  }).listen(0, "127.0.0.1");
+  t.after(async () => {
+    server.closeAllConnections();
+    server.close();
+    await runtime.close();
+    store.db.close();
+    await rm(cwd, { recursive: true, force: true });
+  });
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const invoke = (prompt: string) => runAgent({
+    role: "main", cwd, ...actorSession(store, cwd, "one", "main"), instructions: "test", prompt,
+    runtime: runtime.get("project"), tools: ["read"], skillPaths: [], extensionPaths: [],
+    model: { protocol: "anthropic-messages", baseUrl: "http://127.0.0.1:" + address.port, contextWindow: 32768, modelId: "test-model", apiKey: "local" },
+  }, t.signal, () => {});
+  assert.equal(await invoke("early ".repeat(500)), "first");
+  assert.equal(await invoke("history ".repeat(6000)), "saved");
+  await assert.rejects(invoke("continue"), /摘要达到输出上限/);
+  assert.equal(requests.length, 4);
+  assert.match(requests[3], /Keep the complete summary under/);
+  assert.equal(await invoke("retry"), "next turn");
+  assert.doesNotMatch(requests.at(-1)!, /unfinished|Keep the complete summary under/);
+});
+
 test("default Main reads only its active stage independently of optional skills", async t => {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), "devdesk-main-stage-")));
   const extensionPaths = resolveHarness({ id: "main", extensions: [] });

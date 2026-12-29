@@ -647,10 +647,11 @@ export class AgentFactory {
       }, local, input.sessionId, logSessionId);
       const requestMemory = turn && options?.signal && memoryContext?.take(options.signal);
       const delivery = requestMemory && observeMemory(requestMemory, evidence => this.store.memoryHistory.record(record, evidence));
+      const summary = summaryBudget.request(model, context, options);
       const run = (requestSignal: AbortSignal, progress?: (state: ModelTransportProgress) => void,
-        providerEvent?: (data: unknown) => void) => streamFunction(model, context, {
+        providerEvent?: (data: unknown) => void) => streamFunction(model, summary.context, {
         ...options,
-        ...summaryBudget.limit(model, context, options),
+        ...summary.options,
         onPayload: async (payload, currentModel) => {
           const result = await options?.onPayload?.(payload, currentModel);
           const safe = protectModelPayload(result ?? payload, connection?.apiKey ?? options?.apiKey);
