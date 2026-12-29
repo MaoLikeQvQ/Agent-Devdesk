@@ -64,6 +64,12 @@ it("Git Main binds one graph to a real message and runtime, without asking a mod
     expect((await app.inject({ url: command, headers })).json().command).toBe("git status --short");
     expect((await app.inject({ url: command.replace(id, other), headers })).statusCode).toBe(404);
     await writeFile(join(project, "untracked.ts"), "x");
+    const gitView = (instance: string) => app.inject({ url: path + '/edits/git' + instance, headers });
+    expect((await gitView('')).statusCode).toBe(409);
+    expect((await gitView('?runtimeId=old')).statusCode).toBe(409);
+    const view = await gitView('?runtimeId=fixture');
+    expect(view.statusCode).toBe(200);
+    expect(view.json().workspace.files).toContainEqual({ path: 'untracked.ts', untracked: true });
     expect((await read()).steps.map(s => s.attempts[0]?.validity)).toEqual(["stale", "stale"]);
     expect(actor).not.toHaveBeenCalled();
     expect(store.listTasks()).toEqual([]);

@@ -42,8 +42,21 @@
     if (path === '/api/media/activity') return Response.json({ running: false })
     if (path.endsWith('/knowledge/review') && JSON.parse(init.body).action === 'status') return Response.json({ scheduled: false })
     if (init.method && init.method !== 'GET') { record(path); return Response.json({}, { status: 403 }) }
+    if (path.endsWith('/edits/git') || path.endsWith('/edits/git/diff')) {
+      if (engine && searchParams.get('runtimeId') !== 'instance') throw Error('工程实例不匹配')
+      if (path.endsWith('/diff')) {
+        diffs.push([path, searchParams.get('path'), searchParams.get('layer'), searchParams.get('head')])
+        return Response.json({ diff: '', truncated: false })
+      }
+      window.gitReads = (window.gitReads ?? 0) + 1
+      return Response.json({ workspace: params.has('directory') ? null : { branch: 'main', head: 'c'.repeat(40), omitted: 1,
+        files: [{ path: 'src/first.ts', staged: 'M', unstaged: 'M' }, { path: 'src/other.ts', unstaged: 'D' },
+          { path: 'new.ts', untracked: true }, { path: 'conflict.ts', conflict: true }] } })
+    }
     if (path.endsWith('/edits')) return Response.json({ workspaceMode: 'shared', mode: 'full', files,
-      runs: files.length ? [{ id: 'run', status: 'completed', messageId: '0', files: files.slice(0, 1), checks: [] }] : [] })
+      runs: params.has('workers') ? [{ id: 'active', status: 'running', messageId: '2', files: [], checks: [],
+        workers: [{ name: '前端', status: 'completed', paths: ['first.ts'] }, { name: '服务', status: 'running', paths: ['second.ts'] }] }]
+        : files.length ? [{ id: 'run', status: 'completed', messageId: '0', files: files.slice(0, 1), checks: [] }] : [] })
     if (path.endsWith('/edits/diff')) { diffs.push([path, searchParams.get('path'), searchParams.get('runId')]); return Response.json({ diff: '', truncated: false }) }
     if (path.endsWith('/memory')) return Response.json({ proposals: [], usage: [] })
     if (path.endsWith('/context')) return Response.json(stats.context)
@@ -52,16 +65,22 @@
     return Response.json(path.endsWith('/messages') ? messages : [])
   }
   const project = api.engine.project({ id: 'engine', runtimeId: 'instance', status: 'running' })
-  const snapshot = { sessions: [session], busySessionIds: [], tasks: [], lastSeq: 0 }
+  const task = { id: 'review', title: '需要审阅', originMainSessionId: 's', projectId: 'p',
+    status: engine ? 'pending_review' : 'ready', deliverySummary: { revision: 5 } }
+  const tasks = params.has('tasks') ? [task, { ...task, id: 'pause', title: '待恢复', status: 'failed' },
+    { ...task, id: 'running', title: '执行任务', status: engine ? 'running' : 'implementing', phase: '实施中', progress: { complete: 2, total: 3 } }] : []
+  const snapshot = { sessions: [session], busySessionIds: [], tasks, lastSeq: 0 }
   const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   cache.setQueryData(['runtime', 'instance'], snapshot)
   useUi.getState().selectSession('s', 'p')
   const sidebar = h(ProjectSidebar, { ready: true, projects: [registered], sessions: engine ? [] : [session],
     recentSessions: [engine ? { ...session, engineProjectId: project.id } : { id: 's' }], busySessionIds: [],
+    tasks: engine ? [] : tasks, awaitingAnswerTaskIds: [],
     destination: engine ? { workspaceId: 'p', project, view: { page: 'chat', id: 's' } } : undefined,
     addProjectSession: record, addProject: () => record('add'), clearProjectView: () => {} })
-  const chat = engine ? h(Panes, { projectId: project.id, scope: 's', conversation: h(RuntimeChat, { sessionId: 's', project, snapshot, model: 'example', refresh: () => {} }) })
-    : h(MainConversation, { id: 's', tasks: [], awaiting: [], connections: [], onReviewOpen: () => {} })
+  const open = (...args) => record(args)
+  const chat = engine ? h(Panes, { projectId: project.id, scope: 's', conversation: h(RuntimeChat, { sessionId: 's', project, snapshot, model: 'example', refresh: () => {}, onTask: open, onSession: open }) })
+    : h(MainConversation, { id: 's', tasks, awaiting: [], connections: [], onReviewOpen: () => {}, openTask: open, openLead: open })
   createRoot(document.getElementById('root')).render(h(QueryClientProvider, { client: cache }, h(Theme, { appearance },
     h('div', { className: 'workbench-shell', 'data-sidebar-visible': true },
       h('aside', { className: 'project-sidebar' }, sidebar),

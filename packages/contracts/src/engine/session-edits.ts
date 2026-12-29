@@ -32,3 +32,18 @@ export type EditAction = { action: "mode"; mode: EditMode }
   | { action: "workspace"; workspaceMode: WorkspaceMode }
   | { action: "decide"; id: string; allow: boolean }
   | { action: "undo"; runId: string; path?: string };
+
+export type GitLayer = "staged" | "unstaged";
+export interface GitWorkspaceFile {
+  path: string;
+  staged?: string;
+  unstaged?: string;
+  untracked?: boolean;
+  conflict?: boolean;
+}
+export interface GitWorkspace {
+  branch: string | null;
+  head: string | null;
+  files: GitWorkspaceFile[];
+  omitted: number;
+}

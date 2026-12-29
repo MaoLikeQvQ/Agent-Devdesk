@@ -230,14 +230,10 @@
     .rt-IconButton { opacity: 0; pointer-events: none; }
     .sidebar-session ~ .rt-IconButton { position: absolute; inset-inline-end: 0; }
   }
-  /* The running indicator shares the trailing action slot, including on two-line rows. */
-  .sidebar-project-line:is(:hover, :focus-within, :has([data-state="open"])) > .sidebar-session > .spinner {
-    position: absolute;
-    inset-inline-end: 8px;
-    opacity: 0;
-    pointer-events: none;
-  }
 }
+.project-sidebar-content .sidebar-session svg[data-signal] { flex: none; }
+.project-sidebar-content .sidebar-session svg[data-signal="attention"] { color: var(--attention); }
+.project-sidebar-content .sidebar-session svg[data-signal="failed"] { color: var(--risk); }
 .sidebar-recent {
   margin-top: 10px;
   padding-top: 8px;

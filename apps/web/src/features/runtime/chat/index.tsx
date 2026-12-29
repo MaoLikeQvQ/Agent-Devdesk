@@ -1,4 +1,7 @@
 import { WebSources } from '../../web-access'
+import { SessionWork } from '../../session/session-work'
+import { engineSignals } from '../../session/work-signals'
+import { workText } from '../../session/work-signals-zh-CN'
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import { Button } from '@radix-ui/themes'
 import { useMutation, useQuery } from '@tanstack/react-query'
@@ -259,6 +262,9 @@ function Conversation({ project, snapshot, sessionId, refresh, onTask, session, 
         resume={handoffId => run(() => client.resumeBrowser(handoffId))} />
       <ErrorBox error={action.error} />
       {edits.approval}
+      {main && <SessionWork signals={engineSignals(snapshot, sessionId)} workers={edits.activeWorkers}
+        busy={busy ? workText.busy : undefined}
+        open={item => item.answerSession ? onSession(item.answerSession) : onTask(item.id, item.revision)} />}
       {main && <Composer onContext={onContext} project={project} snapshot={snapshot} draftKey={draftKey} session={session} model={model}
         pending={pending || edits.saving} accessControl={edits.accessControl} onSession={onSession} onNew={onNew} onModel={onModel}
         onStop={busy ? () => run(client.stop) : undefined}

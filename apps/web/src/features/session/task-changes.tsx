@@ -1,7 +1,8 @@
 import { IconButton } from '@radix-ui/themes'
 import { useQuery } from '@tanstack/react-query'
 import type { FileChange } from '@agent-devdesk/contracts'
-import type { EditRun } from '@agent-devdesk/contracts/engine/session-edits.js'
+import type { EditRun, GitLayer, GitWorkspace } from '@agent-devdesk/contracts/engine/session-edits.js'
+import { gitText } from './git-view-zh-CN'
 import type { Task as EngineTask } from '@agent-devdesk/contracts/engine/contracts.js'
 import { FileDiff, RefreshCw, X } from 'lucide-react'
 import { createContext, lazy, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -16,7 +17,9 @@ import './task-changes.css'
 
 const Editor = lazy(() => import('../editor/editor'))
 type Workspace = { task: Task; project?: undefined } | { task: EngineTask; project: EngineProject }
-type DiffSource = Workspace | { sessionId: string; project?: EngineProject; runId?: string }
+export type GitSelection = Pick<GitWorkspace, 'branch' | 'head'> & { layer: GitLayer }
+type DiffSource = Workspace | ({ sessionId: string; project?: EngineProject } &
+  ({ runId?: string; git?: never } | { runId?: never; git: GitSelection }))
 type Selection = { source: DiffSource; path: string; trigger: HTMLButtonElement }
 
 export const sessionDiffKey = (id: string, project?: EngineProject) =>
@@ -24,6 +27,7 @@ export const sessionDiffKey = (id: string, project?: EngineProject) =>
 
 function diffContext(source: DiffSource) {
   if ('task' in source) return !source.project && source.task.workspaceMode === 'shared' ? copy.sharedDiff : copy.diffContext
+  if (source.git) return [gitText.git, gitText[source.git.layer], source.git.branch ?? gitText.detached, source.git.head?.slice(0, 8) ?? gitText.initial].join(' · ')
   return source.runId ? editCopy.runDiff : editCopy.sessionDiff
 }
 
@@ -52,12 +56,13 @@ function DiffPanel({ file, close }: { file: Selection; close: () => void }) {
   useEffect(() => { heading.current?.focus({ preventScroll: true }) }, [file])
   const query = useQuery({
     queryKey: 'task' in source ? ['file-diff', project?.id, project?.runtimeId, source.task.id, path]
+      : source.git ? ['git-diff', project?.id, project?.runtimeId, source.sessionId, path, source.git]
       : [...sessionDiffKey(source.sessionId, project), path, source.runId],
     queryFn: ({ signal }) => {
       if ('task' in source) return project
         ? project.task(source.task.id).fileDiff(path, signal) : api.fileDiff(source.task.id, path, signal)
       const edits = project ? project.session(source.sessionId).edits : api.engine.workspaceEdits(source.sessionId)
-      return edits.diff(path, source.runId, signal)
+      return source.git ? edits.gitDiff(path, source.git, signal) : edits.diff(path, source.runId, signal)
     },
     gcTime: 0,
     retry: false,

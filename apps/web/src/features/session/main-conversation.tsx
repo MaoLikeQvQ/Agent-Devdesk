@@ -1,4 +1,6 @@
 import { WebSources } from '../web-access'
+import { SessionWork } from './session-work'
+import { localSignals } from './work-signals'
 import { Button, IconButton } from '@radix-ui/themes'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowUpRight, ChevronRight, FileText, X } from 'lucide-react'
@@ -189,6 +191,9 @@ export function MainConversation({ id, tasks, openTask, openLead, awaiting, conn
           resume={handoffId => mutation.mutate({ action: 'browser-resume', body: { handoffId } })} />
         <ErrorBox error={mutation.error ?? query.error ?? error} />
         {edits.approval}
+        <SessionWork key={id} signals={projectId ? localSignals(tasks, awaiting, projectId, id) : []}
+          busy={busy ? copy.discussionBusy[busy] : undefined} workers={edits.activeWorkers}
+          open={item => item.answerSession ? openLead(item.id) : openTask(item.id, item.tab)} />
         {queued.length > 0 && <div className="queued-messages">
           {queued.map((item, i) => <div key={item.id}>
             <small>{copy.queued}</small>

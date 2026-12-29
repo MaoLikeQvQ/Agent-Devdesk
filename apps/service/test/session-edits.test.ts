@@ -54,6 +54,27 @@ function fixture(t: TestContext, behavior: (run: (name: string, args: object) =>
   return { app, root, post, send, idle, state, store, url, workflow, id };
 }
 
+test("Main Git view is opt-in, scoped to registered projects and never creates edit records", async t => {
+  const f = fixture(t, async () => assert.fail("unexpected agent"));
+  const url = f.url + "/edits/git";
+  assert.deepEqual((await f.app.inject(url)).json(), { workspace: null });
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: f.root });
+  git("init", "-q", "-b", "main");
+  writeFileSync(join(f.root, "one.txt"), "staged\n");
+  git("add", "one.txt");
+  writeFileSync(join(f.root, "one.txt"), "unstaged\n");
+  const response = await f.app.inject(url);
+  assert.match(String(response.headers["cache-control"]), /no-store/);
+  assert.deepEqual(response.json().workspace.files, [{ path: "one.txt", staged: "A", unstaged: "M" }]);
+  const patch = url + "/diff?path=one.txt&branch=main&head=&layer=";
+  assert.match((await f.app.inject(patch + "staged")).json().diff, /\+staged/);
+  assert.match((await f.app.inject(patch + "unstaged")).json().diff, /\+unstaged/);
+  assert.equal((await f.app.inject(url + "?root=other")).statusCode, 400);
+  const other = f.store.createSession(null);
+  assert.equal((await f.app.inject(`/api/sessions/${other.id}/edits/git`)).statusCode, 403);
+  assert.deepEqual(f.state().runs, []);
+});
+
 test("workspace preferences are session-local, independent from access grants and enforced by the service", async t => {
   const f = fixture(t, async (run, input) => {
     assert.match(input.prompt, /已选择隔离工作区/);

@@ -7,6 +7,8 @@ import { AppError, now } from "../domain/domain.js";
 import { tool } from "../engine/agents.js";
 import { sensitive } from "../engine/knowledge-events.js";
 import { SessionFiles } from "./session-files.js";
+import { gitWorkspace, gitWorkspaceDiff } from "./git-view.js";
+import type { GitLayer } from "@agent-devdesk/contracts/engine/session-edits.js";
 import { digest } from "./files.js";
 import { checkout, requireCheckout, WorkspaceWrites } from "./shared-workspace.js";
 import { checkProject, editApproval, needsCommandApproval, sessionCommand, sessionCommandTimeout, sessionScope } from "./session-policy.js";
@@ -38,7 +40,7 @@ export class SessionEditing {
   readonly plans: CheckPlans;
   private files: SessionFiles;
   private active = new Map<string, Turn>();
-  constructor(private db: Database.Database, protectedRoots: string[], private access: (id: string) => Access,
+  constructor(private db: Database.Database, private readonly protectedRoots: string[], private access: (id: string) => Access,
     private commands: import("../local-commands.js").LocalCommands) {
     this.files = new SessionFiles(db, protectedRoots);
     db.exec(`CREATE TABLE IF NOT EXISTS session_edit_modes(
@@ -124,6 +126,20 @@ export class SessionEditing {
   }
   diff(id: string, file: string, runId?: string) {
     return this.files.diff(this.access(id).root, id, file, runId);
+  }
+  private async readGit<T>(id: string, read: (root: string) => Promise<T>) {
+    const owner = this.access(id);
+    if (owner.archived) throw stale();
+    const result = await read(owner.root);
+    const current = this.access(id);
+    if (current.archived || current.project !== owner.project || current.root !== owner.root) throw stale();
+    return result;
+  }
+  gitView(id: string, signal: AbortSignal) {
+    return this.readGit(id, root => gitWorkspace(root, this.protectedRoots, signal));
+  }
+  gitDiff(id: string, path: string, layer: GitLayer, branch: string | null, head: string | null, signal: AbortSignal) {
+    return this.readGit(id, root => gitWorkspaceDiff(root, this.protectedRoots, path, layer, branch, head, signal));
   }
   async act(id: string, action: EditAction) {
     const { root, archived, busy } = this.access(id);

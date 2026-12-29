@@ -64,8 +64,10 @@
 .turn-actions .rt-IconButton { margin: 0; width: 28px; height: 28px; }
 .session-change-slot { display: contents; }
 .workspace-side-group .session-change-trigger[data-state="open"] { color: var(--ink); background: var(--paper); }
-.radix-themes .session-change-list {
+.rt-PopoverContent.session-change-list {
   display: grid;
+  min-width: 0;
+  max-height: var(--radix-popover-content-available-height, 88vh);
   grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   width: min(420px, calc(100vw - 24px));
@@ -74,6 +76,14 @@
 }
 .session-change-list .changed-files { max-height: min(48vh, 420px); overflow: auto; overscroll-behavior: contain; }
 .session-change-list small[role="status"] { color: var(--secondary); }
+.session-change-list > small, .git-view-files .diff-link small, .git-view-row small { color: var(--secondary); font-size: 12px; line-height: 1.5; }
+.git-view-branch, .git-view-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 6px; }
+.git-view-branch > span { min-width: 0; overflow-wrap: anywhere; }
+.git-view-files section + section { margin-top: 10px; }
+.git-view-files strong { display: block; padding: 4px 6px; background: var(--well); border-radius: var(--round-xs); }
+.git-view-files .diff-link small, .git-view-row small { flex: none; }
+.git-view-row { font: 12.5px/1.65 var(--font-mono); color: var(--secondary); }
+.git-view-files [data-layer="conflict"] strong { color: var(--risk); }
 .edit-request {
   padding: 10px 12px;
   background: var(--well);

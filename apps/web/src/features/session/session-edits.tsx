@@ -129,7 +129,7 @@ function EditSummary({ sessionId, data, latest, checkOnly, showStop, send, disab
   const diff = useContext(OpenDiff)
   useEffect(() => {
     const file = diff?.file
-    if (file && 'sessionId' in file.source && file.source.sessionId === sessionId && !file.source.runId &&
+    if (file && 'sessionId' in file.source && file.source.sessionId === sessionId && !file.source.runId && !file.source.git &&
       !data.files.some(change => change.path === file.path)) diff.open(undefined)
   }, [data.files, diff, sessionId])
   const resume = latest && ['stopped', 'failed', 'interrupted'].includes(latest.status)
@@ -233,6 +233,7 @@ export function useSessionEdits({ sessionId, project, projectId, enabled, busy, 
   })), [groups, cards, sessionId, project, disabled, act])
   return {
     history, planAttempts: attempts,
+    activeWorkers: enabled && !error && latest?.status === 'running' ? latest.workers ?? [] : [],
     workspaceMode: data && !error ? data.workspaceMode ?? 'shared' : undefined,
     live: latest?.status === 'running' ? { sessionId, project, runs: [latest] } : undefined,
     saving: mutation.isPending || (enabled && !busy && (!data || !!error)),
@@ -244,7 +245,7 @@ export function useSessionEdits({ sessionId, project, projectId, enabled, busy, 
       </>
       : <Button variant="ghost" disabled className="composer-access-trigger">{error ? t.unavailable : t.loading}</Button>),
     summary: enabled && data ? <>
-      {!error && !!data.files.length && <SessionChanges key={sessionId} sessionId={sessionId} project={project} files={data.files} />}
+      {!error && <SessionChanges key={sessionId} sessionId={sessionId} project={project} files={data.files} />}
       <EditSummary key={latest?.id} sessionId={sessionId} showStop={showStop}
         data={data} latest={latest && !cards.has(latest.messageId) ? latest : undefined} checkOnly={checkOnly} disabled={disabled || blocked} send={send}
         onConvert={() => act({ action: 'workspace', workspaceMode: 'isolated' }, {

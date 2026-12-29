@@ -1,8 +1,9 @@
 import { Button, DropdownMenu, IconButton, TextField, Tooltip } from '@radix-ui/themes'
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from 'motion/react'
-import { BookOpen, Boxes, ChevronDown, ChevronsDownUp, ChevronsUpDown, Ellipsis, FolderClosed, FolderCog, FolderMinus, FolderOpen, FolderPlus, House, LoaderCircle, Plus, Search, SquarePen, X } from 'lucide-react'
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import type { Project, ChatSession, RecentSession } from '@agent-devdesk/contracts'
+import { BookOpen, Boxes, ChevronDown, ChevronsDownUp, ChevronsUpDown, CircleAlert, CircleX, Ellipsis, FolderClosed, FolderCog, FolderMinus, FolderOpen, FolderPlus, House, LoaderCircle, Plus, Search, SquarePen, X } from 'lucide-react'
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import type { BoardTask, Project, ChatSession, RecentSession } from '@agent-devdesk/contracts'
+import { engineSignals, localSignals } from '../session/work-signals'
 import { copy } from '../../shared/i18n/zh-CN'
 import { desktop } from '../../shared/platform/desktop'
 import { skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -25,8 +26,25 @@ function SessionButton(props: React.ComponentProps<typeof Button>) {
   return <Button {...props} aria-current={present ? props['aria-current'] : undefined} />
 }
 
-export function ProjectSidebar({ ready, projects, sessions, recentSessions, openEngineSession, busySessionIds, addProject, addProjectSession, openProject, destination, clearProjectView, openSkills, openKnowledge, openLogs, openProjectSettings, footer, onChoose }: {
+function byOrigin<T extends { originMainSessionId?: string | null }>(tasks: T[]) {
+  const groups = new Map<string, T[]>()
+  for (const task of tasks) {
+    const id = task.originMainSessionId
+    if (!id) continue
+    const group = groups.get(id)
+    if (group) group.push(task)
+    else groups.set(id, [task])
+  }
+  return groups
+}
+
+type Indicator = { kind: 'attention' | 'failed' | 'running'; label: string }
+const busyIndicator: Indicator = { kind: 'running', label: copy.runningAgent }
+
+export function ProjectSidebar({ ready, projects, sessions, recentSessions, tasks, awaitingAnswerTaskIds, openEngineSession, busySessionIds, addProject, addProjectSession, openProject, destination, clearProjectView, openSkills, openKnowledge, openLogs, openProjectSettings, footer, onChoose }: {
   ready: boolean
+  tasks: BoardTask[]
+  awaitingAnswerTaskIds: string[]
   projects: Project[]
   sessions: ChatSession[]
   recentSessions: RecentSession[]
@@ -88,6 +106,49 @@ export function ProjectSidebar({ ready, projects, sessions, recentSessions, open
     queryKey: ['runtime', destination?.project.runtimeId],
     queryFn: skipToken,
   })
+  const localStatus = useMemo(() => {
+    const busy = new Set(busySessionIds)
+    const awaiting = new Set(awaitingAnswerTaskIds)
+    const status = new Map<string, { projectId: string; signal: Indicator }>()
+    for (const [id, group] of byOrigin(tasks)) {
+      const projectId = group[0].projectId
+      const pending = group.filter(task => awaiting.has(task.id)).map(task => task.id)
+      const signal = localSignals(group, pending, projectId, id)[0]
+      if (signal) status.set(id, { projectId, signal: { kind: signal.kind, label: sidebarCopy.taskStatus(signal.label, signal.title) } })
+    }
+    return (item: ChatSession) => {
+      if (busy.has(item.id)) return busyIndicator
+      const entry = status.get(item.id)
+      return entry && entry.projectId === item.projectId ? entry.signal : undefined
+    }
+  }, [tasks, awaitingAnswerTaskIds, busySessionIds])
+  const engineStatus = useMemo(() => {
+    const status = new Map<string, Indicator>()
+    if (!running) return status
+    const busy = new Set(running.busySessionIds)
+    const groups = byOrigin(running.tasks)
+    const leads = new Map(running.sessions.filter(item => item.target === 'task').map(item => [item.taskId, item]))
+    for (const session of running.sessions) {
+      if (session.target !== 'main' || session.archived) continue
+      const id = session.id
+      const label = session.pendingQuestionId ? sidebarCopy.question : session.pendingProposal ? sidebarCopy.proposal
+        : running.browserHandoffs?.[id] ? sidebarCopy.handoff : undefined
+      if (label) status.set(id, { kind: 'attention', label })
+      else if (busy.has(id)) status.set(id, busyIndicator)
+      else {
+        const group = groups.get(id)
+        if (!group) continue
+        const related = [session]
+        for (const task of group) {
+          const lead = leads.get(task.id)
+          if (lead) related.push(lead)
+        }
+        const signal = engineSignals({ ...running, sessions: related, tasks: group }, id)[0]
+        if (signal) status.set(id, { kind: signal.kind, label: sidebarCopy.taskStatus(signal.label, signal.title) })
+      }
+    }
+    return status
+  }, [running])
   const activeChat = destination?.view.page === 'chat' ? destination.view.id : undefined
   const projectNames = new Map(projects.map(item => [item.id, item.name]))
   const { recent: ordered, remaining, projectDrafts } = sidebarSessions(sessions, recentSessions,
@@ -125,10 +186,12 @@ export function ProjectSidebar({ ready, projects, sessions, recentSessions, open
       const engine = 'engineProjectId' in item
       const currentEngine = engine && destination?.project.id === item.engineProjectId && destination.workspaceId === item.projectId
       const selected = selection?.row === item && selection.recent === showProject
-      const busy = engine ? currentEngine && running?.busySessionIds.includes(item.id) : busySessionIds.includes(item.id)
+      const signal = engine ? currentEngine ? engineStatus.get(item.id) : undefined : localStatus(item)
+      const Icon = signal?.kind === 'attention' ? CircleAlert : signal?.kind === 'failed' ? CircleX : LoaderCircle
       const projectName = showProject && item.projectId ? projectNames.get(item.projectId) : undefined
       return <div className="sidebar-project-line" key={JSON.stringify([item.projectId, engine ? item.engineProjectId : null, item.id])}>
-        <SessionButton type="button" variant="ghost" className="sidebar-row sidebar-session" title={item.name}
+        <SessionButton type="button" variant="ghost" className="sidebar-row sidebar-session"
+          title={signal ? `${item.name}\n${signal.label}` : item.name}
           aria-current={view === 'workspace' && selected ? 'page' : undefined}
           onClick={() => {
             if (engine) openEngineSession(item)
@@ -141,7 +204,8 @@ export function ProjectSidebar({ ready, projects, sessions, recentSessions, open
             onChoose?.()
           }}>
           <span>{item.name}{projectName && <small>{projectName}</small>}</span>
-          {busy && <LoaderCircle className="spinner" size={14} role="img" aria-label={copy.runningAgent} />}
+          {signal && <Icon data-signal={signal.kind} className={signal.kind === 'running' ? 'spinner' : undefined}
+            size={14} role="img" aria-label={signal.label} />}
         </SessionButton>
         {!engine && <>
           <Tooltip content={copy.renameSession}>

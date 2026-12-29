@@ -444,6 +444,8 @@ export function Workbench() {
   const sidebarProps = {
     ready,
     recentSessions: model?.recentSessions ?? [],
+    tasks: model?.tasks ?? [],
+    awaitingAnswerTaskIds: model?.awaitingAnswerTaskIds ?? [],
     destination, clearProjectView,
     openEngineSession: (item: ProjectSession) => {
       if (destination?.project.id === item.engineProjectId && destination.workspaceId === item.projectId) {

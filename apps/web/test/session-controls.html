@@ -41,7 +41,7 @@
       })),
       h('output', { id: 'events' }, JSON.stringify(events)),
       h('div', { style: { height: 500, width: 245 } }, h(ProjectSidebar, {
-        ready: true, projects: [project], sessions: [], recentSessions: [], busySessionIds: [],
+        ready: true, projects: [project], sessions: [], recentSessions: [], busySessionIds: [], tasks: [], awaitingAnswerTaskIds: [],
         addProjectSession: log, clearProjectView: () => {},
       })))
   }
