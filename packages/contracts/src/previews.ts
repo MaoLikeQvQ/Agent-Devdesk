@@ -1,3 +1,10 @@
+export type ReplyFilePreview =
+  | { kind: "text"; text: string }
+  | { kind: "image"; mimeType: "image/png" | "image/jpeg" | "image/webp" | "image/gif"; base64: string };
+
+// Shared by reply link detection and the server's project-scoped preview check.
+export const privateReplyFilePart = /^[ .]|[ .]$|^(?:node_modules|(?:secrets?|credentials?)(?:\..*)?|id_(?:rsa|ecdsa|dsa|ed25519))$|\.(?:pem|p12|pfx|key)$/i;
+
 export type PreviewStatus = {
   state: "stopped" | "starting" | "running" | "stopping" | "failed";
   command?: string;

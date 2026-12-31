@@ -1739,6 +1739,8 @@ export class Store {
       .from(attachments)
       .innerJoin(messages, eq(attachments.messageId, messages.id))
       .where(eq(messages.sessionId, sessionId))
+      // 图片序号与对话中的消息顺序、同条消息内的附件写入顺序一致。
+      .orderBy(asc(messages.createdAt), sql`messages.rowid`, sql`attachments.rowid`)
       .all();
   }
   attachment(id: string): Attachment {

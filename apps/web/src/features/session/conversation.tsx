@@ -73,7 +73,7 @@ function ConversationBody({ detail, openDetails, onOrigin }: { detail: Detail; o
             <small>{copy.goalVersion(message.goalVersion ?? 1)} · {displayRole(message.role)}</small>
             <MessageAttachments files={message.attachments} />
             {message.role === 'user' ? <PathMessage text={message.text}>{body => <MarkdownBody>{body}</MarkdownBody>}</PathMessage>
-              : <MarkdownBody>{message.text}</MarkdownBody>}
+              : <MarkdownBody reply>{message.text}</MarkdownBody>}
           </article>)}
         </details>}
         {task.goal && <article className="message message-user" aria-label={copy.goal}>
@@ -92,7 +92,7 @@ function ConversationBody({ detail, openDetails, onOrigin }: { detail: Detail; o
             <MessageAttachments files={message.attachments} />
             {message.text && <>{!run?.endedAt && (message.role === 'user'
               ? <PathMessage text={message.text}>{body => <MarkdownBody>{body}</MarkdownBody>}</PathMessage>
-              : <MarkdownBody>{message.text}</MarkdownBody>)}<CopyMessage text={message.text} /></>}
+              : <MarkdownBody reply>{message.text}</MarkdownBody>)}<CopyMessage text={message.text} /></>}
           </article>
         })}
         {liveRuns.map(({ run, stream, waiting, retry }) => <article key={run.id} className="message message-stream">

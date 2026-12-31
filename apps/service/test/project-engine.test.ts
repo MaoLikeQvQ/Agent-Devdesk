@@ -7,10 +7,51 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
+import sharp from "sharp";
 import { createApi } from "../src/http/api.js";
 import { Store } from "../src/storage/store.js";
 import { Workflow } from "../src/workflow/workflow.js";
 import { anthropicTextResponse } from "../tests/model-http.js";
+
+test("reply previews read only bounded project text or matching raster files without starting a runtime", async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "devdesk-preview-")));
+  const data = join(root, "data");
+  mkdirSync(data);
+  const store = new Store(join(data, "data.sqlite"));
+  const workflow = new Workflow(store, data);
+  const app = createApi(workflow, "test-token");
+  t.after(async () => {
+    await app.close();
+    await workflow.close();
+    store.db.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const headers = { origin: "tauri://localhost", authorization: "Bearer test-token" };
+  const project = await workflow.registerProject(root);
+  const browse = "/api/projects/" + project.id + "/browse/";
+  const preview = (path: string) => app.inject({ headers, url: browse + "preview?path=" + encodeURIComponent(path) });
+  writeFileSync(join(root, "示例 文件.ts"), "const n = 1\n");
+  assert.equal((await app.inject(browse + "preview?path=test")).statusCode, 401);
+  assert.equal((await app.inject({ headers, url: browse + "file?path=test" })).json().code, "PROJECT_FOLDER_ONLY");
+  assert.deepEqual((await preview("示例 文件.ts")).json(), { kind: "text", text: "const n = 1\n" });
+  assert.equal((await preview("data/data.sqlite")).statusCode, 404);
+  assert.equal((await preview("../file.txt")).statusCode, 400);
+  for (const format of ["png", "jpeg", "webp", "gif"] as const) {
+    const bytes = await sharp({ create: { width: 8, height: 8, channels: 3, background: "red" } }).toFormat(format).toBuffer();
+    const name = "image." + format;
+    writeFileSync(join(root, name), bytes);
+    const response = await preview(name);
+    assert.equal(response.headers["cache-control"], "no-store");
+    assert.deepEqual(response.json(), { kind: "image", mimeType: "image/" + format, base64: bytes.toString("base64") });
+  }
+  writeFileSync(join(root, "source.svg"), "<svg/>");
+  writeFileSync(join(root, "spoof.jpg"), "<svg/>");
+  writeFileSync(join(root, "large.png"), Buffer.alloc(5 * 1024 * 1024 + 1));
+  assert.deepEqual((await preview("source.svg")).json(), { kind: "text", text: "<svg/>" });
+  assert.equal((await preview("spoof.jpg")).statusCode, 415);
+  assert.equal((await preview("large.png")).statusCode, 413);
+  assert.deepEqual((await app.inject({ headers, url: "/api/v2/projects" })).json(), []);
+});
 
 test("desktop project handover keeps histories separate, authenticates writes and runs Main with a selected connection", async t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "devdesk-handover-")));
@@ -53,6 +94,7 @@ test("desktop project handover keeps histories separate, authenticates writes an
   assert.equal((await get(browse + "files")).json().entries[0].path, "example.txt");
   assert.equal((await get(browse + "search?q=example")).json().entries[0].path, "example.txt");
   assert.equal((await get(browse + "file?path=example.txt")).json().text, "preview");
+  assert.deepEqual((await get(browse + "preview?path=example.txt")).json(), { kind: "text", text: "preview" });
   assert.equal((await get(browse + "file?path=../data")).statusCode, 400);
   assert.equal((await get(browse + "file?path=.git/config")).statusCode, 400);
   assert.deepEqual((await get("/api/v2/projects")).json(), []);

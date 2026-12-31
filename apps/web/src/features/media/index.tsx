@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button, Dialog, IconButton } from '@radix-ui/themes'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Images, LoaderCircle, X } from 'lucide-react'
-import type { MediaScope } from '@agent-devdesk/contracts'
+import type { MediaJob, MediaScope } from '@agent-devdesk/contracts'
 import { copy } from '../../shared/i18n/zh-CN'
 import { ErrorBox, Loading } from '../../shared/ui/ui'
-import { media, mediaScopeKey } from './api'
+import { media, mediaScopeKey, mediaSessionQuery } from './api'
 import { SessionAssets } from './files'
 import { Job } from './jobs'
 import { MediaSettings, SessionModel } from './settings'
@@ -21,6 +21,7 @@ export function SessionMedia({ scope }: { scope: MediaScope }) {
 }
 
 function SessionMediaDialog({ scope }: { scope: MediaScope }) {
+  const client = useQueryClient()
   const [open, setOpen] = useState(false)
   const [view, setView] = useState<View>('history')
   const [shown, show] = useState(6)
@@ -30,8 +31,7 @@ function SessionMediaDialog({ scope }: { scope: MediaScope }) {
     refetchInterval: 3000, gcTime: 0, retry: false,
   })
   const session = useQuery({
-    queryKey: [...mediaScopeKey(scope), 'session'], queryFn: ({ signal }) => media.session(scope, signal),
-    enabled: open, gcTime: 0, retry: false,
+    ...mediaSessionQuery(scope), enabled: open,
     refetchInterval: query => query.state.data?.jobs.some(job => job.status === 'running' || job.status === 'pending') ? 1000 : false,
   })
   const state = activity.data
@@ -52,6 +52,13 @@ function SessionMediaDialog({ scope }: { scope: MediaScope }) {
   function refresh() {
     void activity.refetch()
     void session.refetch()
+  }
+  function confirmed(job: MediaJob) {
+    lastPending.current = job.id
+    client.setQueryData(mediaSessionQuery(scope).queryKey, current => current && ({
+      ...current, jobs: current.jobs.map(item => item.id === job.id && item.status === 'pending' ? job : item),
+    }))
+    setOpen(false)
   }
   return <Dialog.Root open={open} onOpenChange={next => {
     if (next) setView('history')
@@ -85,7 +92,7 @@ function SessionMediaDialog({ scope }: { scope: MediaScope }) {
           {view === 'history' && <div className="media-stack">
             {!session.data.jobs.length && <p>{t.empty}</p>}
             {session.data.jobs.slice(0, shown).map(job => <Job key={job.id} job={job} scope={scope}
-              assets={session.data.assets} busy={busy} refresh={refresh} />)}
+              assets={session.data.assets} busy={busy} refresh={refresh} onConfirmed={confirmed} />)}
             {session.data.jobs.length > shown && <Button type="button" className="media-fit" size="1" variant="soft"
               onClick={() => show(value => value + 6)}>{t.more}</Button>}
           </div>}

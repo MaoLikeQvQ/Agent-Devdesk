@@ -265,9 +265,9 @@ export class Discussions {
   }
   private ungroupedActor(sessionId: string, text: string, preferences?: SessionPreferences) {
     const main = this.store.roles().find(role => role.id === "main");
-    const { model, thinkingLevel } = resolveRoleModel(this.store, main, preferences);
+    const { model, thinkingLevel, connectionId } = resolveRoleModel(this.store, main, preferences);
     return {
-      compute: this.compute, role: "main" as const, model, thinkingLevel, tools: [], skillPaths: [], extensionPaths: [],
+      compute: this.compute, role: "main" as const, model, thinkingLevel, connectionId, tools: [], skillPaths: [], extensionPaths: [],
       memory: ungroupedMemoryContext(this.store, sessionId, text),
       extraTools: workspaceKnowledgeTools(this.store, null, "main"),
       instructions: "这是未分组会话。根据对话和用户提供的附件回答，可按用户要求使用 browser 操作独立浏览器。当前没有关联项目，无法读取项目文件或执行任务。",
@@ -281,7 +281,7 @@ export class Discussions {
       session.target === "main" ? session.preferences : undefined);
     const resources = prepareResources(this.store, { projectId: session.projectId, target: "main", runId: record.id, sessionId: id, skills, text, references });
     return {
-      compute: this.compute, projectId: session.projectId,
+      compute: this.compute, projectId: session.projectId, connectionId: record.config.connectionId,
       model, role: record.role, instructions: [record.config.instructions, resources.instructions].filter(Boolean).join("\n"), tools: record.config.tools,
       onSkillRead: resources.onSkillRead, onResourcesUsed: resources.onResourcesUsed,
       sessionDir: join(this.data, "sessions", id, record.id), thinkingLevel: record.config.thinkingLevel,
@@ -356,7 +356,8 @@ export class Discussions {
       });
       const input = { ...mainActor, ...actor, images: context.images, userPrompt: text,
         commands: { log: this.store.localCommands, owner: id }, onModelProgress: progress,
-        pi: this.capabilities && { service: this.capabilities, scope: { sessionId: id, projectId: session.projectId } },
+        pi: this.capabilities && { service: this.capabilities, scope: { sessionId: id, projectId: session.projectId },
+          connectionId: mainActor.connectionId },
         extraTools: [...mainActor.extraTools, this.browsers.tool(id, signal, this.capabilities?.web,
           this.capabilities?.networkSignal(session.projectId ? "workspace/" + session.projectId : "ungrouped"))] };
       if (!project) {

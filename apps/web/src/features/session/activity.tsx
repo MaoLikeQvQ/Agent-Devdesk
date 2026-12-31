@@ -116,12 +116,12 @@ export function ActivityReply({ text, ...props }: ActivityProps & { text: string
   let cursor = 0
   for (const group of groups) {
     if (!group.offset) continue
-    parts.push(<MarkdownBody key={'text-' + cursor}>{text.slice(cursor, group.offset)}</MarkdownBody>)
+    parts.push(<MarkdownBody reply key={'text-' + cursor}>{text.slice(cursor, group.offset)}</MarkdownBody>)
     parts.push(<Activity key={'tools-' + group.offset} {...props} calls={group.calls} inline />)
     cursor = group.offset
   }
   if (text.length > cursor)
-    parts.push(<MarkdownBody key={'text-' + cursor} streaming={!end}>{text.slice(cursor)}</MarkdownBody>)
+    parts.push(<MarkdownBody reply key={'text-' + cursor} streaming={!end}>{text.slice(cursor)}</MarkdownBody>)
   else if (!end && !props.paused && cursor && !calls.some(call => call.trace?.status === 'running')) {
     const label = props.label === copy.streamInProgress ? copy.discussionBusy.chat : props.label
     parts.push(<ThinkingLabel key="waiting">{label}</ThinkingLabel>)

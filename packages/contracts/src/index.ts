@@ -3,7 +3,7 @@ export type * from "./delivery.js";
 import type { Role, RoleId, RoleSources } from "./roles.js";
 export type * from "./roles.js";
 export type * from "./orchestration.js";
-export type * from "./previews.js";
+export * from "./previews.js";
 export * from "./resources.js";
 export * from "./pi-capabilities.js";
 export * from "./media.js";

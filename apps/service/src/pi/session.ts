@@ -3,6 +3,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { PiControls, PiRole, PiScope, PiToolInfo } from "@agent-devdesk/contracts";
 import type { PiCapabilities } from "./service.js";
+import type { ImageConnection } from "../media/access.js";
 import { codeModeTool } from "./code-mode.js";
 import { mcpTools } from "./mcp-tools.js";
 import { keyOf, piVersion } from "./store.js";
@@ -30,7 +31,7 @@ export class SessionCapabilities {
   get closed() { return this.stop.signal.aborted; }
   private unsubscribe?: () => void;
 
-  constructor(private owner: PiCapabilities, readonly scope: PiScope, readonly role: PiRole) {
+  constructor(private owner: PiCapabilities, readonly scope: PiScope, readonly role: PiRole, connection?: ImageConnection) {
     const project = this.project = keyOf(scope);
     this.revision = owner.signature(project);
     const { controls, servers } = owner.db.read(project);
@@ -52,7 +53,7 @@ export class SessionCapabilities {
         !network ? "联网已关闭" : !web ? "角色未授权" : "搜索供应商未配置"));
     }
     if (!web) this.blocked.push(toolInfo("browser", "blocked", network ? "角色未授权" : "联网已关闭"));
-    if (allowMedia) this.tools.push(...owner.media.tools(scope));
+    if (allowMedia) this.tools.push(...owner.media.tools(scope, connection, lifetime));
     else this.blocked.push(...media.map(name => toolInfo(name, "blocked", "当前角色未获媒体权限")));
     if (network && scope.projectId) {
       const taken = new Set<string>();

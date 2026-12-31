@@ -2,6 +2,7 @@ import { describe, expect, it, onTestFinished } from "vitest";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { updateMainTrace, type SessionTrace } from "@agent-devdesk/contracts/engine/trace.js";
 import { ActivityRecorder } from "../src/activity-trace.js";
 import { toolAction } from "../src/engine/activity.js";
 
@@ -22,6 +23,39 @@ function fixture() {
 }
 
 describe("projected public activity", () => {
+  it("links only completed media tools to their output without publishing the tool result", () => {
+    const { recorder, start } = fixture();
+    const id = "de4e63e8-2773-4227-8715-b9c5af1189db";
+    const asset = { id, source: "result", name: "PRIVATE" };
+    const success = { status: "succeeded", asset, model: "PRIVATE" };
+    function run(toolName: string, details: unknown, isError = false, cancelled = false) {
+      start(toolName, { prompt: "PRIVATE" });
+      return recorder.end({ type: "tool_execution_end", toolCallId: toolName, toolName, isError,
+        result: { details, content: [{ type: "text", text: JSON.stringify(success) }] } }, cancelled);
+    }
+    for (const name of ["generate_image", "edit_image", "generate_gif"]) {
+      const trace = run(name, success);
+      expect(trace).toMatchObject({ status: "completed", mediaAssetId: id });
+      expect(JSON.stringify(trace)).not.toContain("PRIVATE");
+    }
+    expect(run("media_catalog", success)?.mediaAssetId).toBeUndefined();
+    expect(run("generate_image", success, true)?.mediaAssetId).toBeUndefined();
+    expect(run("generate_image", success, false, true)?.mediaAssetId).toBeUndefined();
+    for (const details of [undefined, { status: "failed", asset }, { ...success, asset: { id, source: "upload" } },
+      { ...success, asset: { ...asset, id: "PRIVATE" } }]) {
+      expect(run("generate_image", details)?.mediaAssetId).toBeUndefined();
+    }
+  });
+
+  it("keeps multiple inline results in order beyond the latest 100 ordinary activities", () => {
+    const recent = Array.from({ length: 120 }, (_, i): SessionTrace =>
+      ({ id: String(i), kind: "tool", name: "read", status: "completed" }));
+    const results = ["first", "second"].map((id): SessionTrace =>
+      ({ id, kind: "tool", name: "generate_image", status: "completed", mediaAssetId: id }));
+    expect(recent.reduce(updateMainTrace, [] as SessionTrace[])).toEqual(recent.slice(-100));
+    expect(recent.reduce(updateMainTrace, results)).toEqual([...results, ...recent.slice(-100)]);
+  });
+
   it("reuses file and command traces without exposing session patch content or shell bodies", () => {
     const { start } = fixture();
     const edit = start("session_edit", { path: "view.ts", oldText: "PRIVATE", newText: "PRIVATE" });

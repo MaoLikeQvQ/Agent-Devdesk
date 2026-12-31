@@ -1,5 +1,5 @@
 import type { LocalCommandDetail } from '@agent-devdesk/contracts/engine/trace.js'
-import type { FileChange, FileDiff } from '@agent-devdesk/contracts'
+import type { FileChange, FileDiff, ReplyFilePreview } from '@agent-devdesk/contracts'
 import type { SessionContext, CompactionReceipt } from '@agent-devdesk/contracts/engine/session-context.js'
 import { teamUpdates } from './team'
 import { MessageAlerts, projectInbox, type AlertDelivery } from './inbox'
@@ -121,6 +121,7 @@ export function fileReader({ read }: Scope, prefix = '/project') {
     search: (q: string, signal?: AbortSignal) =>
       read<{ entries: Pick<FileEntry, 'name' | 'path'>[]; limited: boolean }>(prefix + '/search' + query({ q }), signal),
     file: (path: string, signal?: AbortSignal) => read<{ text: string }>(prefix + '/file' + query({ path }), signal),
+    previewFile: (path: string, signal?: AbortSignal) => read<ReplyFilePreview>(prefix + '/preview' + query({ path }), signal),
   }
 }
 

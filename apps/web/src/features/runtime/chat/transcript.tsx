@@ -6,12 +6,15 @@ import { imageMimeTypes } from '@agent-devdesk/contracts/engine/chat.js'
 import type { EngineProject } from '../../../engine'
 import { copy } from '../../../shared/i18n/zh-CN'
 import { ImagePreview } from '../../session/attachments'
+import { InlineMedia } from '../../media/inline-media'
 import { ActivityDisclosure, ThinkingLabel } from '../../session/activity-disclosure'
 import { SessionActivity } from '../../session/session-trace'
 import { traceCopy } from '../../session/trace-zh-CN'
 import { chat } from './zh-CN'
 
-export const ReplyLog = memo(function ReplyLog({ activity, writing }: { activity: Omit<ReplyActivity, 'message'>; writing?: boolean }) {
+export const ReplyLog = memo(function ReplyLog({ project, activity, writing }: {
+  project: EngineProject; activity: Omit<ReplyActivity, 'message'>; writing?: boolean
+}) {
   const { status, events, thinkingLevel } = activity
   const latest = status !== 'running' ? status : writing ? 'text' : events.at(-1)?.kind ?? 'started'
   const entries = events.flatMap(event => event.trace ? [event.trace] : [])
@@ -23,7 +26,7 @@ export const ReplyLog = memo(function ReplyLog({ activity, writing }: { activity
   const positioned = running && !!activity.firstMessageId
   const label = positioned ? <span>{copy.activityHistory}</span>
     : running ? <ThinkingLabel>{text}</ThinkingLabel> : <span>{text}</span>
-  return <ActivityDisclosure className="runtime-reply-log" label={label} autoOpen={!positioned && running && entries.length > 0 && latest !== 'text'}>
+  const log = <ActivityDisclosure className="runtime-reply-log" label={label} autoOpen={!positioned && running && entries.length > 0 && latest !== 'text'}>
     <SessionActivity entries={entries} live={running} />
     <div className="reply-meta">{copy.thinking} · {thinkingLevel ? copy.thinkingLevels[thinkingLevel] : chat.unknown}</div>
     <ol>
@@ -35,6 +38,11 @@ export const ReplyLog = memo(function ReplyLog({ activity, writing }: { activity
       </li>)}
     </ol>
   </ActivityDisclosure>
+  return <>
+    {log}
+    <InlineMedia scope={{ projectId: project.id, runtimeId: project.runtimeId, sessionId: activity.sessionId }}
+      entries={entries} live={running} />
+  </>
 })
 
 export function AttachmentItem({ project, file }: { project: EngineProject; file: Attachment }) {

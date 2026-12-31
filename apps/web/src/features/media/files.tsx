@@ -8,10 +8,10 @@ import { ImagePreview } from '../session/attachments'
 import { media, mediaScopeKey } from './api'
 import { mediaText as t } from './zh-CN'
 
-function useMediaFile(scope: MediaScope, id: string) {
+export function useMediaFile(scope: MediaScope, id: string, enabled = true) {
   return useQuery({
     queryKey: [...mediaScopeKey(scope), 'file', id], queryFn: ({ signal }) => media.file(scope, id, signal),
-    retry: false, staleTime: Infinity, gcTime: 0,
+    enabled, retry: false, staleTime: Infinity, gcTime: 0,
   })
 }
 

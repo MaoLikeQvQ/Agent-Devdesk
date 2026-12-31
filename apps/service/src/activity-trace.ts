@@ -2,11 +2,13 @@ import { commandResult, type CommandScope, type LocalCommands } from "./local-co
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { isAbsolute, relative, sep } from "node:path";
+import { z } from "zod";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import { isCollaborationTool, type CompactionTrace, type ToolTrace } from "@agent-devdesk/contracts/engine/trace.js";
 import { isBrowserAction } from "@agent-devdesk/contracts/engine/browser.js";
 import { sdkToolPath, toolText } from "./engine/activity.js";
 import { sensitive } from "./engine/knowledge-events.js";
+import { mediaToolNames } from "./media/tools.js";
 import { scanRules } from "./privacy/rules.js";
 
 type Skill = { name: string; filePath: string };
@@ -14,11 +16,16 @@ type Start = Extract<AgentSessionEvent, { type: "tool_execution_start" }>;
 type End = Extract<AgentSessionEvent, { type: "tool_execution_end" }>;
 type Compact = Extract<AgentSessionEvent, { type: "compaction_start" | "compaction_end" }>;
 const searches = new Set(["find", "ls", "grep"]);
+const mediaTools = new Set<string>(Object.values(mediaToolNames));
+const mediaResult = z.object({
+  status: z.literal("succeeded"),
+  asset: z.object({ source: z.literal("result"), id: z.uuidv4() }),
+});
 // Extension identifiers are supplied by third parties. Keep stable, public
 // names for built-in tools without putting provider-specific names in history.
 const publicTools = new Set([
   "read", "grep", "ls", "find", "write", "edit", "bash", "run_check", "session_edit", "session_create", "session_check",
-  "browser", "web_search", "web_fetch", "tool_search", "codemode", "media_catalog", "generate_image", "edit_image", "generate_gif",
+  "browser", "web_search", "web_fetch", "tool_search", "codemode", "media_catalog", ...mediaTools,
   "start_project", "stop_project", "inspect_project", "delegate_workspace_worker", "inspect_openspec", "review_task_scope",
   "search_knowledge", "read_knowledge", "report_knowledge_use", "search_memory", "read_memory", "propose_memory",
   "propose_task", "propose_small_task", "prepare_task_plan", "dismiss_task_proposal", "propose_change", "apply_confirmed_change",
@@ -201,6 +208,13 @@ export class ActivityRecorder {
     if (["browser_check", "run_targeted_check"].includes(trace.name) && event.result?.details?.success === false)
       trace.status = "failed";
     if (trace.name === "browser" && event.result?.details?.requiresHuman === true) trace.browserAction = "handoff";
+    if (this.main && event.toolName === trace.name && mediaTools.has(trace.name)) {
+      if (cancelled) trace.status = "cancelled";
+      else if (!event.isError) {
+        const result = mediaResult.safeParse(event.result?.details);
+        if (result.success) trace.mediaAssetId = result.data.asset.id;
+      }
+    }
     const count = !event.isError && countResults(trace.name, event.result);
     if (natural(count)) trace.count = count;
     if (!event.isError && (trace.name === "list_agents" || trace.name === "wait_agent"))

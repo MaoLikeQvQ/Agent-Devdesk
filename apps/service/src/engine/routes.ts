@@ -4,7 +4,7 @@ import { registerSessionEdits } from "../http/session-edits.js";
 import { registerPrototypeRoutes } from "./prototype-routes.js";
 import { registerKnowledgeRoutes } from "./knowledge-routes.js";
 import { registerMemoryRoutes } from "./memory-routes.js";
-import { listProjectFiles, readProjectFile, searchProjectFiles } from "./project-files.js";
+import { listProjectFiles, previewProjectFile, readProjectFile, searchProjectFiles } from "./project-files.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { readFile } from "node:fs/promises";
@@ -185,6 +185,12 @@ export function registerRuntimeRoutes(app: FastifyInstance, projects: ProjectAcc
     const { path } = z.object({ path: z.string().max(4096) }).strict().parse(request.query);
     reply.header("Cache-Control", "no-store");
     return readProjectFile(runtime.config, path, projectWorktrees(runtime));
+  });
+  app.get("/project/preview", (request, reply) => {
+    const runtime = projectRuntime(request);
+    const { path } = z.strictObject({ path: z.string().min(1).max(4096) }).parse(request.query);
+    reply.header("Cache-Control", "no-store");
+    return previewProjectFile(runtime.config, path, projectWorktrees(runtime));
   });
   const resourcesChanged = (runtime: Runtime, summary: string, shared = true) => {
     notifyProjectResourceChange(runtime, "skills", summary);

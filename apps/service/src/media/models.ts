@@ -25,7 +25,7 @@ export function publicModel({ apiKey, ...model }: ConfiguredImageModel): MediaMo
   return { ...model, hasKey: Boolean(apiKey) };
 }
 
-function configure(draft: MediaModelDraft, previous: ConfiguredImageModel | undefined): ConfiguredImageModel {
+export function imageEndpoint(draft: Pick<MediaModelDraft, "api" | "baseUrl" | "apiKey">, previous?: ConfiguredImageModel) {
   const url = URL.parse(draft.baseUrl);
   const local = url && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
   if (!url || url.username || url.password || url.hash || url.search || /[?#\\]/.test(draft.baseUrl) ||
@@ -39,9 +39,16 @@ function configure(draft: MediaModelDraft, previous: ConfiguredImageModel | unde
     throw new AppError(400, "IMAGE_KEY", "更换接口地址或协议后请重新输入密钥");
   const apiKey = draft.apiKey ?? (unchanged ? previous.apiKey : "");
   if (!local && !apiKey) throw new AppError(400, "IMAGE_KEY", "请配置图片接口的 API 密钥");
-  const fields = [baseUrl, draft.name, draft.modelId];
-  if (fields.some(text => (apiKey && text.includes(apiKey)) ||
-    scanRules({ text, source: "model" }).some(item => item.action === "block" || item.kind === "CREDENTIAL")))
+  const privateField = (text: string) => (!!apiKey && text.includes(apiKey)) ||
+    scanRules({ text, source: "model" }).some(item => item.action === "block" || item.kind === "CREDENTIAL");
+  if (privateField(baseUrl))
+    throw new AppError(400, "IMAGE_PRIVATE", "请移除名称、地址或模型 ID 中的敏感内容");
+  return { baseUrl, apiKey, privateField };
+}
+
+function configure(draft: MediaModelDraft, previous: ConfiguredImageModel | undefined): ConfiguredImageModel {
+  const { baseUrl, apiKey, privateField } = imageEndpoint(draft, previous);
+  if (privateField(draft.name) || privateField(draft.modelId))
     throw new AppError(400, "IMAGE_PRIVATE", "请移除名称、地址或模型 ID 中的敏感内容");
   const model = { ...draft, id: previous?.id ?? randomUUID(), baseUrl, apiKey };
   const known = builtinImage(model);

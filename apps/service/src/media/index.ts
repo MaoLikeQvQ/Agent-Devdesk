@@ -7,7 +7,8 @@ import {
 } from "@agent-devdesk/contracts";
 import { AppError } from "../domain/domain.js";
 import { scanRules } from "../privacy/rules.js";
-import type { MediaAccess } from "./access.js";
+import type { ImageConnection, MediaAccess } from "./access.js";
+import { discoverImageModels } from "./discovery.js";
 import { imageGenerator } from "./images.js";
 import { changeModels, imagePresets, publicModel, selectModel, type ConfiguredImageModel } from "./models.js";
 import { decodeData, encodeGif, encoderVersion, still, type MediaFile } from "./raster.js";
@@ -18,8 +19,10 @@ import { mediaTools, mediaToolNames } from "./tools.js";
 export { mediaSessionAccess } from "./access.js";
 export type MediaUsage = PiUsage;
 type Options = MediaAccess & { onUsage?(event: MediaUsage, scope: MediaScope): void };
+type Discovered = { connection: ImageConnection; models: ConfiguredImageModel[]; revision: number };
 type Active = {
   scope: MediaScope; owner: string; job: MediaJob; model?: ConfiguredImageModel; referenceHash?: string;
+  connection?: ImageConnection;
   controller: AbortController; release(): void; resolve(job: MediaJob): void; timer: NodeJS.Timeout;
 };
 const stale = () => new AppError(409, "MEDIA_STALE", "生成请求已失效，请重新检查会话和图片设置");
@@ -46,7 +49,50 @@ export class MediaService {
   }
 
   register(app: FastifyInstance, local: (request: FastifyRequest) => void) { registerMediaRoutes(app, this, local); }
-  tools(scope: MediaScope) { return mediaTools(this, { ...scope }); }
+
+  // Discovered references belong to this Main tool set only. They never enter
+  // image settings or carry a credential into the transcript or job record.
+  tools(target: MediaScope, connection?: ImageConnection, lifetime?: AbortSignal) {
+    const scope = { ...target };
+    let discovered: Discovered | undefined;
+    return mediaTools({
+      catalog: async signal => {
+        discovered = undefined;
+        this.owner(scope);
+        let models: ConfiguredImageModel[] = [];
+        let warning: string | undefined;
+        if (connection && ["openai-completions", "openai-responses", "openai"].includes(connection.protocol)) {
+          this.checkConnection(scope, connection);
+          try { models = await discoverImageModels(connection, signal); }
+          catch {
+            signal?.throwIfAborted();
+            warning = "未能读取当前连接的图片模型目录，仅列出手动启用的型号。";
+          }
+          signal?.throwIfAborted();
+          this.checkConnection(scope, connection);
+        }
+        const session = this.session(scope);
+        const config = this.store.settings();
+        // An explicit configuration, including a disabled one, takes precedence.
+        models = models.filter(model => !config.models.some(manual =>
+          manual.baseUrl === model.baseUrl && manual.modelId === model.modelId));
+        if (connection && models.length) discovered = { connection, models, revision: config.revision };
+        return {
+          ...session, warning,
+          latestUserImageIds: session.assets.some(asset => asset.source === "attachment")
+            ? this.options.latestUserImageIds?.(scope) : undefined,
+          models: [...session.models, ...models.map(publicModel)],
+        };
+      },
+      create: (request, signal) => this.createRequest(scope, request, signal, discovered),
+    }, lifetime);
+  }
+
+  private checkConnection(scope: MediaScope, expected: ImageConnection) {
+    const current = this.options.imageConnection?.(scope);
+    if (!current || current.connectionId !== expected.connectionId || current.protocol !== expected.protocol ||
+      current.baseUrl !== expected.baseUrl || current.apiKey !== expected.apiKey) throw stale();
+  }
 
   settings(): MediaSettings {
     const config = this.store.settings();
@@ -128,6 +174,10 @@ export class MediaService {
   }
 
   create(scope: MediaScope, request: MediaRequest, signal?: AbortSignal) {
+    return this.createRequest(scope, request, signal);
+  }
+
+  private createRequest(scope: MediaScope, request: MediaRequest, signal?: AbortSignal, discovered?: Discovered) {
     signal?.throwIfAborted();
     const owner = this.owner(scope);
     if (this.active.has(owner)) throw new AppError(409, "MEDIA_ACTIVE", "该会话已有媒体请求，请先完成或取消");
@@ -142,9 +192,15 @@ export class MediaService {
       if (references.some(id => !assets.some(asset => asset.id === id))) throw missing();
     }
     const config = this.store.settings();
-    this.protect(scope, prompts, config.models);
+    const candidates = discovered && prompts.length ? discovered : undefined;
+    if (candidates) {
+      if (candidates.revision !== config.revision) throw stale();
+      this.checkConnection(scope, candidates.connection);
+    }
+    const models = candidates ? [...config.models, ...candidates.models] : config.models;
+    this.protect(scope, prompts, models);
     const preferred = this.store.preferred(owner);
-    const model = prompts.length ? selectModel(config.models, request.modelRef ?? preferred, request.kind === "edit") : undefined;
+    const model = prompts.length ? selectModel(models, request.modelRef ?? preferred, request.kind === "edit") : undefined;
     if (preferred && model && model.id !== preferred)
       throw new AppError(409, "IMAGE_PREFERRED", "当前主会话已指定图片模型，请遵循 media_catalog 返回的 preferredModel");
     if ((!model || model.api === "openai-images") && (request.size || request.aspectRatio))
@@ -163,6 +219,7 @@ export class MediaService {
     catch (error) { release?.(); throw error; }
     const item: Active = {
       scope, owner, job, model, referenceHash, controller: new AbortController(), resolve,
+      connection: model && candidates?.models.includes(model) ? candidates.connection : undefined,
       release: () => { signal?.removeEventListener("abort", stop); release?.(); },
       timer: setTimeout(() => this.stop(item, "等待确认超时，未发送请求"), 5 * 60_000).unref(),
     };
@@ -201,7 +258,8 @@ export class MediaService {
     if (this.active.get(item.owner) !== item) throw stale();
     if (item.model) {
       const current = this.store.settings().models;
-      if (!sameModel(item.model, current.find(model => model.id === item.model?.id))) throw stale();
+      if (item.connection) this.checkConnection(item.scope, item.connection);
+      else if (!sameModel(item.model, current.find(model => model.id === item.model?.id))) throw stale();
       const input = item.job.request;
       this.protect(item.scope, input.kind === "gif"
         ? input.frames.flatMap(frame => "prompt" in frame ? [frame.prompt] : []) : [input.prompt], current);

@@ -72,14 +72,18 @@ export function summarizeTools(items: ToolTrace[]) {
 
 // Reply events carry both edges of a call. Keep the original start order
 // when parallel calls settle out of order, and never infer success on stop.
-export function traceGroups(entries: SessionTrace[], live: boolean) {
+export function latestTraces(entries: SessionTrace[]) {
   const latest = new Map<string, SessionTrace>()
   for (const entry of entries) {
     const previous = latest.get(entry.id)
     if (!previous || previous.status === 'running') latest.set(entry.id, entry)
   }
+  return latest.values()
+}
+
+export function traceGroups(entries: SessionTrace[], live: boolean) {
   const groups: Group[] = []
-  for (const entry of latest.values()) {
+  for (const entry of latestTraces(entries)) {
     const item = entry.status === 'running' && !live ? { ...entry, status: 'cancelled' as const } : entry
     const last = groups.at(-1)
     if (item.kind === 'compaction') groups.push(item)

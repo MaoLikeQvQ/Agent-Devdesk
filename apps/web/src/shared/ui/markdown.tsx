@@ -1,9 +1,10 @@
 import type { Root } from 'hast'
 import { useReducedMotion } from 'motion/react'
-import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createContext, memo, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import Markdown, { type Components } from 'react-markdown'
 import { advanceMarkdown, markdownPlugins, nextVisibleText, plainParagraph, type MarkdownStream } from './markdown-stream'
 import { markdownComponents } from './markdown-rich'
+import { ReplyFiles, ReplyLink, replyLinks } from './reply-links'
 
 // 只对新增的正文淡入，避免重新播放整段动画，或把代码、表格拆成大量字符节点。
 function fadeSuffix(start: number) {
@@ -28,16 +29,24 @@ const streamingComponents: Components = {
   span: ({ node, children }) => <span key={String(node?.properties['data-arrival'])} className="markdown-arrival">{children}</span>,
   pre: ({ children }) => <pre>{children}</pre>,
 }
+const InReply = createContext(false)
+const replyComponents = { ...markdownComponents, a: ReplyLink }
+const streamingReplyComponents = { ...streamingComponents, a: ReplyLink }
 
 const Block = memo(function Block({ text, active, fade }: { text: string; active?: boolean; fade?: number }) {
+  const reply = useContext(InReply)
+  const files = useContext(ReplyFiles)
   const plain = active && plainParagraph(text)
   if (plain) {
     const offset = fade === undefined ? plain.length : Math.max(0, fade - text.indexOf(plain))
     return <p>{plain.slice(0, offset)}{offset < plain.length &&
       <span key={fade} className="markdown-arrival">{plain.slice(offset)}</span>}</p>
   }
-  return <Markdown remarkPlugins={markdownPlugins} rehypePlugins={fade === undefined ? [] : [fadeSuffix(fade)]}
-    components={active ? streamingComponents : markdownComponents}>{text}</Markdown>
+  const plugins = fade === undefined ? [] : [fadeSuffix(fade)]
+  if (reply) plugins.push(replyLinks(files?.root))
+  const components = reply ? (active ? streamingReplyComponents : replyComponents)
+    : active ? streamingComponents : markdownComponents
+  return <Markdown remarkPlugins={markdownPlugins} rehypePlugins={plugins} components={components}>{text}</Markdown>
 })
 
 function usePacedText(source: string, immediate: boolean) {
@@ -94,10 +103,13 @@ function StreamingBody({ source }: { source: string }) {
   return <StreamingBlocks shown={shown} reduced={reduced} />
 }
 
-export const MarkdownBody = memo(function MarkdownBody({ children, streaming = false }: {
+export const MarkdownBody = memo(function MarkdownBody({ children, streaming = false, reply = false }: {
   children: string
   streaming?: boolean
+  reply?: boolean
 }) {
   // 静态内容全篇解析，恢复跨块的脚注、引用链接等文档级语义。
-  return <div className="markdown">{streaming ? <StreamingBody source={children} /> : <Block text={children} />}</div>
+  return <div className="markdown"><InReply.Provider value={reply}>
+    {streaming ? <StreamingBody source={children} /> : <Block text={children} />}
+  </InReply.Provider></div>
 })

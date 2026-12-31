@@ -21,6 +21,8 @@ type TraceBase = {
 export type ToolTrace = TraceBase & {
   kind: "tool";
   name: string;
+  /** Completed image or GIF, resolved through the owning session's media API. */
+  mediaAssetId?: string;
   browserAction?: BrowserAction;
   investigationName?: string;
   investigations?: Record<TraceBase["status"], number> & { tokens: number };
@@ -53,7 +55,14 @@ export type SessionTrace = ToolTrace | CompactionTrace;
 // arrive. Update only a running entry and retain its original position.
 export function updateMainTrace(entries: SessionTrace[] = [], next: SessionTrace) {
   const index = entries.findIndex(item => item.id === next.id);
-  if (index < 0) return [...entries.slice(-99), next];
+  if (index < 0) {
+    if (entries.length < 100) return [...entries, next];
+    // The trace is the only link from a reply to its media. Keep these links
+    // even when later tools push them out of the 100 most recent activities.
+    const start = entries.length - 99;
+    const kept = entries.filter((item, i) => i >= start || (item.kind === "tool" && item.mediaAssetId));
+    return [...kept, next];
+  }
   if (entries[index].status !== "running" || next.status === "running") return entries;
   const result = entries.slice();
   result[index] = next;

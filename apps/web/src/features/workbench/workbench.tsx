@@ -3,6 +3,7 @@ import { Button, Dialog, IconButton, Theme, Tooltip } from '@radix-ui/themes'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Activity, BookOpen, Boxes, Home, PanelLeft, Settings2, X } from 'lucide-react'
 import { SessionChangeHost } from '../session/session-changes'
+import { ReplyFileHost } from '../session/reply-files'
 import { motion, useReducedMotion } from 'motion/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ProjectContent, type Destination } from './project-content'
@@ -496,6 +497,8 @@ export function Workbench() {
         {model ? <Settings snapshot={model} theme={theme} toggleTheme={toggle} /> : startupState}
       </main>}
       <div hidden={settings} className={'work-area' + (panelOpen && !fullPageView ? ' with-board' : '')}>
+        <ReplyFileHost project={projects.find(item => item.id === (destination?.workspaceId ?? session?.projectId))}
+          runtime={destination?.project}>
         <SessionChangeHost><main className="workspace" data-session={destination ? destination.view.page === 'chat' : !!session && !fullPageView}>
           {destination ? <ProjectContent key={destination.project.runtimeId} destination={destination}
             toggle={!sidebarInTitleBar && sidebarToggle} projectName={project?.name ?? copy.allProjects}
@@ -560,6 +563,7 @@ export function Workbench() {
             </div>
           </>}
         </main></SessionChangeHost>
+        </ReplyFileHost>
         <aside className="task-panel" id="task-panel" hidden={!panelOpen || fullPageView} aria-label={copy.taskSections}>
           <motion.div className="task-panel-content" initial={false}
             animate={panelOpen ? { opacity: 1, x: 0 } : { opacity: 0, x: reduceMotion ? 0 : 8 }}

@@ -10,7 +10,9 @@ function size(bytes: number) {
   return bytes < 1024 * 1024 ? Math.ceil(bytes / 1024) + ' KB' : (bytes / 1024 / 1024).toFixed(1) + ' MB'
 }
 
-export function ImagePreview({ blob, name }: { blob: Blob; name: string }) {
+export function ImagePreview({ blob, name, inline = false, onLoad, onError }: {
+  blob: Blob; name: string; inline?: boolean; onLoad?: () => void; onError?: () => void
+}) {
   const [url, setUrl] = useState('')
   useEffect(() => {
     const source = URL.createObjectURL(blob)
@@ -20,14 +22,15 @@ export function ImagePreview({ blob, name }: { blob: Blob; name: string }) {
   if (!url) return <span className="attachment-image" aria-hidden />
   return <Dialog.Root>
     <Dialog.Trigger>
-      <Button type="button" variant="ghost" className="attachment-image" aria-label={copy.previewAttachment(name)}>
-        <img src={url} alt={name} />
+      <Button type="button" variant="ghost" className={inline ? 'inline-media-open' : 'attachment-image'}
+        aria-label={copy.previewAttachment(name)}>
+        <img src={url} alt={name} onLoad={onLoad} onError={onError} />
       </Button>
     </Dialog.Trigger>
     <Dialog.Content className="attachment-preview" maxWidth="min(92vw, 1040px)" aria-describedby={undefined}>
       <header>
         <Dialog.Title size="2" m="0">{name}</Dialog.Title>
-        <IconButton variant="ghost" asChild><a href={url} download={name} aria-label={copy.downloadAttachment(name)}><Download size={17} /></a></IconButton>
+        {!inline && <IconButton variant="ghost" asChild><a href={url} download={name} aria-label={copy.downloadAttachment(name)}><Download size={17} /></a></IconButton>}
         <Dialog.Close><IconButton type="button" variant="ghost" aria-label={copy.close}><X size={18} /></IconButton></Dialog.Close>
       </header>
       <img src={url} alt={name} />

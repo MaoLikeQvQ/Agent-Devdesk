@@ -34,6 +34,7 @@ import { permittedTools } from '../domain/roles.js';
 import { meteredUsage, type MeteredUsage } from './model-usage.js';
 import type { ModelPrices } from './model-prices.js';
 import { closePiSession, promptPiSession } from '../pi/session.js';
+import { connectionForImages } from '../media/access.js';
 import { createModelRuntime } from './model-runtime.js';
 import { isGitPath, scopedFileTools, within, workspaceTools } from './agent-workspace.js';
 import { sharedWriter, type SharedTask } from '../workspace/shared-task.js';
@@ -43,7 +44,7 @@ export type AgentInput = {
   commands?: import('../local-commands.js').CommandScope;
   compute?: import('../compute/service.js').ComputeService;
   projectId?: string;
-  pi?: { service: import('../pi/service.js').PiCapabilities; scope: import('@agent-devdesk/contracts').PiScope };
+  pi?: { service: import('../pi/service.js').PiCapabilities; scope: import('@agent-devdesk/contracts').PiScope; connectionId?: string };
   manualCompaction?: (result: Awaited<ReturnType<typeof compactSession>>) => void;
   role: Role['id'];
   instructions: string;
@@ -489,7 +490,8 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
       customTools.push(submission.tool);
     }
     if (input.role === 'worker' && tools.includes('bash')) customTools.push(workerShellTool(cwd, signal));
-    const capabilities = input.pi?.service.prepare(input.pi.scope, input.role);
+    const capabilities = input.pi?.service.prepare(input.pi.scope, input.role,
+      input.role === 'main' ? connectionForImages(input.model, input.pi.connectionId) : undefined);
     const extras = input.extraTools ?? [];
     for (const tool of capabilities?.filter(extras) ?? extras) {
       if (tools.includes(tool.name)) throw new Error('角色工具名称重复 ' + tool.name);
@@ -794,7 +796,7 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
       const signature = createHash('sha256').update(JSON.stringify([
         input.sessionDir, cwd, input.model, input.instructions, input.thinkingLevel, tools,
         // The transcript may continue across runs, but Pi tools capture the usage owner when registered.
-        capabilities?.scope, capabilities?.revision, writeRoot, input.sourceProject, stageFile,
+        capabilities?.scope, capabilities?.revision, input.pi?.connectionId, writeRoot, input.sourceProject, stageFile,
         input.extensionPaths, agentsFiles, files.map(path => [path, statSync(path, { throwIfNoEntry: false })?.mtimeMs]),
         customTools.map(({ name, parameters, description }) => [name, parameters, description]),
       ])).digest('hex');

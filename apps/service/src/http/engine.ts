@@ -19,7 +19,7 @@ import { mainPreviewTools } from "../previews/tools.js";
 import { previewRuntime } from "../previews/runtime.js";
 import { registerEngineRoutes } from "../engine/app.js";
 import { serverConfig, serviceConfig, serviceModelSettingsFile } from "../engine/config.js";
-import { listProjectFiles, readProjectFile, searchProjectFiles } from "../engine/project-files.js";
+import { listProjectFiles, previewProjectFile, readProjectFile, searchProjectFiles } from "../engine/project-files.js";
 import { repositoryGit, verifyProjectRepository } from "../engine/repository.js";
 import { ServiceLogs } from "../engine/logs.js";
 import { ModelSettingsStore } from "../engine/model-settings.js";
@@ -199,24 +199,30 @@ export function registerProjectEngine(
   // Browsing from an existing workspace chat must not start a competing scheduler.
   app.get("/api/projects/:id/browse/:operation", async request => {
     const { id, operation } = z.object({
-      id: z.string().uuid(), operation: z.enum(["files", "file", "search"]),
+      id: z.string().uuid(), operation: z.enum(["files", "file", "search", "preview"]),
     }).parse(request.params);
     const { path } = store.project(id);
     if (realpathSync.native(path) !== path)
       throw new AppError(409, "PROJECT_BINDING_CHANGED", "项目目录已变化，请重新核对登记目录");
-    if (!lstatSync(join(path, ".git"), { throwIfNoEntry: false }))
+    const git = !!lstatSync(join(path, ".git"), { throwIfNoEntry: false });
+    if (!git && operation !== "preview")
       throw new AppError(409, "PROJECT_FOLDER_ONLY", "普通目录使用文件夹浏览");
-    await requireGit?.();
-    const repository = await verifyProjectRepository(path, repositoryGit, AbortSignal.timeout(10000));
-    if (repository.root !== path) throw new AppError(409, "PROJECT_BINDING_CHANGED", "项目目录已变化");
     const config = serverConfig(path, data, 0);
-    const excluded = [repository.gitDir, ...store.tasks(id).flatMap(task =>
-      task.workspaceMode !== "shared" && task.worktree ? [task.worktree] : [])];
+    const tasks = store.tasks(id);
+    if (operation === "preview") tasks.push(...store.trashedTasks(id));
+    const excluded = tasks.flatMap(task => task.workspaceMode !== "shared" && task.worktree ? [task.worktree] : []);
+    if (git) {
+      await requireGit?.();
+      const repository = await verifyProjectRepository(path, repositoryGit, AbortSignal.timeout(10000));
+      if (repository.root !== path) throw new AppError(409, "PROJECT_BINDING_CHANGED", "项目目录已变化");
+      excluded.push(repository.gitDir);
+    }
     if (operation === "search") {
       const { q } = z.strictObject({ q: z.string().max(256) }).parse(request.query);
       return searchProjectFiles(config, q, excluded);
     }
     const input = z.strictObject({ path: z.string().max(4096).default("") }).parse(request.query);
+    if (operation === "preview") return previewProjectFile(config, input.path, excluded, git);
     return operation === "files"
       ? listProjectFiles(config, input.path, excluded)
       : readProjectFile(config, input.path, excluded);

@@ -7,7 +7,9 @@ import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import sharp from "sharp";
 import type { PiScope, PiServer, PiSnapshot } from "@agent-devdesk/contracts";
+import type { Message } from "@agent-devdesk/contracts/engine/contracts.js";
 import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { createModelRuntime } from "../src/agent/model-runtime.js";
 import { actorSession } from "../src/agent/actor-session.js";
@@ -99,6 +101,47 @@ async function setup(t: TestContext) {
   }
   return { seen, responses, app, dir, baseUrl, connection, store, workflow, scope, server, log, tools, request, call, state, chat, attach, configure };
 }
+
+test("workspace and Git Main retain their own generated GIF in the saved reply", async t => {
+  const { app, request, dir, connection, responses, workflow, scope, store, chat } = await setup(t);
+  const media = workflow.capabilities!.media;
+  async function prepare(target: PiScope) {
+    const frames = [];
+    for (const background of ["red", "blue"]) {
+      const png = await sharp({ create: { width: 12, height: 10, channels: 4, background } }).png().toBuffer();
+      const file = await media.upload(target, "frame.png", png.toString("base64"));
+      frames.push({ assetId: file.id, durationMs: 100 });
+    }
+    responses.push(anthropicToolResponse("generate_gif", { frames, loop: 0 }));
+  }
+  await prepare(scope);
+  await chat(scope, "合成动图");
+  const saved = store.mainDetail(scope.sessionId).messages.at(-1)?.activity?.trace?.at(-1);
+  const ordinaryId = media.session(scope).jobs[0]?.asset?.id;
+  assert.ok(ordinaryId && saved?.kind === "tool");
+  assert.equal(saved.mediaAssetId, ordinaryId);
+
+  const path = join(dir, "git");
+  execFileSync("git", ["init", "--quiet", "-b", "main", path]);
+  const project = await request<{ id: string }>("/api/projects", { path });
+  const engine = await request<{ id: string; runtimeId: string }>("/api/projects/" + project.id + "/engine");
+  await request("/api/v2/models/from-workspace", { connectionId: connection.id, expectedRevision: 0 });
+  const base = "/api/v2/projects/" + engine.id;
+  const session = await request<{ id: string }>(base + "/sessions", { name: "动图" });
+  const live = { projectId: engine.id, runtimeId: engine.runtimeId, sessionId: session.id };
+  await prepare(live);
+  const url = base + "/sessions/" + session.id + "/messages";
+  await request(url, { content: "合成动图" });
+  const signal = AbortSignal.timeout(30_000);
+  while ((await app.inject({ url: base + "/snapshot", headers })).json().busySessionIds.includes(session.id))
+    await delay(50, undefined, { signal });
+  const id = media.session(live).jobs[0]?.asset?.id;
+  assert.ok(id && id !== ordinaryId);
+  const history = (await app.inject({ url, headers })).json<Message[]>();
+  const trace = history.at(-1)?.replyActivity?.events.find(e => e.kind === "tool_end")?.trace;
+  assert.ok(trace?.kind === "tool");
+  assert.equal(trace.mediaAssetId, id);
+});
 
 test("workspace + ungrouped sessions use the effective tools and discard grants on settings changes", async t => {
   const { request, state, chat, tools, scope, responses, seen, call, workflow } = await setup(t);

@@ -1,5 +1,5 @@
 import { it, expect } from "vitest";
-import { mkdir, writeFile, symlink } from "node:fs/promises";
+import { link, mkdir, writeFile, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { Runtime } from "../src/engine/runtime.js";
@@ -93,11 +93,24 @@ it("browses only the bound project with tracked-aware ignores and bounded safe t
     expect((await search("hidden-dir/hidden.txt")).json().entries).toEqual([]);
     expect((await call("file", "hello.txt")).json()).toEqual({ text: "\ufeff你好\n" });
     expect((await call("file", "ignored/tracked.txt")).json().text).toBe("tracked");
+    expect((await call("preview", "ignored/tracked.txt")).json()).toEqual({ kind: "text", text: "tracked" });
+    await link(join(outside, "secret"), join(root, "hard-link"));
+    await mkdir(join(root, "nested", ".git"));
+    await writeFile(join(root, "nested", "file.txt"), "other project");
+    for (const path of [".env", "credentials.json", "secrets.yaml", "id_rsa", "private.key", ".hidden"]) {
+      await writeFile(join(root, path), "private");
+      expect((await call("preview", path)).statusCode).toBe(404);
+    }
+    for (const path of ["hard-link", "nested/file.txt"]) expect((await call("preview", path)).statusCode).toBe(404);
+    expect((await call("preview", "binary")).statusCode).toBe(415);
+    expect((await call("preview", "large")).statusCode).toBe(413);
     for (const path of ["ignored/hidden.txt", "secret.txt", "link/secret", "file-link", "nested/private-link/config.json", ".git/config", "private-data/config.json", "task-checkout/private.txt", "pi-credentials/auth.json", "global-skills/skill.txt", "model-settings.sqlite", "model-settings.sqlite-wal", "../secret"]) {
       expect((await call("file", path)).statusCode).toBeGreaterThanOrEqual(400);
+      expect((await call("preview", path)).statusCode).toBeGreaterThanOrEqual(400);
     }
     for (const path of ["/etc/passwd", "../secret", "nested/../hello.txt", "nested//hello.txt", "nested\\hello.txt"]) {
       expect((await call("file", path)).json().code).toBe("PROJECT_FILE_INVALID_PATH");
+      expect((await call("preview", path)).json().code).toBe("PROJECT_FILE_INVALID_PATH");
     }
     for (const path of ["link", "nested/private-link", "private-data", "task-checkout", "pi-credentials", "global-skills"]) {
       expect((await call("files", path)).statusCode).toBeGreaterThanOrEqual(400);

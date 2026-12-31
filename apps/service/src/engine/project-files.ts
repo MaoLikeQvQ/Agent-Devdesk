@@ -1,14 +1,23 @@
 import { constants } from "node:fs";
 import { lstat, open, opendir, realpath } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { privateReplyFilePart, type ReplyFilePreview } from "@agent-devdesk/contracts";
+import { changeReaderLimits } from "@agent-devdesk/contracts/engine/change-reader.js";
+import { imageType } from "../domain/attachments.js";
 import type { ServerConfig } from "./config.js";
 import { executeGit, spawnGit } from "./git-executor.js";
+import { sensitive } from "./knowledge-events.js";
 import { AppError } from "./store.js";
 
 const maxEntries = 1000;
-const maxBytes = 1024 * 1024;
+const maxBytes = changeReaderLimits.maxTextBytes;
 const failure = (status: number, code: string) => new AppError(status, code, "项目文件不可用");
 const within = (root: string, path: string) => path === root || (!relative(root, path).startsWith(`..${sep}`) && relative(root, path) !== ".." && !isAbsolute(relative(root, path)));
+
+export function safeEvidencePath(path: string): boolean {
+  const privateName = /^(?:\.env(?:\..*)?|\.ssh|\.npmrc|\.netrc|\.aws|\.gnupg|\.git|\.git-credentials|\.pidone|\.agent-devdesk|.*\.(?:pem|p12|pfx|key))$/i;
+  return !sensitive(path) && !path.split("/").some(part => privateName.test(part.replace(/[ .]+$/, "")));
+}
 
 export function projectPathSegments(path: string) {
   if (path.length > 4096 || isAbsolute(path) || path.includes("\\") || path.includes("\0")) throw failure(400, "PROJECT_FILE_INVALID_PATH");
@@ -200,6 +209,46 @@ export async function readProjectFile(config: ServerConfig, path: string, worktr
   return readWorkspaceFile(config, path, worktrees, undefined, false);
 }
 
+const imageExtensions: Record<string, Extract<ReplyFilePreview, { kind: "image" }>["mimeType"]> = {
+  ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif",
+};
+
+export async function previewProjectFile(config: ServerConfig, path: string, worktrees: string[], git = true): Promise<ReplyFilePreview> {
+  try {
+    const segments = projectPathSegments(path);
+    if (!segments.length || !path.isWellFormed() || /[:\p{Cc}]/u.test(path))
+      throw failure(400, "PROJECT_FILE_INVALID_PATH");
+    if (!safeEvidencePath(path) || segments.some(part => privateReplyFilePart.test(part)))
+      throw failure(404, "PROJECT_FILE_NOT_FOUND");
+    const { root, target } = await checked(config, path, worktrees, undefined, "file");
+    if (root !== resolve(config.project)) throw failure(409, "PROJECT_BINDING_CHANGED");
+    // Nested repositories and worktrees have their own project and visibility rules.
+    for (let parent = dirname(target); parent !== root; parent = dirname(parent)) {
+      if (await hasGitMarker(parent)) throw failure(404, "PROJECT_FILE_NOT_FOUND");
+    }
+    // A registered ordinary folder can itself be a subdirectory of a repository.
+    for (let parent = root; !git; parent = dirname(parent)) {
+      git = await hasGitMarker(parent);
+      if (parent === dirname(parent)) break;
+    }
+    if (git) await ensureVisible(root, path, "file");
+    const mimeType = imageExtensions[extname(path).toLowerCase()];
+    const limit = mimeType ? changeReaderLimits.maxImageBytes : maxBytes;
+    const bytes = await readCheckedBytes(target, { singleLink: true, verifyPath: true, limit });
+    if (!mimeType) return { kind: "text", text: decodeText(bytes) };
+    if (imageType(bytes) !== mimeType) throw failure(415, "PROJECT_FILE_UNSUPPORTED");
+    return { kind: "image", mimeType, base64: bytes.toString("base64") };
+  } catch (error) { translate(error); }
+}
+
+async function hasGitMarker(directory: string) {
+  try { await lstat(join(directory, ".git")); return true; }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
 /** Only the runtime may supply the admitted task worktree, never an HTTP/tool argument. */
 export async function readWorkspaceFile(config: ServerConfig, path: string, worktrees: string[], taskWorktree?: string, singleLink = true) {
   try {
@@ -219,12 +268,31 @@ export async function readWorkspaceFile(config: ServerConfig, path: string, work
 }
 
 async function readCheckedFile(target: string, singleLink: boolean) {
+  const bytes = await readCheckedBytes(target, { singleLink, limit: maxBytes });
+  return { text: decodeText(bytes) };
+}
+
+function decodeText(bytes: Buffer) {
+  if (bytes.includes(0)) throw failure(415, "PROJECT_FILE_UNSUPPORTED");
+  try { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); }
+  catch { throw failure(415, "PROJECT_FILE_UNSUPPORTED"); }
+}
+
+async function readCheckedBytes(target: string, { singleLink, verifyPath, limit }: {
+  singleLink: boolean; verifyPath?: boolean; limit: number;
+}) {
   const handle = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const info = await handle.stat();
     if (!info.isFile() || (singleLink && info.nlink !== 1)) throw failure(404, "PROJECT_FILE_NOT_FOUND");
-    if (info.size > maxBytes) throw failure(413, "PROJECT_FILE_TOO_LARGE");
-    const buffer = Buffer.alloc((singleLink ? info.size : maxBytes) + 1);
+    if (verifyPath) {
+      // Git visibility checks can take time. Revalidate the opened file and its ancestors.
+      const current = await lstat(target);
+      if (current.dev !== info.dev || current.ino !== info.ino || await realpath(target) !== target)
+        throw failure(404, "PROJECT_FILE_NOT_FOUND");
+    }
+    if (info.size > limit) throw failure(413, "PROJECT_FILE_TOO_LARGE");
+    const buffer = Buffer.alloc((singleLink ? info.size : limit) + 1);
     let size = 0;
     while (size < buffer.length) {
       const { bytesRead } = await handle.read(buffer, size, buffer.length - size, size);
@@ -232,11 +300,6 @@ async function readCheckedFile(target: string, singleLink: boolean) {
       size += bytesRead;
     }
     if (size === buffer.length) throw failure(413, "PROJECT_FILE_TOO_LARGE");
-    const bytes = buffer.subarray(0, size);
-    if (bytes.includes(0)) throw failure(415, "PROJECT_FILE_UNSUPPORTED");
-    let text: string;
-    try { text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); }
-    catch { throw failure(415, "PROJECT_FILE_UNSUPPORTED"); }
-    return { text };
+    return buffer.subarray(0, size);
   } finally { await handle.close(); }
 }

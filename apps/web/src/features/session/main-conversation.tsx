@@ -1,4 +1,5 @@
 import { WebSources } from '../web-access'
+import { InlineMedia } from '../media/inline-media'
 import { SessionWork } from './session-work'
 import { localSignals } from './work-signals'
 import { Button, IconButton } from '@radix-ui/themes'
@@ -57,8 +58,9 @@ function withoutStream(detail: MainDetail): MainDetail {
   return { ...detail, activity }
 }
 
-function LiveReply({ id, activity, busy }: {
+function LiveReply({ id, projectId, activity, busy }: {
   id: string
+  projectId: string | null
   activity: NonNullable<MainDetail['activity']>
   busy: NonNullable<MainDetail['busy']>
 }) {
@@ -70,6 +72,7 @@ function LiveReply({ id, activity, busy }: {
   })
   return <article className="message message-stream">
     <MainActivity activity={activity} text={stream ?? ''} label={activity.retry ?? (stream ? copy.streamInProgress : copy.discussionBusy[busy])} />
+    <InlineMedia scope={{ projectId, sessionId: id }} entries={activity.trace} live />
   </article>
 }
 
@@ -180,7 +183,7 @@ export function MainConversation({ id, tasks, openTask, openLead, awaiting, conn
           {!busy && edits.workspaceMode && <small>{copy.scopeReviewHint[edits.workspaceMode]}</small>}
         </section>}
         {busy && (activity
-          ? <EditWorkspace.Provider value={edits.live}><LiveReply id={id} activity={activity} busy={busy} /></EditWorkspace.Provider>
+          ? <EditWorkspace.Provider value={edits.live}><LiveReply id={id} projectId={projectId} activity={activity} busy={busy} /></EditWorkspace.Provider>
           : <ThinkingLabel>{copy.discussionBusy[busy]}</ThinkingLabel>)}
         {edits.summary}
       </MessageViewport>
@@ -242,6 +245,7 @@ const MainHistory = memo(function MainHistory({ session, messages, edits, tasks,
         <MessageAttachments files={message.attachments} />
         {message.activity && <EditWorkspace.Provider value={edit?.workspace}>
           <MainActivity activity={message.activity} text={message.taskId ? '' : message.text} label={copy.thought} end={message.createdAt} />
+          <InlineMedia scope={{ projectId: session.projectId, sessionId: id }} entries={message.activity.trace} />
         </EditWorkspace.Provider>}
         {message.activity?.preview && <Button type="button" variant="soft" onClick={() => {
           window.dispatchEvent(new CustomEvent('preview-request', { detail: { sessionId: id, ...message.activity?.preview } }))
@@ -258,7 +262,7 @@ const MainHistory = memo(function MainHistory({ session, messages, edits, tasks,
           {details.length > 0 && <MarkdownBody>{details.join('\n')}</MarkdownBody>}
         </> : message.text && <>{!message.activity && (message.role === 'user'
           ? <PathMessage text={message.text}>{body => <MarkdownBody>{body}</MarkdownBody>}</PathMessage>
-          : <MarkdownBody>{message.text}</MarkdownBody>)}<CopyMessage text={message.text} /></>}
+          : <MarkdownBody reply={message.role === 'assistant'}>{message.text}</MarkdownBody>)}<CopyMessage text={message.text} /></>}
       </article>}
       {edit?.changes}
     </Fragment>

@@ -7,6 +7,28 @@
   overflow-wrap: anywhere;
 }
 .markdown-equation { display: block; overflow-x: auto; }
+.markdown .reply-link {
+  display: inline;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: inherit;
+  color: var(--info);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  text-decoration: none;
+  text-underline-offset: .18em;
+}
+.markdown .reply-link code { color: inherit; }
+.markdown .reply-link:is(:hover, :focus-visible) { text-decoration: underline; }
+.markdown .reply-link:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
+.radix-themes .modal.reply-file-modal { width: min(92vw, 920px); max-width: 92vw; }
+.reply-file-modal .modal-heading h2 { overflow-wrap: anywhere; }
+.reply-file-modal > img { display: block; max-width: 100%; max-height: 72dvh; margin: auto; object-fit: contain; }
+.reply-file-modal .editor-mount .cm-editor { max-height: 72dvh; }
+.reply-file-modal > :is(.error-box, .inline-state, small) { display: flex; margin: 16px; }
 @media (prefers-reduced-motion: no-preference) {
   .markdown-arrival { animation: markdown-arrive 140ms ease-out; }
 }

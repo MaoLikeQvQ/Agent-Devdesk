@@ -1,4 +1,5 @@
 import { closePiSession, promptPiSession } from "../pi/session.js";
+import { connectionForImages } from "../media/access.js";
 import { requestLogFetch } from "../privacy/request-log-fetch.js";
 import { protectModelPayload } from "../privacy/credentials.js";
 import { compactSession } from "../agent/session-context.js";
@@ -323,7 +324,8 @@ export class AgentFactory {
     const isolated = input.investigation ?? input.workspaceWorker;
     const policyService = this.config.workspacePolicy?.capabilities;
     const capabilities = !isolated && input.projectTools && policyService && this.config.projectId
-      ? policyService.prepare({ sessionId: input.sessionId, projectId: this.config.projectId, runtimeId: this.config.runtimeId }, input.role)
+      ? policyService.prepare({ sessionId: input.sessionId, projectId: this.config.projectId, runtimeId: this.config.runtimeId }, input.role,
+        input.role === "main" ? connectionForImages(prepared.connection, prepared.connection?.id) : undefined)
       : undefined;
     if (capabilities) input = { ...input, tools: [...capabilities.filter(input.tools), ...capabilities.tools] };
     const settingsManager = isolated || this.config.workspacePolicy

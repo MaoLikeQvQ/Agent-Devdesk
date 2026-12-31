@@ -1,4 +1,5 @@
 import { WebSources } from '../../web-access'
+import { InlineMedia } from '../../media/inline-media'
 import { SessionWork } from '../../session/session-work'
 import { engineSignals } from '../../session/work-signals'
 import { workText } from '../../session/work-signals-zh-CN'
@@ -51,10 +52,10 @@ export function publishChatEvent(project: EngineProject, event: EngineEvent) {
 }
 
 // 工具状态更新时跳过历史正文，包括用户路径解析与复制控件。
-const SavedBody = memo(function SavedBody({ user, text }: { user: boolean; text: string }) {
-  return <>{user
+const SavedBody = memo(function SavedBody({ role, text }: { role: Message['role']; text: string }) {
+  return <>{role === 'user'
     ? <PathMessage text={text}>{body => <MarkdownBody>{body}</MarkdownBody>}</PathMessage>
-    : <MarkdownBody>{text}</MarkdownBody>}<CopyMessage text={text} /></>
+    : <MarkdownBody reply={role === 'assistant'}>{text}</MarkdownBody>}<CopyMessage text={text} /></>
 })
 
 type ReplyUpdates = { activity?: ReplyActivity; messages: Message[] }
@@ -103,9 +104,9 @@ function LiveReply({ project, sessionId, role, busy, keepReply, saved, onActivit
   if ((!busy || positioned || (activity && activity.status !== 'running')) && !live) return null
   return <article className="message">
     <header>{role}</header>
-    {busy && !positioned && (activity?.status === 'running' ? <ReplyLog key={activity.id} activity={activity} writing={live && writing} />
+    {busy && !positioned && (activity?.status === 'running' ? <ReplyLog key={activity.id} project={project} activity={activity} writing={live && writing} />
       : !live && !activity && <ThinkingLabel>{copy.discussionBusy.chat}</ThinkingLabel>)}
-    {live && <MarkdownBody key={id} streaming>{text}</MarkdownBody>}
+    {live && <MarkdownBody reply key={id} streaming>{text}</MarkdownBody>}
   </article>
 }
 
@@ -215,11 +216,13 @@ function Conversation({ project, snapshot, sessionId, refresh, onTask, session, 
             <article id={'runtime-message-' + message.id} className={'message message-' + message.role}>
               {message.role !== 'user' && <header>{message.role === 'system' ? chat.system : role}</header>}
               {progress && <EditWorkspace.Provider value={edits.history.get(progress.owner)?.workspace ?? (progress.status === 'running' ? edits.live : undefined)}>
-                <ReplyLog activity={progress} />
+                <ReplyLog project={project} activity={progress} />
               </EditWorkspace.Provider>}
-              {message.content && <SavedBody user={message.role === 'user'} text={message.content} />}
+              {message.content && <SavedBody role={message.role} text={message.content} />}
               {after && <EditWorkspace.Provider value={edits.history.get(after.owner)?.workspace ?? (after.live ? edits.live : undefined)}>
                 <SessionActivity entries={after.entries} live={after.live} />
+                {main && <InlineMedia scope={{ projectId: project.id, runtimeId: project.runtimeId, sessionId }}
+                  entries={after.entries} live={after.live} />}
               </EditWorkspace.Provider>}
               {!!message.attachments.length && <div className="attachment-list">
                 {message.attachments.map(file => <AttachmentItem project={project} file={file} key={file.id} />)}

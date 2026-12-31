@@ -4,6 +4,7 @@ import { mcpName, piControlsSchema, piScopeSchema, piServerSchema,
   type PiRole, type PiScope, type PiSnapshot, type PiToolInfo } from "@agent-devdesk/contracts";
 import { AppError } from "../domain/domain.js";
 import { MediaService, mediaSessionAccess } from "../media/index.js";
+import type { ImageConnection } from "../media/access.js";
 import { registerWebAccessRoutes, WebAccessService } from "../web-access/index.js";
 import { McpRegistry } from "./mcp.js";
 import { PiStore, keyOf } from "./store.js";
@@ -39,7 +40,9 @@ export class PiCapabilities {
 
   signature(project: string) { return this.db.read(project).revision + "/" + this.web.settings().revision; }
   revision(scope: PiScope) { return this.signature(keyOf(scope)); }
-  prepare(scope: PiScope, role: PiRole) { return new SessionCapabilities(this, scope, role); }
+  prepare(scope: PiScope, role: PiRole, connection?: ImageConnection) {
+    return new SessionCapabilities(this, scope, role, connection);
+  }
   open(session: SessionCapabilities) { this.sessions.add(session); }
   release(session: SessionCapabilities) { this.sessions.delete(session); }
 

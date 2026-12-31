@@ -116,8 +116,9 @@ const patchMarks = (content: string) => {
   return EditorView.decorations.of(Decoration.set(ranges))
 }
 
-export default function Editor({ content, path, disabled = false, patch = false, original, onChange }: {
+export default function Editor({ content, path, disabled = false, patch = false, original, onChange, line, column }: {
   content: string; path: string; disabled?: boolean; patch?: boolean; original?: string; onChange?: (value: string) => void
+  line?: number; column?: number
 }) {
   const parent = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView>(null)
@@ -146,9 +147,14 @@ export default function Editor({ content, path, disabled = false, patch = false,
       ]
     })
     const editor = new EditorView({ parent: element, state })
+    if (line && line <= state.doc.lines) {
+      const target = state.doc.line(line)
+      const anchor = Math.min(target.to, target.from + (column ?? 1) - 1)
+      editor.dispatch({ selection: { anchor }, effects: EditorView.scrollIntoView(anchor, { y: 'center' }) })
+    }
     view.current = editor
     return () => { editor.destroy(); view.current = null }
-  }, [path, patch, original])
+  }, [path, patch, original, line, column])
 
   useEffect(() => {
     const editor = view.current

@@ -33,7 +33,7 @@ export const MainMessageInput = message.extend({ references: z.array(reference).
 export type PreparedAttachment = { info: Attachment; bytes: Buffer; text: string }
 export type AgentContext = { text: string; images: ImageContent[] }
 
-function imageType(bytes: Buffer) {
+export function imageType(bytes: Buffer) {
   if (bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) return 'image/png'
   if (bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) return 'image/jpeg'
   if (/^GIF8[79]a$/.test(bytes.toString('latin1', 0, 6))) return 'image/gif'

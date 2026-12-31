@@ -12,6 +12,7 @@ import { mediaRequestSchema, type MediaApi, type MediaModelDraft, type MediaScop
 import { prepareAttachments } from "../src/domain/attachments.js";
 import { createApi } from "../src/http/api.js";
 import { MediaService, type MediaUsage } from "../src/media/index.js";
+import type { ImageConnection } from "../src/media/access.js";
 import { Store } from "../src/storage/store.js";
 import { Workflow } from "../src/workflow/workflow.js";
 
@@ -22,12 +23,18 @@ const other: MediaScope = { sessionId: "other", projectId: null };
 const key = "synthetic-image-fixture-key";
 const synthetic = { modelId: "test-image", name: "Fixture", enabled: true, edit: true, apiKey: key };
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, imageConnection?: () => ImageConnection | undefined) {
   const data = mkdtempSync(join(tmpdir(), "devdesk-media-"));
   const requests: { path: string; body: string; auth?: string }[] = [];
   const usage: MediaUsage[] = [];
   const red = (await png("red")).toString("base64"), blue = (await png("blue")).toString("base64");
   const provider = createServer(async (req, res) => {
+    if (req.url?.startsWith("/v1/models")) {
+      assert.equal(req.method, "GET");
+      assert.equal(req.headers.authorization, "Bearer " + key);
+      return res.end(JSON.stringify({ models: ["gpt-image-2.6", "gpt-image-2.5", "gpt-image-1"].map(slug =>
+        ({ slug, visibility: "hide" })) }));
+    }
     let body = "";
     for await (const chunk of req) body += chunk;
     const path = req.url!;
@@ -50,7 +57,7 @@ async function fixture(t: TestContext) {
   const address = provider.address();
   assert.ok(address && typeof address !== "string");
   const baseUrl = "http://127.0.0.1:" + address.port + "/v1";
-  const create = () => new MediaService(data, { validate() {}, onUsage: entry => usage.push(entry) });
+  const create = () => new MediaService(data, { validate() {}, imageConnection, onUsage: entry => usage.push(entry) });
   const media = create();
   const save = (api: MediaApi, patch: Partial<MediaModelDraft> = {}) => media.configure({
     revision: media.settings().revision, action: "save", model: { ...synthetic, api, baseUrl, ...patch },
@@ -65,6 +72,36 @@ async function fixture(t: TestContext) {
     media.tools(scope).find(tool => tool.name === name)!.execute(name, input, signal, undefined, {} as never);
   return { media, create, save, requests, usage, data, baseUrl, red, blue, tool };
 }
+
+test("session discovery respects manual overrides, isolates references and rechecks the connection before sending", async t => {
+  let selected: ImageConnection | undefined;
+  const { media, baseUrl, save, requests } = await fixture(t, () => selected);
+  const connection = selected = { connectionId: "chat", baseUrl, apiKey: key, protocol: "openai-responses" };
+  const manual = save("openai-images", { modelId: "gpt-image-2.5" });
+  save("openai-images", { modelId: "gpt-image-1", enabled: false });
+  const tools = media.tools(scope, connection);
+  const invoke = (name: string, args: object) => tools.find(item => item.name === name)!.execute(name, args, undefined, undefined, {} as never);
+  const catalog = (await invoke("media_catalog", {})).details as { models: { modelId: string; modelRef: string }[] };
+  assert.deepEqual(catalog.models.map(row => row.modelId).sort(), ["gpt-image-2.5", "gpt-image-2.6"]);
+  assert.equal(catalog.models.find(row => row.modelId === "gpt-image-2.5")!.modelRef, manual.id);
+  assert.doesNotMatch(JSON.stringify(catalog), /synthetic-image-fixture-key|127\.0\.0\.1/);
+  assert.equal(media.settings().models.length, 2);
+  const modelRef = catalog.models.find(row => row.modelId === "gpt-image-2.6")!.modelRef;
+  assert.throws(() => media.create(other, { kind: "image", prompt: "draw", modelRef }), { code: "IMAGE_SELECTION" });
+  media.prefer(scope, manual.id);
+  await assert.rejects(invoke("generate_image", { prompt: "draw", modelRef }), { code: "IMAGE_PREFERRED" });
+  media.prefer(scope);
+  const pending = assert.rejects(invoke("generate_image", { prompt: "draw", modelRef }), /授权已变化/);
+  const job = media.session(scope).jobs[0]!;
+  assert.equal(job.status, "pending");
+  assert.equal(job.model?.modelId, "gpt-image-2.6");
+  assert.ok(!JSON.stringify(job).includes(key));
+  selected = { ...connection, apiKey: "rotated" };
+  assert.throws(() => media.confirm(scope, job.id), { code: "MEDIA_STALE" });
+  await pending;
+  assert.equal(requests.length, 0);
+  assert.equal(media.session(scope).jobs[0]!.status, "cancelled");
+});
 
 test("Agent sees enabled image models only, honors the user's pin and waits for a single scoped approval", async t => {
   const { media, create, save, requests, usage, data, tool } = await fixture(t);
@@ -110,6 +147,66 @@ test("Agent sees enabled image models only, honors the user's pin and waits for 
   assert.deepEqual(JSON.parse(requests[0]!.body), {
     model: model.modelId, prompt: "draw", response_format: "b64_json", aspect_ratio: "16:9", resolution: "1K",
   });
+});
+
+test("catalog distinguishes older originals, recent results and edits and sends exactly the selected pixels", async t => {
+  const { media, save, requests, tool, red, blue } = await fixture(t);
+  const modelRef = save("openrouter-images").id;
+  const catalog = async () => (await tool("media_catalog", {})).details as {
+    latestResultAssetId: string; assetsTruncated: boolean;
+    assets: { assetId: string; source: string; sourceIndex: number; kind?: string; editedFromAssetId?: string; originalAssetId?: string }[];
+  };
+  async function render(prompt: string, assetId?: string) {
+    const pending = tool(assetId ? "edit_image" : "generate_image", { modelRef, prompt, ...(assetId && { assetId }) });
+    const job = media.session(scope).jobs[0];
+    assert.equal(job.status, "pending");
+    assert.equal(job.sentCount, 0);
+    media.confirm(scope, job.id);
+    await pending;
+    return media.session(scope).jobs[0].asset!.id;
+  }
+  const reference = () => {
+    const images = JSON.parse(requests.at(-1)!.body).input_references;
+    assert.equal(images.length, 1);
+    return Buffer.from(images[0].image_url.url.split(",")[1], "base64");
+  };
+  const first = await render("private-original-prompt");
+  const second = await render("blue-frame");
+  const upload = await media.upload(scope, "other.png", blue);
+  const foreign = await media.upload(other, "foreign.png", red);
+  const before = await catalog();
+  assert.equal(before.assets[0].assetId, second);
+  assert.equal(before.latestResultAssetId, second);
+  assert.equal(before.assets.find(row => row.source === "upload")?.assetId, upload.id);
+  assert.ok(!JSON.stringify(before).includes(foreign.id));
+  await assert.rejects(tool("edit_image", { modelRef, prompt: "edit", assetId: foreign.id }), { code: "MEDIA_ASSET" });
+  assert.equal(requests.length, 2);
+  const original = before.assets.find(row => row.source === "result" && row.sourceIndex === 1);
+  assert.equal(original?.assetId, first);
+  assert.equal(original.kind, "image");
+  const edit = await render("blue-frame private-edit-prompt", original.assetId);
+  assert.deepEqual(reference(), Buffer.from(red, "base64"));
+  const revision = await render("continue", (await catalog()).latestResultAssetId);
+  assert.deepEqual(reference(), Buffer.from(blue, "base64"));
+  const after = await catalog();
+  assert.doesNotMatch(JSON.stringify(after), /private-original-prompt|private-edit-prompt|synthetic-image-fixture-key/);
+  assert.equal(after.latestResultAssetId, revision);
+  assert.equal(after.assets[0].sourceIndex, 4);
+  assert.equal(after.assets[0].kind, "edit");
+  assert.equal(after.assets[0].editedFromAssetId, edit);
+  assert.equal(after.assets[0].originalAssetId, first);
+
+  for (let i = 0; i < 80; i++) await media.upload(scope, "extra.png", blue);
+  const limited = await catalog();
+  assert.equal(limited.assets.length, 80);
+  assert.equal(limited.assetsTruncated, true);
+  assert.equal(limited.assets[0].originalAssetId, first);
+  assert.equal(limited.assets[0].editedFromAssetId, edit);
+  const parent = media.session(scope).jobs.find(job => job.asset?.id === edit)!;
+  media.remove(scope, parent.id, "job");
+  const removed = await catalog();
+  assert.equal(removed.assets[0].originalAssetId, undefined);
+  assert.ok(!JSON.stringify(removed).includes(edit));
 });
 
 test("Pi image protocols and the explicit OpenAI compatibility route accept references without sending history", async t => {
@@ -288,6 +385,22 @@ test("normal, ungrouped and Git Main routes enforce window, session, runtime and
     assert.ok(tool, name);
     return tool.execute(name, input, undefined, undefined, {} as never);
   };
+  const recent = store.saveAttachments(await prepareAttachments([
+    { name: "same.png", data: blue },
+    { name: "unsupported.gif", data: (await sharp(Buffer.from(red, "base64")).gif().toBuffer()).toString("base64") },
+    { name: "same.png", data: red },
+  ]))!;
+  store.chat(ordinary.sessionId, "user", "private-message", undefined, undefined, recent);
+  const attachments = async () => (await invoke(ordinary, "media_catalog", {})).details as {
+    assets: { assetId: string; source: string; latestMessageImageIndex?: number }[];
+  };
+  const current = await attachments();
+  assert.deepEqual(current.assets.map(asset => [asset.source, asset.assetId, asset.latestMessageImageIndex]), [
+    ["attachment", recent[0].id, 1], ["attachment", recent[2].id, 3], ["attachment", reference!.id, undefined],
+  ]);
+  assert.doesNotMatch(JSON.stringify(current), /private-message/);
+  store.chat(ordinary.sessionId, "user", "不带新附件");
+  assert.ok((await attachments()).assets.every(asset => asset.latestMessageImageIndex === undefined));
   const edit = { assetId: reference!.id, prompt: "change" };
   assert.equal((await send("jobs", ordinary, { input: { kind: "edit", ...edit } })).statusCode, 404);
   const cancelled = assert.rejects(invoke(ordinary, "edit_image", edit), /取消/);

@@ -1,7 +1,10 @@
 export const mediaText = {
   title: '图片与 GIF', history: '本会话记录', settings: '图片模型', addModel: '添加模型',
-  modelNote: '在工作区启用后，Agent 可以从这些型号中选择。图片请求逐次确认，密钥只保存在本机服务。',
-  modelEmpty: '尚未配置图片模型。Agent 仍可用现有素材在本机合成 GIF。',
+  imageResult: '生成的图片', gifResult: '生成的 GIF',
+  preparing: '正在准备图片', loading: '正在加载图片',
+  working: { image: '正在生成图片', edit: '正在编辑图片', gif: '正在制作 GIF' },
+  modelNote: '生图时，Agent 会从当前兼容连接和手动启用的图片模型中选择。发送前会请你确认型号和请求内容。',
+  modelEmpty: '尚未手动添加图片模型。已有素材可在本机合成 GIF。',
   modelUnavailable: '本会话指定的模型已停用。请重新选择，或让 Agent 选择。',
   preset: 'Pi 图片目录', custom: '手动配置接口和型号', label: '显示名称', api: '接口协议',
   model: '模型 ID', url: 'API 基础地址', urlHint: '填写版本路径，服务会补全请求路径。仅本机地址可使用 HTTP。',

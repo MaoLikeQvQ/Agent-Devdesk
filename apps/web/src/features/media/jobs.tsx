@@ -14,6 +14,7 @@ interface Props {
   assets: MediaAsset[]
   busy: boolean
   refresh: () => void
+  onConfirmed: (job: MediaJob) => void
 }
 
 function Description({ input, assets }: { input: MediaRequest; assets: MediaAsset[] }) {
@@ -26,11 +27,14 @@ function Description({ input, assets }: { input: MediaRequest; assets: MediaAsse
   </ol>
 }
 
-export function Job({ job, scope, assets, busy, refresh }: Props) {
+export function Job({ job, scope, assets, busy, refresh, onConfirmed }: Props) {
   const [removing, setRemoving] = useState(false)
   const action = useMutation({
     mutationFn: (type: 'confirm' | 'cancel' | 'remove') => type === 'remove'
       ? media.remove(scope, job.id, 'job') : media.action(scope, job.id, type),
+    onSuccess: (updated, type) => {
+      if (type === 'confirm' && 'status' in updated && updated.status === 'running' && updated.id === job.id) onConfirmed(updated)
+    },
     onSettled: refresh,
   })
   const { status, request: input, model } = job
@@ -47,7 +51,7 @@ export function Job({ job, scope, assets, busy, refresh }: Props) {
       <small>{t.source[job.initiatedBy]} · {new Date(job.createdAt).toLocaleString()}</small>
     </div>
     {model && <div className="media-model-info">
-      <strong>{[model.name, model.modelId, input.aspectRatio, input.size].filter(Boolean).join(' · ')}</strong>
+      <strong>{[model.name !== model.modelId && model.name, model.modelId, input.aspectRatio, input.size].filter(Boolean).join(' · ')}</strong>
       <small>{t.apis[model.api]} · {model.baseUrl}</small>
     </div>}
     {pending ? <>

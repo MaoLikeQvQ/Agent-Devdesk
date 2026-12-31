@@ -6,8 +6,10 @@ import { tool } from "./agents.js";
 import type { ServerConfig } from "./config.js";
 import { sensitive } from "./knowledge-events.js";
 import { bypassesControls } from "./knowledge-statements.js";
-import { readWorkspaceFile } from "./project-files.js";
+import { readWorkspaceFile, safeEvidencePath } from "./project-files.js";
 import { AppError, newId, now } from "./store.js";
+
+export { safeEvidencePath };
 
 export interface BoardContext {
   /** Runtime-provided investigation or task revision identity, never a model argument. */
@@ -23,10 +25,6 @@ export interface BoardContext {
 const id = z.string().regex(/^F-[a-f0-9]{12}$/);
 const text = (max: number) => z.string().trim().min(1).max(max)
   .refine(s => !sensitive(s) && !bypassesControls(s), "不能共享凭据或要求绕过授权检查的内容");
-export function safeEvidencePath(path: string): boolean {
-  const privateName = /^(?:\.env(?:\..*)?|\.ssh|\.npmrc|\.netrc|\.aws|\.gnupg|\.git|\.git-credentials|\.pidone|\.agent-devdesk|.*\.(?:pem|p12|pfx|key))$/i;
-  return !sensitive(path) && !path.split("/").some(part => privateName.test(part.replace(/[ .]+$/, "")));
-}
 const reference = z.strictObject({ path: text(400).refine(safeEvidencePath), line: z.number().int().positive().optional() });
 const publication = z.strictObject({
   title: text(100),
