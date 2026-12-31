@@ -143,13 +143,14 @@ export class Discussions {
   compute?: import('../compute/service.js').ComputeService;
   private closing = false;
   constructor(private store: Store, private data: string, private agent: typeof runAgent,
-    private start: (task: Task) => void, private redact: (value: string) => string, private runtimes = new ProjectRuntimeManager()) {
+    private start: (task: Task) => void, private redact: (value: string) => string, private runtimes = new ProjectRuntimeManager(),
+    private readonly updates?: import("../update-gate.js").UpdateGate) {
     this.edits = new SessionEditing(store.db, [data], id => {
       const session = store.session(id);
       if (session.target !== "main" || !session.projectId) throw new AppError(403, "PROJECT_MAIN_REQUIRED", "仅项目主会话可直接修改文件");
       return { root: store.project(session.projectId).path, archived: session.archived, busy: this.jobs.has(id),
         project: "workspace:" + session.projectId, grants: store.roles(session.projectId).find(r => r.id === "main")?.tools };
-    }, store.localCommands);
+    }, store.localCommands, updates);
   }
 
   busySessionIds() { return [...this.jobs.keys()]; }
@@ -183,6 +184,7 @@ export class Discussions {
     this.jobs.get(id)?.controller.abort();
   }
   private idle(id: string) {
+    this.updates?.assertOpen();
     if (this.closing || this.jobs.has(id)) throw new AppError(409, "DISCUSSION_BUSY", "当前会话正在处理请求");
     return this.store.mainDetail(id);
   }

@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { runAgent } from "../src/agent/agent.js";
+import { sharedDiagnostics } from "../src/workflow/shared-diagnostics.js";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,12 +12,13 @@ import type { FileChange } from "@agent-devdesk/contracts";
 import { scopedFileTools } from "../src/agent/agent-workspace.js";
 import { createApi } from "../src/http/api.js";
 import { Store } from "../src/storage/store.js";
+import { WorkerPool, validateAssignments } from "../src/workflow/orchestration.js";
 import { Workflow } from "../src/workflow/workflow.js";
 import { git } from "../src/workspace/commands.js";
 import { sharedChanges, sharedWriter } from "../src/workspace/shared-task.js";
 import { WorkspaceWrites } from "../src/workspace/shared-workspace.js";
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, guard?: (path: string, directory?: boolean) => void) {
   const tmp = realpathSync(mkdtempSync(join(tmpdir(), "shared-task-test-")));
   const root = join(tmp, "project"), data = join(tmp, "data");
   mkdirSync(root);
@@ -42,7 +47,7 @@ async function fixture(t: TestContext) {
     workspaceMode: "shared", worktree: root, targetBranch: project.branch, baseSha: await git(root, ["rev-parse", "HEAD"]), status: "implementing", revision: 1,
   });
   const signal = new AbortController().signal;
-  const writer = sharedWriter({ store, task, data }, root, signal);
+  const writer = sharedWriter({ store, task, data }, root, signal, guard);
   const tools = scopedFileTools(root, ["."], new Set(), signal, writer);
   const call = (name: string, args: object) =>
     tools.find(tool => tool.name === name)!.execute(randomUUID(), args, signal, undefined, {} as never);
@@ -51,7 +56,7 @@ async function fixture(t: TestContext) {
   const list = async () => (await get("/changes")).json<FileChange[]>();
   const undo = (file: FileChange) => app.inject({ method: "POST", url: url + "/undo-shared",
     payload: { revision: 1, goalVersion: 1, path: file.path, undoVersion: file.undoVersion } });
-  return { store, root, task, call, read, write, list, get, undo, app, project };
+  return { store, root, task, data, call, read, write, list, get, undo, app, project };
 }
 
 test("共享任务只展示自身写入，按最新快照撤回并保留用户的暂存和本地修改", async t => {
@@ -132,4 +137,123 @@ test("共享目录的分支不变但提交已更新时，禁止继续写入或�
   store.update(task.id, { status: "failed" });
   assert.equal((await undo(file)).statusCode, 409);
   assert.equal(read(path), "new");
+});
+
+test("共享任务负责人可并行写入独立文件，保护在途和排队分工的目录", async t => {
+  let pool: WorkerPool;
+  const { root, call, read } = await fixture(t, (path, directory) => pool.assertLeadWrite(path, directory));
+  const jobs = await validateAssignments(root, [
+    { id: "api", title: "api", goal: "api", dependsOn: [], writePaths: ["src/api"] },
+    { id: "test", title: "test", goal: "test", dependsOn: ["api"], writePaths: ["src/api.test.ts"] },
+  ]);
+  pool = new WorkerPool({ round: 1, workers: jobs }, () => {}, text => text);
+  const release = Promise.withResolvers<void>();
+  const done = pool.run(AbortSignal.timeout(5000), async worker => {
+    await release.promise;
+    return worker.id;
+  });
+  const write = (path: string) => call("write", { path, content: "lead" });
+  try {
+    await write("src/ui.ts");
+    assert.equal(read("src/ui.ts"), "lead");
+    for (const path of ["src/API/file.ts", "src/api.test.ts"]) {
+      await assert.rejects(write(path), /wait_workers/);
+    }
+    assert.throws(() => pool.assertLeadWrite("src"), /wait_workers/);
+  } finally {
+    release.resolve();
+    await done;
+  }
+  await write("src/api.test.ts");
+  assert.equal(read("src/api.test.ts"), "lead");
+});
+
+test("Pi overlaps shared scope and Git inspection but serializes a batch containing a write", { timeout: 12000 }, async t => {
+  const { store, root, task, data, read } = await fixture(t);
+  const batches = [["read_scope", "inspect_workspace"], ["read_scope", "write"]];
+  let request = 0;
+  const server = createServer((req, res) => {
+    req.resume();
+    const names = batches[request++];
+    const packet = (delta: object, finish_reason: string | null) => "data: " + JSON.stringify({
+      id: "parallel", object: "chat.completion.chunk", model: "fixture", choices: [{ index: 0, delta, finish_reason }],
+    }) + "\n\n";
+    res.setHeader("Content-Type", "text/event-stream");
+    res.write(packet({ role: "assistant", ...(names ? {} : { content: "ok" }) }, null));
+    names?.forEach((name, index) => res.write(packet({ tool_calls: [{
+      index, id: name + request, type: "function", function: { name,
+        arguments: JSON.stringify(name === "write" ? { path: "result.txt", content: "ok" } : {}) },
+    }] }, null)));
+    res.end(packet({}, names ? "tool_calls" : "stop") + "data: [DONE]\n\n");
+  }).listen(0, "127.0.0.1");
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const inspected = Promise.withResolvers<void>();
+  const events: string[] = [];
+  const [inspect] = sharedDiagnostics(task, t.signal, {
+    editMode: () => "ask", redact: text => text, assertIdle: () => {},
+  });
+  await runAgent({
+    cwd: root, role: "taskLead", sessionDir: join(data, "lead"), instructions: "test", prompt: "go",
+    sharedTask: { store, task, data }, tools: ["write"], extensionPaths: [], skillPaths: [],
+    model: { protocol: "openai-completions", baseUrl: "http://127.0.0.1:" + address.port + "/v1", modelId: "fixture", apiKey: "" },
+    extraTools: [{ ...inspect, execute: async (...args) => {
+      const result = await inspect.execute(...args);
+      events.push("inspect");
+      inspected.resolve();
+      return result;
+    } }],
+    leadTools: {
+      readScope: async () => {
+        events.push("start");
+        if (request === 1) await Promise.race([inspected.promise, new Promise(resolve => setTimeout(resolve, 2000).unref())]);
+        else await new Promise(resolve => setTimeout(resolve, 50));
+        events.push("end");
+        return {};
+      },
+      runDelivery: async () => {}, submitDelivery: async () => {},
+    },
+    assertWritable: () => { if (!events.includes("write")) events.push("write"); },
+  }, t.signal, () => {});
+  assert.deepEqual(events, ["start", "inspect", "end", "start", "end", "write"]);
+  assert.equal(read("result.txt"), "ok");
+});
+
+test("shared Pi requests keep one full copy of a repeated read and can retrieve the omitted text", { timeout: 20000 }, async t => {
+  const { store, root, task, data, write } = await fixture(t);
+  const text = "repeat-marker-" + "x".repeat(2000);
+  write("sample.txt", text);
+  const results: string[][] = [];
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const payload = JSON.parse(body);
+    const previous = payload.messages.filter((item: { role: string }) => item.role === "tool")
+      .map((item: { content: string }) => item.content);
+    results.push(previous);
+    const ref = /ref=([a-f0-9]{24})/.exec(previous[0] ?? "")?.[1];
+    const call = results.length <= 2 ? { name: "read", arguments: '{"path":"sample.txt"}' }
+      : results.length === 3 && ref ? { name: "read_tool_output", arguments: JSON.stringify({ ref }) } : undefined;
+    const packet = (delta: object, finish_reason: string | null) => "data: " + JSON.stringify({
+      id: "read", object: "chat.completion.chunk", model: "fixture", choices: [{ index: 0, delta, finish_reason }],
+    }) + "\n\n";
+    const delta = call ? { tool_calls: [{ index: 0, id: "r" + results.length, type: "function", function: call }] } : { content: "ok" };
+    res.setHeader("Content-Type", "text/event-stream");
+    res.end(packet({ role: "assistant", ...delta }, null) + packet({}, call ? "tool_calls" : "stop") + "data: [DONE]\n\n");
+  }).listen(0, "127.0.0.1");
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  await runAgent({
+    cwd: root, role: "taskLead", sessionDir: join(data, "lead"), instructions: "test", prompt: "go",
+    sharedTask: { store, task, data }, tools: ["read"], extensionPaths: [], skillPaths: [],
+    model: { protocol: "openai-completions", baseUrl: "http://127.0.0.1:" + address.port + "/v1", modelId: "fixture", apiKey: "" },
+    delegateWorkers: async () => ({}),
+  }, t.signal, () => {});
+  assert.match(results[2][0], /read_tool_output/);
+  assert.equal(results[2][1], text);
+  assert.equal(JSON.parse(results[3][2]).text, text);
 });

@@ -5,6 +5,7 @@
   "windows": ["main"],
   "permissions": [
     "allow-connection", "allow-pick-directory", "allow-dropped-directories",
+    "allow-update-status", "allow-update-preferences", "allow-update-check", "allow-update-download", "allow-update-install",
     "core:event:allow-listen", "core:event:allow-unlisten",
     "core:window:allow-start-dragging", "core:window:allow-internal-toggle-maximize",
     "core:window:allow-outer-position", "core:window:allow-set-position", "core:window:allow-is-fullscreen"

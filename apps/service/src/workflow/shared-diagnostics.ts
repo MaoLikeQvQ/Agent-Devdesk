@@ -11,24 +11,32 @@ import { findSystemGit } from "../engine/git-executor.js";
 import { sensitive } from "../engine/knowledge-events.js";
 import { safeEvidencePath } from "../engine/shared-board.js";
 import { toolResult } from "../previews/tools.js";
+import { checkInputs } from "../workspace/check-inputs.js";
 import { run } from "../workspace/commands.js";
-import { readText } from "../workspace/files.js";
+import { digest, readText } from "../workspace/files.js";
 import { checkEnvironment, needsCommandApproval, sessionCommandTimeout } from "../workspace/session-policy.js";
 import { checkTaskBranch } from "./delivery.js";
 import { checkout } from "../workspace/shared-workspace.js";
 
+type CachedDiagnostic = { fingerprint: string; completedAt: string; elapsedMs: number };
 type Options = {
   editMode: () => EditMode;
   redact: (text: string) => string;
   assertIdle: () => void;
+  changedPaths?: () => string[];
+  snapshot?: () => Promise<string>;
+  latest?: (check: string) => CachedDiagnostic | undefined;
+  started?: (check: string) => void;
   record?: (details: {
     check: string; file?: string; phase: "diagnostic"; success: boolean;
     exitCode: number | null; elapsedMs: number; output: string;
-  }) => void;
+  }, fingerprint?: string) => void;
 };
 const exec = promisify(execFile);
+const checks = ["typecheck", "test:web", "test-file", "test:update-release", "cargo-check", "cargo-test"] as const;
 const target = z.strictObject({
-  check: z.enum(["typecheck", "test:web", "test-file"]),
+  check: z.enum(checks),
+  cache: z.enum(["reuse", "resume", "refresh"]).optional(),
   file: z.string().max(300).regex(/^apps\/(?:service\/tests?|web\/test)\/(?:[\w-]+\/)*[\w.-]+\.test\.ts$/).optional(),
 });
 
@@ -82,6 +90,12 @@ async function inspect(root: string, task: Task, signal: AbortSignal, redact: Op
 function command(root: string, { check, file }: z.infer<typeof target>) {
   if (check !== "test-file") {
     if (file) throw new Error("只有 test-file 可指定文件");
+    if (check === "cargo-check" || check === "cargo-test") {
+      const directory = "apps/desktop/src-tauri";
+      readText(root, directory + "/Cargo.toml");
+      readText(root, directory + "/Cargo.lock");
+      return { cwd: join(root, directory), program: "cargo", args: [check === "cargo-check" ? "check" : "test", "--locked"] };
+    }
     const manifest = JSON.parse(readText(root, "package.json").content);
     if (typeof manifest.scripts?.[check] !== "string") throw new Error("项目未声明该检查脚本");
     return { cwd: root, program: "pnpm", args: [check] };
@@ -96,43 +110,121 @@ function command(root: string, { check, file }: z.infer<typeof target>) {
   return { cwd, program: process.execPath, args };
 }
 
+// Consider only this goal's edits. Git status also includes other tasks and user changes.
+function suggestedChecks(root: string, paths: string[], redact: Options["redact"]) {
+  const files = [...new Set(paths)].filter(path => safeEvidencePath(path) && redact(path) === path);
+  const candidates: z.infer<typeof target>[] = [];
+  if (files.some(path => path.startsWith("apps/desktop/src-tauri/"))) candidates.push({ check: "cargo-check" });
+  if (files.some(path => /^scripts\/(?:update-release(?:\.test)?|desktop-version)\.mjs$/.test(path)))
+    candidates.push({ check: "test:update-release" });
+
+  // Prefer edited tests, then look for a matching source basename without scanning the tree.
+  const tests = new Set(files.filter(path => path.endsWith(".test.ts")));
+  for (const path of files) {
+    const match = /^apps\/(service|web)\/src\/(?:[\w-]+\/)*([\w.-]+)\.tsx?$/.exec(path);
+    if (!match) continue;
+    const [, app, name] = match;
+    tests.add(`apps/${app}/test/${name}.test.ts`);
+    if (app === "service") tests.add(`apps/service/tests/${name}.test.ts`);
+  }
+  for (const file of tests) {
+    if (target.shape.file.safeParse(file).success && safeEvidencePath(file) && redact(file) === file)
+      candidates.push({ check: "test-file", file });
+  }
+  const suggestions: typeof candidates = [];
+  for (const input of candidates.slice(0, 64)) {
+    try {
+      command(root, input);
+    } catch {
+      // Missing, unsafe or unreadable entries must not prevent workspace inspection.
+      continue;
+    }
+    suggestions.push(input);
+    if (suggestions.length === 8) break;
+  }
+  return suggestions;
+}
+
 export function sharedDiagnostics(task: Task, signal: AbortSignal, options: Options): ToolDefinition[] {
   if (task.workspaceMode !== "shared" || !task.worktree) return [];
   const root = task.worktree;
+  const allowTargeted = !needsCommandApproval(options.editMode(), false);
   function guard() {
     signal.throwIfAborted();
     options.assertIdle();
     if (realpathSync(root) !== root || checkout(root).identity === "directory") throw new Error("原项目目录或 Git 工作区已变化");
   }
+  function requirePermission() {
+    guard();
+    if (needsCommandApproval(options.editMode(), false)) throw new Error("当前会话未授权额外脚本，请使用 run_check 执行已配置检查");
+  }
+  // Local to this TaskLead turn. Retain no tool output or reusable delivery evidence.
+  const previous = new Map<string, CachedDiagnostic>();
+  const cacheable = (check: string) => check === "typecheck" || check === "test:web";
+  async function fingerprint(input: z.infer<typeof target>) {
+    // The pnpm input observer does not identify Cargo, signing tools or standalone test runners.
+    if (!input.cache || !options.snapshot || !cacheable(input.check)) return;
+    try {
+      const kind = input.check === "typecheck" ? "typecheck" : "test";
+      const inputs = await checkInputs(root, [kind]);
+      if (!inputs.digests[kind] || inputs.commit !== task.baseSha) return;
+      const snapshot = await options.snapshot();
+      if (snapshot) return digest(JSON.stringify(["shared-diagnostic-v1", task.projectId, task.id,
+        task.goalVersion ?? 1, task.revision, task.planHash, task.targetBranch, task.baseSha,
+        options.editMode(), input.check, inputs, snapshot]));
+    } catch {
+      signal.throwIfAborted();
+      // Uncertain inputs disable reuse without blocking a fresh diagnostic.
+    }
+  }
   const tools: ToolDefinition[] = [{
-    name: "inspect_workspace", label: "检查共享工作区", executionMode: "sequential",
-    description: "只读核对 Git 分支、提交、暂存、未暂存、未跟踪文件、冲突和本地依赖。返回整个工作区状态，不能据此认定改动归属。",
+    name: "inspect_workspace", label: "检查共享工作区",
+    description: "只读核对 Git 分支、提交、暂存、未暂存、未跟踪文件、冲突和本地依赖。返回整个工作区状态，不能据此认定改动归属。授权时可从 suggestedChecks 选择本任务相关的 run_targeted_check 参数，建议尚未执行。",
     parameters: Type.Object({}, { additionalProperties: false }),
     execute: async (_, params) => {
       z.strictObject({}).parse(params);
       guard();
       const details = await inspect(root, task, signal, options.redact);
       guard();
+      if (allowTargeted && details.matchesBase && options.changedPaths && !needsCommandApproval(options.editMode(), false))
+        return toolResult({ ...details, suggestedChecks: suggestedChecks(root, options.changedPaths(), options.redact) });
       return toolResult(details);
     },
   }];
-  if (needsCommandApproval(options.editMode(), false)) return tools;
+  if (!allowTargeted) return tools;
   tools.push({
     name: "run_targeted_check", label: "运行定向检查", executionMode: "sequential",
-    description: "完全访问模式下运行根脚本 typecheck、test:web 或单个 test-file。file 须为 apps/service/test、apps/service/tests、apps/web/test 下的 .test.ts 相对路径。仅供定位问题，不签发交付凭据。",
+    description: "完全访问模式下运行根脚本 typecheck、test:web、test:update-release，桌面 Rust 的 cargo-check、cargo-test（--locked），或单个 test-file。file 须为 apps/service/test、apps/service/tests、apps/web/test 下的 .test.ts 相对路径。默认每次执行。可重复的 typecheck、test:web 从首次起传 cache=reuse 仅本轮复用，resume 可跨轮保存和复用本任务相同输入的最近成功结果，refresh 强制重跑并更新。仅供诊断，不签发交付凭据。",
     parameters: Type.Object({
-      check: Type.Union([Type.Literal("typecheck"), Type.Literal("test:web"), Type.Literal("test-file")]),
+      check: Type.Union(checks.map(check => Type.Literal(check))),
+      cache: Type.Optional(Type.Union([Type.Literal("reuse"), Type.Literal("resume"), Type.Literal("refresh")])),
       file: Type.Optional(Type.String({ maxLength: 300 })),
     }, { additionalProperties: false }),
     execute: async (_, params) => {
       const input = target.parse(params);
-      guard();
+      requirePermission();
       await checkTaskBranch(task, signal);
-      guard();
-      if (needsCommandApproval(options.editMode(), false)) throw new Error("当前会话未授权额外脚本，请使用 run_check 执行已配置检查");
+      requirePermission();
+      const local = previous.get(input.check);
+      previous.delete(input.check);
+      const before = await fingerprint(input);
+      if (input.cache) await checkTaskBranch(task, signal);
+      requirePermission();
       const { program, args, cwd } = command(root, input);
+      const cached = input.cache === "resume" && before ? options.latest?.(input.check)
+        : input.cache === "reuse" ? local : undefined;
+      if (before && cached?.fingerprint === before) {
+        if (local) previous.set(input.check, local);
+        return toolResult({
+          check: input.check, phase: "diagnostic", success: true, reused: true,
+          sourceCompletedAt: cached.completedAt, sourceElapsedMs: cached.elapsedMs,
+          output: "复用已通过的定向检查，本次未执行命令，不作为验收凭据。",
+        });
+      }
       const env = checkEnvironment();
       if (!env.PATH) throw new Error("未找到系统命令搜索路径");
+      // A cancellation or crash must also supersede any earlier reusable success.
+      if (cacheable(input.check)) options.started?.(input.check);
       const started = Date.now();
       let output = "", exitCode: number | null = null;
       try {
@@ -145,13 +237,21 @@ export function sharedDiagnostics(task: Task, signal: AbortSignal, options: Opti
         signal.throwIfAborted();
         output += "\n" + (error instanceof AppError ? error.code + " " : "") + errorMessage(error);
       }
-      guard();
+      requirePermission();
       const details = {
         check: input.check, file: input.file && options.redact(input.file), phase: "diagnostic" as const,
         success: exitCode === 0, exitCode, elapsedMs: Date.now() - started,
         output: sensitive(output) ? "检查输出可能包含敏感数据，已省略" : options.redact(output).slice(-8000),
       };
-      options.record?.(details);
+      if (before && details.success) {
+        const completedAt = new Date().toISOString();
+        const after = await fingerprint(input);
+        await checkTaskBranch(task, signal);
+        requirePermission();
+        if (before === after) previous.set(input.check, { fingerprint: before, completedAt, elapsedMs: details.elapsedMs });
+      }
+      const persist = input.cache === "resume" || input.cache === "refresh";
+      options.record?.(details, persist ? previous.get(input.check)?.fingerprint : undefined);
       return toolResult(details);
     },
   });

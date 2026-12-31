@@ -20,6 +20,10 @@ export class PreviewRuntime {
   private entries = new Map<string, Entry>();
   private grants = new Map<string, string>();
 
+  get hasActivity() {
+    return [...this.entries.values()].some(entry => !["stopped", "failed"].includes(entry.status.state));
+  }
+
   authorize(key: string, command: string | null) {
     if (command) this.grants.set(key, command);
     else this.grants.delete(key);

@@ -3,6 +3,7 @@ import { ChevronRight, CircleAlert, Globe, Terminal } from 'lucide-react'
 import type { Detail } from '../../shared/api/types'
 import { copy, date } from '../../shared/i18n/zh-CN'
 import { boardStatus, taskIssue } from '../task-board/task-sections'
+import { ExecutionTiming } from './execution-timing-view'
 import { checkOutput, diagnosticText, latestFailures, latestLead } from './execution-model'
 
 export function ExecutionSummary({
@@ -26,6 +27,7 @@ export function ExecutionSummary({
       {latest && <time dateTime={latest.startedAt}>{date(latest.startedAt)}{latest.endedAt && ' – ' + date(latest.endedAt)}</time>}
       {showChecks && <Button variant="ghost" size="1" type="button" onClick={openChecks}>{copy.viewCheckDetails}<ChevronRight size={14} /></Button>}
     </header>
+    {latest && <ExecutionTiming key={latest.id} lead={latest} detail={detail} />}
     {(issue || next) && <div className="task-report-notice" role="status">
       {issue && <strong><CircleAlert size={16} />{issue}</strong>}
       {next && <p>{next}</p>}

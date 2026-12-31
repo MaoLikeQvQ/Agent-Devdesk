@@ -104,3 +104,20 @@ test("stop aborts child execution, drains cleanup and rejects wait even if dispa
   assert.equal(pool.busy, false);
   assert.ok(workers.every(item => item.status === "cancelled"));
 });
+
+test("a late dependency chain starts in the first wave without reordering the team", async () => {
+  const workers = await validateAssignments(cwd, [
+    job("first"), job("second"), job("third"), job("integration", ["api"]),
+    job("api", ["contract"]), job("contract"),
+  ]);
+  const original = workers.map(worker => worker.id);
+  const pool = new WorkerPool({ round: 1, workers }, () => {}, text => text);
+  const started: string[] = [];
+  await pool.run(AbortSignal.timeout(3000), async worker => {
+    started.push(worker.id);
+    return worker.id;
+  });
+  assert.deepEqual(started.slice(0, 3), ["contract", "first", "second"]);
+  assert.ok(started.indexOf("api") < started.indexOf("integration"));
+  assert.deepEqual(workers.map(worker => worker.id), original);
+});

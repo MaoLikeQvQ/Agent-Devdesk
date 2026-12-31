@@ -64,7 +64,7 @@ export function registerProjectEngine(
         .send({ code });
     } finally { reply.raw.off("close", cancel); }
   });
-  const compute = new ComputeService(data, makeCatalog(store, data, () => currentRegistry));
+  const compute = new ComputeService(data, makeCatalog(store, data, () => currentRegistry), false, workflow.updates);
   const requestLogs = new RequestLogs(store.requestLogsEnabled());
   compute.requestLogs = requestLogs;
   app.get("/api/request-logs", async request => {
@@ -105,7 +105,7 @@ export function registerProjectEngine(
     throw new Error("项目运行数据目录不能是符号链接");
   const config = prepareServiceRoot({
     ...serviceConfig(Number(process.env.AGENT_DEVDESK_PORT ?? 4311), root),
-    workspaceData, requireGit, defaultApproval: "human",
+    workspaceData, requireGit, defaultApproval: "human", updates: workflow.updates,
   });
   // All external-tool data belongs under the existing non-registerable service root.
   const capabilities = new PiCapabilities(config.root, mediaSessionAccess(store, () => projects));
@@ -313,6 +313,9 @@ export function registerProjectEngine(
     }
   }, { prefix: "/api/v2" });
   return {
+    get hasUpdateActivity() {
+      return writes.size > 0 || terminals.hasActivity || capabilities.media.hasActivity || compute.hasActivity || projects.hasUpdateActivity;
+    },
     recentSessions: (workspace: Project[]) => projects.recentSessions(workspace),
     releaseMemories: (id: string) => memories?.remove(id),
     terminals,

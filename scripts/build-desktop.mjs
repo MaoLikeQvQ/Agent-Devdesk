@@ -1,16 +1,14 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { checkDesktopVersion, config, desktop, dmgName, root } from "./desktop-version.mjs";
 
-const root = fileURLToPath(new URL("../", import.meta.url));
-const desktop = join(root, "apps/desktop/src-tauri");
-const config = JSON.parse(readFileSync(join(desktop, "tauri.conf.json"), "utf8"));
 const args = process.argv.slice(2);
 const run = (command, parameters) => execFileSync(command, parameters, { cwd: root, stdio: "inherit" });
 
 // 显式指定产物或覆盖 Tauri 配置时，保留 CLI 的原始行为。
 const custom = args.some(arg => /^(--(?:bundles|no-bundle|config|help)|-[bch])($|=)/.test(arg));
+if (!custom) checkDesktopVersion();
 const buildImage = process.platform === "darwin" && !custom && config.bundle.targets.includes("dmg");
 const build = spawnSync("pnpm", [
   "--filter", "@agent-devdesk/desktop", "tauri", "build",
@@ -24,7 +22,7 @@ const targetIndex = args.findIndex(arg => arg === "-t" || arg === "--target");
 const target = targetIndex >= 0 ? args[targetIndex + 1] : args.find(arg => arg.startsWith("--target="))?.slice(9);
 const profile = args.includes("--debug") || args.includes("-d") ? "debug" : "release";
 const output = resolve(desktop, process.env.CARGO_TARGET_DIR ?? "target", target ?? "", profile, "bundle");
-const { productName, version } = config;
+const { productName } = config;
 const app = productName + ".app";
 const application = join(output, "macos", app);
 const runtime = join(application, "Contents/Resources/runtime");
@@ -36,7 +34,7 @@ const openSpecVersion = execFileSync(join(runtime, "service/node_modules/.bin/op
 });
 console.log("已校验应用内 OpenSpec", openSpecVersion.trim());
 const directory = join(output, "dmg");
-const filename = productName + "_" + version + "_aarch64.dmg";
+const filename = dmgName;
 mkdirSync(directory, { recursive: true });
 const staging = mkdtempSync(join(directory, ".build-"));
 try {

@@ -1,12 +1,13 @@
 import { Highlight, HighlightItem } from '@animate-ui/react/primitives/effects/highlight'
 import { Badge, Button, TextField } from '@radix-ui/themes'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Activity, Archive, ArchiveRestore, ArrowLeft, ArrowUpRight, BookOpen, Download, FolderClosed, Globe, KeyRound, MessageSquare, Moon, Network, Search, Sun, Trash2, UserRoundCog, X } from 'lucide-react'
+import { Activity, Archive, ArchiveRestore, ArrowLeft, ArrowUpRight, BookOpen, Download, FolderClosed, Globe, KeyRound, MessageSquare, Moon, Network, RefreshCw, Search, Sun, Trash2, UserRoundCog, X } from 'lucide-react'
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../../shared/api/client'
 import type { ChatSession, Project, Snapshot } from '../../shared/api/types'
 import { copy, date } from '../../shared/i18n/zh-CN'
 import { desktop } from '../../shared/platform/desktop'
+import { desktopUpdates } from '../../shared/platform/desktop-update'
 import { Empty, ErrorBox, LoadingLabel } from '../../shared/ui/ui'
 import { useUi } from '../workbench/workbench-state'
 import { RequestLogSetting } from '../request-logs/request-logs'
@@ -22,7 +23,9 @@ import { t as knowledge } from '../runtime/knowledge/zh-CN'
 import { ModelConnections } from './model-connections'
 import { RolesSettings } from './role-settings'
 import { TaskTrashSettings } from './task-trash'
+import { UpdateSettings } from './update-settings'
 
+const updates = desktopUpdates()
 const navigation = [
   { title: copy.agentSettings, items: [
     { id: 'model', title: copy.modelConnections, icon: KeyRound },
@@ -38,6 +41,8 @@ const navigation = [
     { id: 'trash', title: copy.taskTrash, icon: Trash2 },
     { id: 'runtime', title: copy.runtime, icon: Globe },
     { id: 'appearance', title: copy.appearance, icon: Sun },
+    ...(updates ? [{ id: 'updates', title: copy.updates.title, icon: RefreshCw,
+      keywords: [copy.updates.check, copy.updates.autoDownload, copy.updates.current] } as const] : []),
   ] },
 ] as const
 
@@ -251,7 +256,7 @@ export function Settings({ snapshot, theme, toggleTheme }: {
     page.current?.parentElement?.scrollTo(0, 0)
   }, [activeTab])
 
-  return <div className="settings-page" ref={page}>
+  return <div className="settings-page" ref={page} data-update-access={updates ? 'desktop' : 'unavailable'}>
     <h1 data-tauri-drag-region={desktop.dragRegion}>{section?.title}</h1>
     <div className="settings-body">
       {visited.has('model') && <div className="settings-tab" hidden={activeTab !== 'model'}>
@@ -273,6 +278,7 @@ export function Settings({ snapshot, theme, toggleTheme }: {
       {activeTab === 'trash' && <TaskTrashSettings projects={snapshot.projects} />}
       {activeTab === 'runtime' && <RuntimeSettings runtime={snapshot.browserRuntime} installed={snapshot.chromiumInstalled} />}
       {activeTab === 'appearance' && <AppearanceSettings theme={theme} toggleTheme={toggleTheme} />}
+      {activeTab === 'updates' && updates && <UpdateSettings bridge={updates} />}
     </div>
   </div>
 }

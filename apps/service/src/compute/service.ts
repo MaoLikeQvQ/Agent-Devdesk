@@ -108,6 +108,7 @@ export class ComputeService {
     dataDir: string,
     private catalog: Catalog,
     loopbackOnly = false,
+    private readonly updateGate?: import('../update-gate.js').UpdateGate,
   ) {
     const dir = join(dataDir, 'compute')
     this.file = join(dir, 'settings.json')
@@ -434,6 +435,8 @@ export class ComputeService {
     return { signal, finish }
   }
 
+  get hasActivity() { return this.flights.size > 0 || this.localActive > 0 }
+
   private async serve(peerId: string, path: string, request: Request) {
     if (!this.settings.share) return failure(403)
     if (path === '/resources' && request.method === 'GET')
@@ -458,7 +461,7 @@ export class ComputeService {
     )
       return failure(400)
     const quota = this.quota(model)
-    if (this.full || this.busy || this.reserved(quota.remaining())) return failure(429, '3')
+    if (this.updateGate?.frozen || this.full || this.busy || this.reserved(quota.remaining())) return failure(429, '3')
     const health = this.circuit(resourceId)
     if (!health.enter())
       return failure(429, String(Math.max(1, Math.ceil((health.until - Date.now()) / 1000))))

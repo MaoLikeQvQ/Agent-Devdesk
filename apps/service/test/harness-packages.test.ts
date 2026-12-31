@@ -29,6 +29,12 @@ test('Pi loads one role-specific prompt extension for each built-in harness', as
       for (const tool of ['session_edit', 'session_create', 'session_check', 'review_task_scope', 'independentOutcome']) {
         assert.ok(sections.devdesk_harness.includes(tool))
       }
+      assert.match(sections.devdesk_harness, /轻量修改.*共享会话.*session_edit/)
+      assert.match(sections.devdesk_harness, /标准开发.*独立/)
+      assert.match(sections.devdesk_harness, /完整交付.*正式任务/)
+    } else if (role.id === 'taskLead') {
+      assert.match(sections.devdesk_harness, /workspaceMode.*shared.*排队.*执行中.*互不重叠/)
+      assert.match(sections.devdesk_harness, /执行命令、检查或交付前.*wait_workers/)
     }
   }
 })

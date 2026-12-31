@@ -1,6 +1,23 @@
 import type Database from "better-sqlite3";
 import { AppError } from "../domain/domain.js";
-import { live, type Plan } from "./check-graph.js";
+import { live, type Attempt, type Plan } from "./check-graph.js";
+import { processState } from "./check-process.js";
+import type { LocalCommands } from "../local-commands.js";
+
+// Check processes are detached. A stopped or not-yet-reopened project can
+// still own one. Inspect without migrating the DB or dispatching a new plan.
+export function hasOutstandingChecks(db: Database.Database, commands?: LocalCommands) {
+  const rows = db.prepare<[], { id: string; session: string; data: string }>(`SELECT a.id,p.session,a.data
+    FROM session_check_attempts a LEFT JOIN session_check_plans p ON p.id=a.plan WHERE a.occupied=1`).all();
+  for (const row of rows) {
+    if (commands?.checkReceipt(row.session, row.id)) continue;
+    const attempt: Attempt = JSON.parse(row.data);
+    const state = attempt.process && processState(attempt.process);
+    if (state === "running") return true;
+    if (state !== "ended") throw new Error("无法确认检查进程已结束");
+  }
+  return false;
+}
 
 export const conflict = () => new AppError(409, "CHECK_PLAN_CHANGED", "检查计划已变化，请刷新后重试");
 

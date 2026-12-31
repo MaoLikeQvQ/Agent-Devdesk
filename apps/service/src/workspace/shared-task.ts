@@ -80,7 +80,7 @@ function checkWorkspace({ store, task }: SharedTask, root: string) {
   return current;
 }
 
-export function sharedWriter(context: SharedTask, root: string, signal: AbortSignal) {
+export function sharedWriter(context: SharedTask, root: string, signal: AbortSignal, assertWritable?: (path: string, directory?: boolean) => void) {
   const { store, task, data } = context;
   const files = new SessionFiles(store.db, [data]);
   const observed = new Map<string, string>();
@@ -95,13 +95,17 @@ export function sharedWriter(context: SharedTask, root: string, signal: AbortSig
       check();
       await checkTaskBranch(task, signal);
       check();
-      files.mkdir(root, relative(root, dir).split(sep).join("/"));
+      const path = relative(root, dir).split(sep).join("/");
+      assertWritable?.(path, true);
+      files.mkdir(root, path);
     },
     async write(file: string, after: string) {
       check();
       await checkTaskBranch(task, signal);
       check();
       const path = relative(root, file).split(sep).join("/");
+      // Delegation may have changed while awaiting the branch check.
+      assertWritable?.(path);
       const before = files.current(root, path);
       if (observed.get(file) !== (before === null ? undefined : digest(before)))
         throw new AppError(409, "SHARED_FILE_CHANGED", "请先读取文件的最新内容，再提交修改");

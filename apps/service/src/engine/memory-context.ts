@@ -24,6 +24,12 @@ export class MemoryContext {
 
   prepare({ messages }: ContextEvent, signal: AbortSignal | undefined) {
     if (!signal || signal.aborted) return;
+    // A reused context may still contain the previous request's selection.
+    const originalLength = messages.length;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const message = messages[i]!;
+      if (message.role === "custom" && message.customType === "pidone-memory") messages.splice(i, 1);
+    }
     let selection: MemorySelection | null, text: string;
     try {
       const latest = messages.findLast(m => m.role === "user")?.content;
@@ -36,7 +42,7 @@ export class MemoryContext {
     }
     const marker = text ? `<!--pidone-memory:${randomUUID()}-->` : "";
     this.pending.set(signal, { selection, text, marker });
-    if (!text) return;
+    if (!text) return messages.length !== originalLength ? { messages } : undefined;
 
     const user = Math.max(0, messages.findLastIndex(m => m.role === "user"));
     messages.splice(user, 0, {

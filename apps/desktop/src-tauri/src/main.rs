@@ -2,6 +2,7 @@
 
 mod attachments;
 mod service;
+mod updates;
 
 use service::{Connection, Service, ServicePaths};
 use tauri::{AppHandle, Manager, RunEvent, WebviewWindow, WindowEvent};
@@ -40,14 +41,18 @@ async fn pick_directory(window: WebviewWindow) -> Result<Option<String>, String>
 }
 
 fn main() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+    #[cfg(feature = "update-fixture")]
+    updates::fixture::isolate();
+    let builder = tauri::Builder::default();
+    #[cfg(not(feature = "update-fixture"))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.unminimize();
                 let _ = window.set_focus();
             }
-        }))
-        .plugin(tauri_plugin_dialog::init())
+        }));
+    builder.plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().pubkey(updates::PUBLIC_KEY).build())
         .manage(attachments::DroppedFiles::default())
         .on_window_event(|window, event| {
             if let WindowEvent::DragDrop(drop) = event {
@@ -62,15 +67,24 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             connection,
             pick_directory,
-            attachments::dropped_directories
+            attachments::dropped_directories,
+            updates::update_status,
+            updates::update_preferences,
+            updates::update_check,
+            updates::update_download,
+            updates::update_install
         ])
         .setup(|app| {
             app.manage(Service::start(ServicePaths::from_app(app.handle())));
+            updates::start(app.handle());
             Ok(())
         })
         .build(tauri::generate_context!())
         .expect("failed to start Agent-Devdesk")
         .run(|app, event| match event {
+            RunEvent::ExitRequested { api, code: None, .. } if updates::installing(app) => api.prevent_exit(),
+            RunEvent::WindowEvent { event: WindowEvent::CloseRequested { api, .. }, .. }
+                if updates::installing(app) => api.prevent_close(),
             RunEvent::WindowEvent {
                 label,
                 event: WindowEvent::Destroyed,

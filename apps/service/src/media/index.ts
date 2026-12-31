@@ -36,6 +36,8 @@ export class MediaService {
 
   constructor(private readonly data: string, private readonly options: Options) {}
 
+  get hasActivity() { return this.active.size > 0 || this.workers.size > 0; }
+
   // Route registration precedes the service ownership lock. A competing startup must not
   // mark the active instance's jobs as interrupted during MediaStore recovery.
   private get store() {

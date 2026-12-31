@@ -10,6 +10,8 @@ import { initializeAgentProcessEnvironment } from "./engine/agent-environment.js
 import { checkSystemGit } from "./engine/git-executor.js";
 import { createApi } from "./http/api.js";
 import { TaskAwake } from "./task-awake.js";
+import { finished } from "node:stream/promises";
+import { listenForUpdates, UpdateGate } from "./update-gate.js";
 
 function processAlive(pid: number) {
   try {
@@ -94,7 +96,8 @@ async function main() {
     store = new Store(join(data, "data.sqlite"));
     store.recover();
     await reconcileDeliveries(store);
-    const workflow = new Workflow(store, data);
+    const updates = managed ? new UpdateGate() : undefined;
+    const workflow = new Workflow(store, data, undefined, updates);
     const logPath = join(data, "service.ndjson");
     if (existsSync(logPath) && statSync(logPath).size > 10_000_000) renameSync(logPath, logPath + ".previous");
     log = createWriteStream(logPath, { flags: "a", mode: 0o600 });
@@ -108,32 +111,43 @@ async function main() {
     const taskAwake = new TaskAwake(message => app.log.warn(message));
     workflow.taskAwake = taskAwake;
     // Warm the catalog without delaying the desktop readiness signal.
-    void store.externalSkills.refresh().catch(() => app.log.warn("全局技能发现未完成，请在设置中刷新"));
+    const catalog = store.externalSkills.refresh().catch(() => app.log.warn("全局技能发现未完成，请在设置中刷新"));
     const usageImport = new AbortController();
     let restoredUsage: Promise<void> | undefined;
     let stopping: Promise<void> | undefined;
     const shutdown = () => stopping ??= (async () => {
+      updates?.close();
+      process.stdin.pause();
       taskAwake.close();
       usageImport.abort();
-      try { await Promise.all([workflow.close(), app.close(), restoredUsage]); }
-      finally {
-        store?.db.close();
-        log?.end();
-        unlock();
-        process.stdin.pause();
+      try {
+        const results = await Promise.allSettled([workflow.close(), app.close(), restoredUsage, catalog]);
+        const failure = results.find(result => result.status === "rejected");
+        if (failure) throw failure.reason;
+      } finally {
+        try {
+          store?.db.close();
+          if (log) {
+            log.end();
+            await finished(log);
+          }
+        } finally { unlock(); }
       }
     })();
-    const signalShutdown = () => { void shutdown().then(() => process.exit(0), error => { console.error(errorMessage(error)); process.exit(1); }); };
+    const signalShutdown = () => {
+      if (stopping) return;
+      void shutdown().then(() => {
+        // Flush the parent's final protocol acknowledgement before exiting.
+        process.stdout.write("", () => process.exit(0));
+      }, error => { console.error(errorMessage(error)); process.exit(1); });
+    };
     process.once("SIGINT", signalShutdown);
     process.once("SIGTERM", signalShutdown);
-    if (managed) {
-      process.stdin.resume();
-      process.stdin.once("end", signalShutdown);
-    }
     const address = await app.listen({ host: "127.0.0.1", port: Number(process.env.AGENT_DEVDESK_PORT ?? "4311") });
     restoredUsage = store.importModelUsage(data, usageImport.signal).catch(error => {
       if (!usageImport.signal.aborted) app.log.error(error, "读取历史用量失败");
     });
+    if (updates) listenForUpdates(updates, process.stdin, process.stdout, signalShutdown);
     console.log(JSON.stringify({ ready: true, port: Number(new URL(address).port), url: address }));
   } catch (error) {
     store?.db.close();

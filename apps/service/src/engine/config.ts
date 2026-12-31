@@ -53,6 +53,7 @@ const schema = z.object({
 export type RoleConfig = z.infer<typeof roleConfigSchema>;
 export type Settings = z.infer<typeof schema>;
 export interface ServerConfig {
+  updates?: import("../update-gate.js").UpdateGate;
   workspaceMemories?: import("./memory.js").WorkspaceMemoriesReader;
   workspaceMessage?: import("./knowledge-events.js").WorkspaceMessage;
   workspaceReview?: import("./work-evidence.js").WorkspaceReview;
@@ -76,6 +77,7 @@ export interface ServerConfig {
   projectSkillCache?: ExternalSkillCache;
 }
 export interface ServiceConfig {
+  readonly updates?: import("../update-gate.js").UpdateGate;
   readonly workspaceData?: string;
   readonly requireGit?: () => Promise<void>;
   readonly defaultApproval?: "human" | "auto";
@@ -104,7 +106,7 @@ export function projectConfig(
     throw new AppError(400, "PROJECT_ID", "项目标识无效");
   const dataDir = join(service.root, "projects", project.id);
   return {
-    defaultApproval: service.defaultApproval, project: project.root, projectId: project.id, appRoot: service.workspaceData ?? service.root,
+    updates: service.updates, defaultApproval: service.defaultApproval, project: project.root, projectId: project.id, appRoot: service.workspaceData ?? service.root,
     dataDir, port: service.port, host: service.host,
     settingsFile: join(dataDir, "config.json"), piDir: service.piDir,
     globalModelSettingsFile: serviceModelSettingsFile(service),

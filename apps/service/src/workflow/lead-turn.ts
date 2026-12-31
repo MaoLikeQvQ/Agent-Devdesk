@@ -1,4 +1,6 @@
-import { sessionCommand } from '../workspace/session-policy.js'
+import { sharedChanges } from '../workspace/shared-task.js'
+import { digest } from '../workspace/files.js'
+import { sessionCommand, sessionCommandTimeout } from '../workspace/session-policy.js'
 import type { EditMode } from '@agent-devdesk/contracts/engine/session-edits.js'
 import { assertSharedSnapshot, sharedAuthority, sharedSnapshot } from './shared-delivery.js'
 import { availableResources } from '../resources/resources.js'
@@ -53,6 +55,53 @@ export class LeadTurn implements Tools {
   private failure?: string
   private readonly sourceFailures = new Map<'test' | 'browser', string>()
 
+  // A previous failure is diagnostic context only. Never restore a receipt or
+  // the per-turn retry guard, even when the configured command is unchanged.
+  private previousSourceFailure(task: Task) {
+    if (task.workspaceMode !== 'shared' || !task.testCommand) return
+    const row = this.store.db.prepare(`SELECT body FROM task_events WHERE task_id=?
+      AND json_extract(body, '$.kind')='delivery.source_check' ORDER BY seq DESC LIMIT 1`)
+      .get(task.id) as { body: string } | undefined
+    if (!row) return
+    const { data, createdAt } = JSON.parse(row.body)
+    if (data?.success !== false || data.revision !== task.revision ||
+        (data.goalVersion ?? 1) !== (task.goalVersion ?? 1) ||
+        (data.commandHash && data.commandHash !== digest(task.testCommand))) return
+    return { createdAt, exitCode: data.exitCode, recovery: data.recovery,
+      output: typeof data.output === 'string' ? this.redact(data.output).slice(-2000) : undefined }
+  }
+
+  private latestDiagnostic(check: string) {
+    // Inspect only the latest attempt, including interrupted and uncached runs.
+    // Never load historical command output into the new TaskLead turn.
+    const row = this.store.db.prepare(`SELECT json_extract(body, '$.data.fingerprint') AS fingerprint,
+      json_extract(body, '$.createdAt') AS completedAt, json_extract(body, '$.data.elapsedMs') AS elapsedMs,
+      json_extract(body, '$.kind') AS kind, json_extract(body, '$.data.success') AS success,
+      json_extract(body, '$.data.exitCode') AS exitCode FROM task_events WHERE task_id=?
+      AND json_extract(body, '$.kind') IN ('delivery.diagnostic_started','delivery.diagnostic')
+      AND json_extract(body, '$.data.check')=? ORDER BY seq DESC LIMIT 1`).get(this.initial.id, check)
+    const result = z.object({
+      kind: z.literal('delivery.diagnostic'), success: z.literal(1), exitCode: z.literal(0),
+      fingerprint: z.string().length(64), completedAt: z.iso.datetime(), elapsedMs: z.number().int().nonnegative(),
+    }).safeParse(row)
+    if (result.success) return result.data
+  }
+
+  // Only surface work interrupted before this turn. A cancellation is a cue
+  // to inspect existing edits, never authorization to restart the assignment.
+  private interruptedWorkers(task: Task) {
+    if (task.workspaceMode !== 'shared' || task.progress?.remaining === 0 || !task.team ||
+        task.team.round !== this.initial.team?.round) return
+    const interrupted = this.initial.team.workers.filter(worker => worker.status === 'cancelled' &&
+      (worker.goalRevision ?? 1) === (task.goalVersion ?? 1))
+    if (!interrupted.length) return
+    // A revised proposal may retain the previous team but has its own results.
+    const results = this.store.workerResults(task)
+    const ids = interrupted.filter(worker => results.some(result => result.status === 'cancelled' &&
+      result.id === worker.id && result.assignmentId === worker.assignmentId)).map(worker => worker.id)
+    return ids.length ? ids : undefined
+  }
+
   private lastFailure() {
     return this.failure ?? [...this.sourceFailures.values()].at(-1)
   }
@@ -63,10 +112,21 @@ export class LeadTurn implements Tools {
   // Limit repeated failures within this turn. A new turn, changed inputs or
   // a corrected command must always allow a fresh check.
   private async sourceCheck<T extends { success: boolean; recovery?: ReturnType<typeof checkRecovery> }>(task: Task, kind: 'test' | 'browser', command: string,
-    action: () => Promise<T>) {
+    action: () => Promise<T>, reason?: string) {
     const issues = verificationPreflight(kind === 'test'
       ? { testCommand: command, verification: 'non_application' }
       : { previewCommand: task.previewCommand, browserSteps: task.browserSteps }, task.worktree!, this.signal)
+    if (kind === 'test' && task.workspaceMode === 'shared' && !issues.some(issue => issue.blocking)) {
+      const interrupted = this.interruptedWorkers(task)
+      if (interrupted && !reason?.trim()) {
+        throw new Error('上轮中断的分工有 ' + interrupted.join('、') + '。先核对已有修改并续作剩余事项。确需提前执行项目检查时请在 reason 中说明。')
+      }
+      const step = issues.find(issue => issue.code === 'CHECK_STEP_MISSING')
+      if (step && !reason?.trim()) throw new Error(step.message + '若由前置步骤生成，请在 reason 中说明。')
+      const full = /^(?:(?:pnpm|npm) (?:run )?test|node (?:\.\/)?scripts\/check-[\w.-]+)$/.test(command.trim())
+      if (full && task.progress?.remaining && this.options?.editMode?.() === 'full' && !reason?.trim())
+        throw new Error('开发清单尚未完成，请优先执行 run_targeted_check。若需基线或集成检查，请在 reason 中说明。')
+    }
     const key = task.workspaceMode === 'shared'
       ? JSON.stringify([command, issues, await sharedSnapshot(this.store, task, this.signal)]) : undefined
     if (key && this.failedInputs.get(kind) === key) {
@@ -95,7 +155,8 @@ export class LeadTurn implements Tools {
       remember(recovery)
       const output = this.redact(errorMessage(error))
       this.store.event(task.id, kind === 'test' ? 'delivery.source_check' : 'delivery.browser_check',
-        label + '未完成', { phase: 'source', success: false, exitCode: null, output, recovery }, 'taskLead')
+        label + '未完成', { phase: 'source', revision: task.revision, goalVersion: task.goalVersion ?? 1,
+          commandHash: digest(command), success: false, exitCode: null, output, recovery }, 'taskLead')
       throw new Error(recovery ? recovery.nextStep + '\n' + output : output)
     }
   }
@@ -103,7 +164,7 @@ export class LeadTurn implements Tools {
   constructor(private store: Store, private initial: Task, private signal: AbortSignal,
     private verify: (task: Task) => Promise<Task>, private redact: (text: string) => string,
     private options?: { data: string; editMode?: () => EditMode; assertIdle?: () => void;
-      waitForWorkers?: () => Promise<TaskTeam> | undefined; prepare: (task: Task) => Promise<Task>; verify: (task: Task) => Promise<Task> }) {}
+      waitForWorkers?: () => Promise<TaskTeam> | undefined; prepare: (task: Task) => Promise<Task>; verify: (task: Task, callId?: string) => Promise<Task> }) {}
 
   private prepared?: string
   private materials = new Map<string, RegisteredFile>()
@@ -171,12 +232,12 @@ export class LeadTurn implements Tools {
     const key = 'tasks' + this.initial.id
     const check: ToolDefinition = {
       name: 'run_check', executionMode: 'sequential', label: '执行检查',
-      description: verifyOnly ? '按用户配置复验现有候选。' : 'source 执行已配置的项目测试。candidate 对 prepare_delivery 的候选执行完整测试和浏览器验收并签发回执。',
+      description: verifyOnly ? '按用户配置复验现有候选。' : '开发时若提供 run_targeted_check，优先用它做局部验证。source 执行项目检查；清单未完成时提前跑整套检查须在 reason 说明必要性。candidate 对 prepare_delivery 的候选执行完整测试和浏览器验收并签发回执。',
       parameters: Type.Object({
         phase: Type.Optional(verifyOnly ? Type.Literal('candidate') : Type.Union([Type.Literal('source'), Type.Literal('candidate')])),
         reason: Type.Optional(Type.String({ maxLength: 1000 })),
       }, { additionalProperties: false }),
-      execute: async (_, params) => {
+      execute: async (callId, params) => {
         const { phase, reason } = params as { phase?: string; reason?: string }
         if (phase === 'source' || (!phase && !this.prepared && !verifyOnly)) {
           if (verifyOnly) throw new Error('复验不能执行来源检查')
@@ -189,24 +250,44 @@ export class LeadTurn implements Tools {
             this.materials.clear()
             const command = task.testCommand
             const result = await this.sourceCheck(task, 'test', command, async () => {
-              const check = await projectTest(command, task.worktree!, this.signal,
-                line => this.store.event(task.id, 'check.test_output', this.redact(line)))
+              const local = this.store.localCommands.check(task.id, callId, sessionCommandTimeout)
+              const check = await projectTest(command, task.worktree!, this.signal, line => {
+                const output = this.redact(line)
+                local?.append(output)
+                this.store.event(task.id, 'check.test_output', output)
+              })
               this.current()
-              const details = { phase: 'source', revision: task.revision, success: check.code === 0,
+              const details = { phase: 'source', revision: task.revision, goalVersion: task.goalVersion ?? 1,
+                commandHash: digest(command), success: check.code === 0,
                 exitCode: check.code, recovery: check.code ? checkRecovery('TEST_FAILED') : undefined,
                 output: this.redact(check.output).slice(-8000) }
               this.store.event(task.id, 'delivery.source_check', check.code ? '来源检查未通过' : '来源检查通过', details, 'taskLead')
               return details
-            })
+            }, reason)
             return toolResult(result)
           }, true)
         }
         if (verifyOnly) this.prepared = this.current().candidateSha
         await this.candidate()
-        return toolResult(await this.runDelivery(reason || '复验当前版本', options.verify))
+        return toolResult(await this.runDelivery(reason || '复验当前版本', current => options.verify(current, callId)))
       },
     }
     const tools: ToolDefinition[] = [check]
+    if (!verifyOnly) tools.push({
+      name: 'read_worker_detail', label: '读取分工详情', executionMode: 'sequential',
+      description: '按 read_scope 中的分工 id 读取当前目标和提案下的完整分工与回报。仅在摘要不足时调用。',
+      parameters: Type.Object({
+        id: Type.String({ minLength: 1, maxLength: 48 }),
+        assignmentId: Type.Optional(Type.String({ minLength: 1 })),
+      }, { additionalProperties: false }),
+      execute: async (_, params) => {
+        const { id, assignmentId } = params as { id: string; assignmentId?: string }
+        const worker = this.store.workerResults(this.current()).find(item => item.id === id)
+        if (!worker || (assignmentId && worker.assignmentId !== assignmentId))
+          throw new AppError(409, 'WORKER_CHANGED', '分工已变化或不存在，请重新读取 read_scope')
+        return { content: [{ type: 'text', text: JSON.stringify(worker) }], details: {} }
+      },
+    })
     const missing = verificationMissing(this.initial)
     if (Object.values(missing).some(Boolean)) tools.push({
       name: 'configure_verification', executionMode: 'sequential', label: '补齐验收配置',
@@ -380,13 +461,18 @@ export class LeadTurn implements Tools {
     if (this.initial.workspaceMode === 'shared') {
       tools.push(...sharedDiagnostics(this.initial, this.signal, {
         editMode: () => options.editMode?.() ?? 'ask', redact: this.redact,
+        changedPaths: () => sharedChanges(this.store, this.initial).map(file => file.path),
+        snapshot: () => sharedSnapshot(this.store, this.current(), this.signal),
         assertIdle: () => {
           this.current()
           options.assertIdle?.()
           if (this.checking || this.submission) throw new Error('正在执行检查或已提交交付')
         },
-        record: details => this.store.event(this.initial.id, 'delivery.diagnostic',
-          details.success ? '定向检查通过' : '定向检查未通过', details, 'taskLead'),
+        latest: check => this.latestDiagnostic(check),
+        started: check => this.store.event(this.initial.id, 'delivery.diagnostic_started',
+          '开始定向检查 · ' + check, { check }, 'taskLead'),
+        record: (details, fingerprint) => this.store.event(this.initial.id, 'delivery.diagnostic',
+          details.success ? '定向检查通过' : '定向检查未通过', { ...details, fingerprint }, 'taskLead'),
       }))
       return tools.filter(tool => !['start_preview', 'inspect_preview', 'register_delivery_material'].includes(tool.name)
         && (tool.name !== 'browser_check' || this.initial.verification !== 'non_application'))
@@ -416,19 +502,41 @@ export class LeadTurn implements Tools {
 
   async readScope() {
     const task = this.current()
+    // Keep the existing field shapes. Short responses stay intact, and only
+    // task leads with the detail tool receive abbreviated text.
+    let shortened = false
+    const excerpt = (text: string | undefined, limit: number) => {
+      if (!this.options || this.initial.resumeAt === 'verify' || !text || text.length <= limit) return text
+      shortened = true
+      return text.slice(0, limit) + '…'
+    }
+    const team = task.team && {
+      round: task.team.round,
+      workers: task.team.workers.map(worker => ({
+        ...worker,
+        assignment: excerpt(worker.assignment, 300),
+        acceptanceCriteria: worker.acceptanceCriteria?.map(item => excerpt(item, 160)!),
+        expectedArtifacts: worker.expectedArtifacts?.map(item => excerpt(item, 160)!),
+        evidence: excerpt(worker.evidence, worker.status === 'completed' ? 160 : 600),
+      })),
+    }
+    const completedWorkers = this.store.completedWorkers(task).map(({ id, assignmentId, title, runId, evidence, writePaths }) => ({
+      id, assignmentId, title, runId, writePaths, evidence: excerpt(evidence, 600),
+    }))
     return {
       workspaceMode: task.workspaceMode, authorization: task.workspaceMode === 'shared' ? sharedAuthority : undefined,
       title: task.title, goal: task.goal, goalVersion: task.goalVersion ?? 1, revision: task.revision,
-      changeId: task.changeId, archive: task.archivePath, progress: task.progress, team: task.team, plan: task.plan,
+      changeId: task.changeId, archive: task.archivePath, progress: task.progress, team, plan: task.plan,
       checklist: !task.archivePath && task.changeId ? checklist(task, this.store.proposal(task.id, task.revision)) : undefined,
       workerSkills: workerSkills(this.store, task.projectId),
-      completedWorkers: this.store.completedWorkers(task).map(({ id, title, runId, evidence, writePaths }) => ({
-        id, title, runId, writePaths, evidence: evidence?.slice(0, 1500),
-      })),
+      completedWorkers,
+      workerDetails: shortened ? '省略号标记了截断内容。用 read_worker_detail 传入 id 和 assignmentId 核对完整记录。' : undefined,
       candidateSha: task.candidateSha, receipt: this.receipt, submitted: !!this.submission,
       testCommand: task.testCommand, previewCommand: task.previewCommand, browserSteps: task.browserSteps,
       verificationMissing: verificationMissing(task),
       preflight: task.worktree ? verificationPreflight(task, task.worktree, this.signal) : undefined,
+      interruptedWorkerIds: this.interruptedWorkers(task),
+      previousSourceFailure: this.previousSourceFailure(task),
       lastFailure: this.lastFailure(), evidenceRefs: this.references(task),
       verification: task.verification ?? 'web',
       deliveryPolicy: task.deliveryPolicy ?? { approval: 'human', evidenceRequired: true },

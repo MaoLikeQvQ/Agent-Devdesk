@@ -1,6 +1,6 @@
 [package]
 name = "agent-devdesk"
-version = "0.1.0"
+version = "0.1.1"
 description = "Agent-Devdesk desktop host"
 edition = "2021"
 
@@ -16,6 +16,16 @@ tauri = { version = "=2.13.0", features = [] }
 tauri-plugin-dialog = { version = "2", default-features = false }
 tauri-plugin-single-instance = "2"
 tempfile = "3"
+tauri-plugin-updater = "=2.14.1"
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "stream"] }
+semver = "1"
+flate2 = "1"
+tar = "0.4"
+plist = "1"
+base64 = "0.23"
+minisign-verify = "0.3"
+tokio = { version = "1", features = ["time"] }
 
 [features]
+update-fixture = []
 custom-protocol = ["tauri/custom-protocol"]

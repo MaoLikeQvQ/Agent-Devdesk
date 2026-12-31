@@ -258,3 +258,18 @@
   .task-failed-check summary { flex-wrap: wrap; gap: 2px 7px; padding-block: 6px; }
   .task-failure-note { order: 1; flex-basis: 100%; padding-left: 23px; }
 }
+
+.task-timing { font-variant-numeric: tabular-nums; margin-bottom: 8px; }
+.task-timing summary { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-height: 36px; list-style: none; cursor: pointer; }
+.task-timing summary::-webkit-details-marker { display: none; }
+.task-timing summary:hover { background: var(--surface-hover); }
+.task-timing[open] summary svg { transform: rotate(90deg); }
+.task-timing summary span, .task-timing p, .task-timing-worker { color: var(--secondary); font-size: 12px; }
+.task-timing summary span { margin-inline-start: auto; }
+.task-timing dl { margin: 4px 0 8px; }
+.task-timing dl div, .task-timing-worker { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-block: 3px; }
+.task-timing dd { flex: 1; text-align: right; margin: 0; position: relative; padding-right: 4px; isolation: isolate; }
+.task-timing dd span { position: absolute; inset: 0 auto 0 0; background: var(--accent-wash); z-index: -1; border-radius: var(--round-sm); }
+.task-timing-worker span:first-child { overflow-wrap: anywhere; }
+.task-timing-worker span:last-child { flex-shrink: 0; }
+.task-timing p { margin-top: 6px; }

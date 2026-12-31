@@ -97,6 +97,31 @@
 }
 .settings-card-heading > .rt-Badge { flex: none; }
 
+.update-settings .settings-card-heading:last-child { border-bottom: 0; }
+.update-header { flex-wrap: wrap; }
+.update-header > div { flex: 1 1 230px; }
+.update-header p { color: var(--secondary); }
+.update-header [data-phase="error"] { color: var(--risk); }
+.update-header [data-phase="deferred"] { color: var(--attention); }
+.update-header [data-phase="ready"] { color: var(--success); }
+.update-release {
+  grid-template-columns: minmax(0, 1fr);
+  border-bottom: 1px solid var(--line-subtle);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.update-release > .rt-Button { justify-self: start; }
+.update-release h3 { font-size: 14px; font-weight: 600; }
+.update-progress { display: grid; gap: 6px; font-variant-numeric: tabular-nums; }
+.update-notes {
+  margin-top: 4px;
+  white-space: pre-wrap;
+  max-height: 12em;
+  overflow: auto;
+  color: var(--secondary);
+  line-height: 1.6;
+}
+
 /* 单行紧凑设置项（如外观主题） */
 .settings-inline-row {
   display: flex;

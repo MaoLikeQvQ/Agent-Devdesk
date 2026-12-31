@@ -44,7 +44,7 @@ export function workspaceTools(options: {
   writeRoot?: string;
   sourceProject?: string;
   writePaths?: string[];
-  assertWritable?: () => void;
+  assertWritable?: (path?: string, directory?: boolean) => void;
   onSkillRead?: (path: string) => void;
   skillRoots: Set<string>;
   signal: AbortSignal;
@@ -63,14 +63,19 @@ export function workspaceTools(options: {
       if (!options.tools.includes(event.toolName)) {
         return { block: true, reason: '当前角色未获准使用此工具' };
       }
+      const input: Record<string, unknown> = event.input;
       const writable = writeTools.has(event.toolName);
       if (writable || event.toolName === 'bash') {
-        try { options.assertWritable?.(); }
+        try {
+          const path = writable && typeof input.path === 'string'
+            ? relative(options.cwd, resolve(options.cwd, input.path)).split(sep).join('/')
+            : undefined;
+          options.assertWritable?.(path);
+        }
         catch (error) { return { block: true, reason: error instanceof Error ? error.message : '暂时无法写入' }; }
       }
       if (!writable && !readTools.has(event.toolName)) return;
 
-      const input: Record<string, unknown> = event.input;
       if (input.path !== undefined && typeof input.path !== 'string') {
         return { block: true, reason: '工具路径必须是文本' };
       }
@@ -149,10 +154,21 @@ export function scopedFileTools(cwd: string, paths: string[], skillRoots: Set<st
       throw error;
     }
   };
+  // Share only concurrent reads of the same opened file version. Every caller
+  // still passes the normal path, link and permission checks.
+  const reading = new Map<string, Promise<Buffer>>();
   const readFile = async (path: string) => {
     const file = await openFile(path, false);
     try {
-      const bytes = await file.readFile();
+      const stat = await file.stat({ bigint: true });
+      const key = [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join('/');
+      let pending = reading.get(key);
+      if (!pending) {
+        pending = file.readFile().finally(() => reading.delete(key));
+        reading.set(key, pending);
+      }
+      const bytes = await pending;
+      signal.throwIfAborted();
       writer?.observed(path, bytes);
       return bytes;
     } finally { await file.close(); }

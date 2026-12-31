@@ -2,7 +2,7 @@ import { WebSources } from '../../web-access'
 import { SessionWork } from '../../session/session-work'
 import { engineSignals } from '../../session/work-signals'
 import { workText } from '../../session/work-signals-zh-CN'
-import { Fragment, useEffect, useMemo, useState } from 'react'
+import { Fragment, memo, useEffect, useMemo, useState } from 'react'
 import { Button } from '@radix-ui/themes'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import type { ChatSession, Message, ReplyActivity, Snapshot } from '@agent-devdesk/contracts/engine/contracts.js'
@@ -49,6 +49,13 @@ const listeners = new WeakMap<EngineProject, Set<Listener>>()
 export function publishChatEvent(project: EngineProject, event: EngineEvent) {
   listeners.get(project)?.forEach(listener => listener(event))
 }
+
+// 工具状态更新时跳过历史正文，包括用户路径解析与复制控件。
+const SavedBody = memo(function SavedBody({ user, text }: { user: boolean; text: string }) {
+  return <>{user
+    ? <PathMessage text={text}>{body => <MarkdownBody>{body}</MarkdownBody>}</PathMessage>
+    : <MarkdownBody>{text}</MarkdownBody>}<CopyMessage text={text} /></>
+})
 
 type ReplyUpdates = { activity?: ReplyActivity; messages: Message[] }
 
@@ -210,9 +217,7 @@ function Conversation({ project, snapshot, sessionId, refresh, onTask, session, 
               {progress && <EditWorkspace.Provider value={edits.history.get(progress.owner)?.workspace ?? (progress.status === 'running' ? edits.live : undefined)}>
                 <ReplyLog activity={progress} />
               </EditWorkspace.Provider>}
-              {message.content && <>{message.role === 'user'
-                ? <PathMessage text={message.content}>{body => <MarkdownBody>{body}</MarkdownBody>}</PathMessage>
-                : <MarkdownBody>{message.content}</MarkdownBody>}<CopyMessage text={message.content} /></>}
+              {message.content && <SavedBody user={message.role === 'user'} text={message.content} />}
               {after && <EditWorkspace.Provider value={edits.history.get(after.owner)?.workspace ?? (after.live ? edits.live : undefined)}>
                 <SessionActivity entries={after.entries} live={after.live} />
               </EditWorkspace.Provider>}

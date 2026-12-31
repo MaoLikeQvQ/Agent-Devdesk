@@ -119,7 +119,7 @@ export class KnowledgeService {
         delivered: seq => this.learnDelivery(seq),
         extract: (text, signal) => this.model.extract(text, this.settings, signal),
         summarize: (topic, roles, taskId, signal) => this.summarize(topic, roles, taskId, signal),
-      }, config.workspaceMessage, this.reviews);
+      }, config.workspaceMessage, this.reviews, config.updates);
       this.reconcileLearnedStatements();
       this.pauseDue();
       this.learning.start();

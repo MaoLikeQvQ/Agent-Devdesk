@@ -33,9 +33,11 @@ if (Number(process.versions.node.split(".")[0]) !== 24) {
 }
 
 const node = realpathSync(process.execPath);
-const nodeLicense = process.env.AGENT_DEVDESK_NODE_LICENSE
-  ?? join(dirname(dirname(node)), "LICENSE");
-if (!existsSync(nodeLicense)) {
+// The bundled Node runtime keeps the distribution license beside the binary.
+const nodeLicense = process.env.AGENT_DEVDESK_NODE_LICENSE ?? [
+  join(dirname(node), "Node-LICENSE"), join(dirname(dirname(node)), "LICENSE"),
+].find(existsSync);
+if (!nodeLicense || !existsSync(nodeLicense)) {
   throw new Error("找不到 Node.js 许可证。请通过 AGENT_DEVDESK_NODE_LICENSE 指定当前 Node.js 发行版的 LICENSE 文件。");
 }
 

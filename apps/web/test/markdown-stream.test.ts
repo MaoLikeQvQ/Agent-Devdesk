@@ -1,6 +1,22 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { advanceMarkdown, nextVisibleText, type MarkdownStream } from '../src/shared/ui/markdown-stream'
+import { advanceMarkdown, nextVisibleText, plainParagraph, type MarkdownStream } from '../src/shared/ui/markdown-stream'
+
+test('only unambiguous streaming paragraphs bypass Markdown', () => {
+  assert.equal(plainParagraph('\r\n\r\n进度 123，正在生成。  '), '进度 123，正在生成。')
+  assert.equal(plainParagraph('Hello world'), 'Hello world')
+  for (const text of ['    code', 'a\nb', 'www.example.com', 'a@b.com', 'a &amp; b',
+    '# 标题', 'a *b*', 'a $x$', 'a `x`', 'a | b', '文字\n---', '[引用]', '<br>']) {
+    assert.equal(plainParagraph(text), undefined, text)
+  }
+})
+
+test('structural bursts do not generate artificial partial Markdown frames', () => {
+  for (const chunk of ['第一行\n第二行', '|检查|通过|', '```typescript', '~~~mermaid']) {
+    assert.equal(nextVisibleText('开头', '开头' + chunk, 5), '开头' + chunk)
+  }
+  assert.notEqual(nextVisibleText('开头', '开头继续生成普通文字', 5), '开头继续生成普通文字')
+})
 
 test('appending to the tail preserves prior Markdown blocks, truncation discards stale output', () => {
   const first = advanceMarkdown('## 进度\n\n正文')

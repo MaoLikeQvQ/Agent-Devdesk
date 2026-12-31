@@ -40,12 +40,19 @@ export function preserveReadingPosition(viewport: HTMLElement) {
     anchor = readingPosition(viewport)
   }
   const observer = new ResizeObserver(() => {
-    if (!viewport.clientWidth || viewport.clientWidth === width) return
+    if (!viewport.clientWidth) return
+    // 内容在上方展开或图片加载时，宽度不变也要保护阅读行。
+    // 用户滚动事件尚未送达时，不用旧锚点抵消这次滚动。
+    if (viewport.clientWidth === width && viewport.scrollTop !== top) {
+      onScroll()
+      return
+    }
     width = viewport.clientWidth
-    if (anchor) {
+    if (anchor && viewport.contains(anchor.range.startContainer)) {
       const rect = anchor.range.getBoundingClientRect()
       if (rect.height) {
-        viewport.scrollTop += rect.top - viewport.getBoundingClientRect().top - anchor.top
+        const shift = rect.top - viewport.getBoundingClientRect().top - anchor.top
+        if (Math.abs(shift) >= 1) viewport.scrollTop += shift
         top = viewport.scrollTop
         return
       }
@@ -53,6 +60,7 @@ export function preserveReadingPosition(viewport: HTMLElement) {
     anchor = readingPosition(viewport)
   })
   observer.observe(viewport)
+  if (viewport.firstElementChild) observer.observe(viewport.firstElementChild)
   viewport.addEventListener('scroll', onScroll)
   return () => {
     observer.disconnect()

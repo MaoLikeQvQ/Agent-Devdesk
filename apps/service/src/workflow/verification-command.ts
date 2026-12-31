@@ -17,6 +17,8 @@ export function checkRecovery(code: string) {
       return { code, nextStep: "核对提示中的浏览器步骤，修正定位、路径或断言参数，保留原验收目标。" };
     case "CHECK_TOOL_MISSING": case "SESSION_CHECK_PATH": case "PNPM_NOT_FOUND": case "CHECK_START_FAILED": case "VERIFY_DEPENDENCIES_FAILED":
       return { code, nextStep: "检查服务可用的命令路径和项目依赖，修复环境后再验收。" };
+    case "CHECK_ENTRY_MISSING":
+      return { code, nextStep: "先核对测试入口和脚本文件，补齐后单独验证失败步骤。" };
     case "TEST_FAILED":
       return { code, nextStep: "核对首个报错和退出码，修复对应步骤后再执行检查。" };
     case "BROWSER_FAILED":

@@ -2,6 +2,7 @@ import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import type { BrowserStep, Task } from "@agent-devdesk/contracts";
+import { checkEntries } from "./check-entrypoints.js";
 import { desktopPnpmBin } from "../engine/desktop-pnpm.js";
 import { previewUrl } from "../verification/browser-origin.js";
 import { commandPath, requireCommandPath } from "../workspace/command-environment.js";
@@ -54,6 +55,12 @@ export function verificationPreflight(task: Configuration, cwd: string, signal: 
     if (direct && process.platform !== "win32" && !executable(path, direct)) {
       issues.push({ kind, code: direct === "pnpm" ? "PNPM_NOT_FOUND" : "CHECK_TOOL_MISSING",
         blocking: true, message: label + "需要 " + direct + "，服务 PATH 中没有可执行文件。请核对本机工具安装和服务搜索路径。" });
+    }
+    if (direct && kind === "test") {
+      const entries = checkEntries(cwd, command.trim());
+      if (entries) issues.push({ kind, code: entries.nested ? "CHECK_STEP_MISSING" : "CHECK_ENTRY_MISSING",
+        blocking: !entries.nested, message: "未找到检查入口：" + entries.missing.join("、") +
+          (entries.nested ? "。请先核对是否由前置步骤生成。" : "。请先核对检查配置和文件。") });
     }
     if ((direct === "pnpm" || direct === "npm") && !issues.some(i => i.code === "CHECK_DEPENDENCIES") &&
         existsSync(join(cwd, "package.json")) && !existsSync(join(cwd, "node_modules")) &&

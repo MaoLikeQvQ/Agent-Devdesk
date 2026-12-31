@@ -17,6 +17,8 @@ export class ProjectRuntime {
   private readonly busy = new Set<string>()
   private closed = false
 
+  get hasActivity() { return this.busy.size > 0 || [...this.pools.values()].some(pool => pool.busy) }
+
   async use(key: string, file: string | undefined, signature: string, create: () => Promise<LiveActor>,
     run: (actor: LiveActor, reused: boolean) => Promise<string>) {
     if (this.closed || this.busy.has(key)) throw new Error('项目已卸载或该会话正在运行')
@@ -62,6 +64,8 @@ export class ProjectRuntime {
 
 export class ProjectRuntimeManager {
   private readonly projects = new Map<string, ProjectRuntime>()
+
+  get hasActivity() { return [...this.projects.values()].some(project => project.hasActivity) }
 
   get(projectId: string) {
     let project = this.projects.get(projectId)

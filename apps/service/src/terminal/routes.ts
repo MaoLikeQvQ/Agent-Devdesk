@@ -151,6 +151,7 @@ export function registerTerminalRoutes(
   });
 
   return {
+    get hasActivity() { return pending.size > 0 || live.size > 0; },
     assertIdle(projectId: string) {
       if ([...pending.values()].includes(projectId) || [...live.values()].some(row => row.session.scope.projectId === projectId))
         throw new AppError(409, "PROJECT_BUSY", "请先关闭该项目的终端标签页");

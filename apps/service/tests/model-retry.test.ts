@@ -2,6 +2,32 @@ import { describe, expect, it, vi } from "vitest";
 import { modelRetryFetch } from "../src/engine/model-retry.js";
 
 describe("model request retry transport", () => {
+  it.each([200, 503])("discards a late %i even if transport ignores cancellation", async status => {
+    vi.useFakeTimers();
+    try {
+      const cancel = vi.fn();
+      const fetcher = vi.fn<typeof fetch>(async () => {
+        await vi.advanceTimersByTimeAsync(51);
+        return new Response(new ReadableStream({ cancel }), { status });
+      });
+      const availability = vi.fn();
+      await expect(modelRetryFetch(availability, fetcher, 50)("http://localhost"))
+        .rejects.toMatchObject({ name: "TimeoutError" });
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(fetcher).toHaveBeenCalledOnce();
+      expect(availability).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("does not prepare a request already cancelled by the caller", async () => {
+    const prepare = vi.fn();
+    const fetcher = vi.fn<typeof fetch>();
+    const send = modelRetryFetch(undefined, fetcher, 50, undefined, prepare);
+    await expect(send("http://localhost", { signal: AbortSignal.abort() })).rejects.toMatchObject({ name: "AbortError" });
+    expect(prepare).not.toHaveBeenCalled();
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
   it("retries only the failed request serially and reports one wait and recovery", async () => {
     vi.useFakeTimers();
     try {

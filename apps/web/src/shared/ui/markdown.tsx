@@ -2,7 +2,7 @@ import type { Root } from 'hast'
 import { useReducedMotion } from 'motion/react'
 import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import Markdown, { type Components } from 'react-markdown'
-import { advanceMarkdown, markdownPlugins, nextVisibleText, type MarkdownStream } from './markdown-stream'
+import { advanceMarkdown, markdownPlugins, nextVisibleText, plainParagraph, type MarkdownStream } from './markdown-stream'
 import { markdownComponents } from './markdown-rich'
 
 // 只对新增的正文淡入，避免重新播放整段动画，或把代码、表格拆成大量字符节点。
@@ -30,6 +30,12 @@ const streamingComponents: Components = {
 }
 
 const Block = memo(function Block({ text, active, fade }: { text: string; active?: boolean; fade?: number }) {
+  const plain = active && plainParagraph(text)
+  if (plain) {
+    const offset = fade === undefined ? plain.length : Math.max(0, fade - text.indexOf(plain))
+    return <p>{plain.slice(0, offset)}{offset < plain.length &&
+      <span key={fade} className="markdown-arrival">{plain.slice(offset)}</span>}</p>
+  }
   return <Markdown remarkPlugins={markdownPlugins} rehypePlugins={fade === undefined ? [] : [fadeSuffix(fade)]}
     components={active ? streamingComponents : markdownComponents}>{text}</Markdown>
 })

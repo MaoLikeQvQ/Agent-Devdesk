@@ -1,3 +1,4 @@
+import { ToolContext } from './tool-context.js';
 import { requestLogFetch } from "../privacy/request-log-fetch.js";
 import { protectModelPayload } from "../privacy/credentials.js";
 import { compactSession, recentBudget } from './session-context.js';
@@ -74,7 +75,7 @@ export type AgentInput = {
   workerShell?: boolean;
   workspaceWorker?: boolean;
   sharedTask?: SharedTask;
-  assertWritable?: () => void;
+  assertWritable?: (path?: string, directory?: boolean) => void;
   delegateWorkers?: (workers: unknown, background?: boolean) => Promise<unknown>;
   onSteerReady?: (steer: (context: AgentContext) => Promise<void>) => void;
   leadTools?: {
@@ -322,7 +323,7 @@ export type LiveActor = {
   session: Awaited<ReturnType<typeof createAgentSession>>['session'];
   sessionManager: SessionManager;
   resourceLoader: DefaultResourceLoader;
-  active: { summaryLimited: boolean; input: AgentInput; signal: AbortSignal; tools: Map<string, ToolDefinition> };
+  active: { output?: ToolContext; summaryLimited: boolean; input: AgentInput; signal: AbortSignal; tools: Map<string, ToolDefinition> };
   recordUsage: (entry: SessionEntry | undefined) => void;
 };
 
@@ -393,7 +394,7 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
           return { content: [{ type: "text" as const, text: "已提交范围，等待用户确认。简短回复即可。" }], details: {} };
         },
       }] : askUser ? [{
-        name: "ask_user", label: "向用户提问",
+        name: "ask_user", label: "向用户提问", executionMode: "sequential",
         description: input.sharedTask
           ? "只有业务取舍、必要资料或超出原范围的授权必须由用户决定时才提问。检查超时、预览故障或工具报错请先自主诊断；文字答复不会改变工具权限。"
           : "只在必须由用户澄清或作出决定才能继续时提问。收到答复后继续当前角色工作。",
@@ -436,7 +437,7 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
     });
     if (lead || workerScope) {
       customTools.push({
-        name: "read_scope", label: "读取任务范围", executionMode: "sequential",
+        name: "read_scope", label: "读取任务范围", executionMode: input.sharedTask ? "parallel" : "sequential",
         description: "读取当前任务范围和验收条件，核对交付目标。",
         parameters: Type.Object({}, { additionalProperties: false }),
         execute: async () => {
@@ -467,7 +468,7 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
         },
       });
     }
-    const writer = input.sharedTask && sharedWriter(input.sharedTask, cwd, signal);
+    const writer = input.sharedTask && sharedWriter(input.sharedTask, cwd, signal, input.assertWritable);
     if (input.writePaths || writer) customTools.push(...scopedFileTools(cwd, input.writePaths ?? ['.'], skillRoots, signal, writer)
       .filter(tool => tools.includes(tool.name)));
     if (delegate) customTools.push({
@@ -496,9 +497,14 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
       customTools.push(tool);
     }
     tools.push(...(capabilities?.names ?? []));
+    const output = input.sharedTask && (delegate || workerScope) ? new ToolContext() : undefined;
+    if (output) {
+      tools.push(output.tool.name);
+      customTools.push(output.tool);
+    }
     const bindings = new Map(customTools.map(tool => [tool.name, tool]));
     const create = async () => {
-      const active = { input, signal, tools: bindings, summaryLimited: false };
+      const active = { input, signal, tools: bindings, output, summaryLimited: false };
       const { model: base, modelRuntime } = await createModelRuntime(input.model, signal, input.thinkingLevel);
       // Main 与 TaskLead 保留扩展思考强度映射，Worker 使用模型原生支持的档位。
       const model = input.role === 'worker' ? base : {
@@ -543,6 +549,7 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
         agentsFilesOverride: () => ({ agentsFiles }),
         extensionFactories: [...(capabilities?.factories ?? []), {
           name: 'agent-devdesk-context', hidden: true, factory: pi => {
+            pi.on('context', event => active.output?.project(event));
             if (protect) pi.on('message_start', ({ message }) => {
               if (message.role === 'user' || message.role === 'toolResult') {
                 compacted = false;
@@ -628,6 +635,9 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
         thinkingLevel: input.thinkingLevel ?? 'off',
         customTools: [...(capabilities?.tools ?? []), ...customTools.map((tool): ToolDefinition => ({
           ...tool,
+          // Pi serializes the whole batch if any member requires ordering.
+          executionMode: input.sharedTask && (tool.name === 'write' || tool.name === 'edit')
+            ? 'sequential' : tool.executionMode,
           execute: (...args) => {
             active.signal.throwIfAborted();
             return active.tools.get(tool.name)!.execute(...args);
@@ -712,7 +722,7 @@ export async function runAgent(input: AgentInput, signal: AbortSignal, emit: Emi
     };
     const run = async (actor: LiveActor, reused: boolean) => {
       const { session, sessionManager, resourceLoader, recordUsage } = actor;
-      Object.assign(actor.active, { input, signal, tools: bindings, summaryLimited: false });
+      Object.assign(actor.active, { input, signal, tools: bindings, output, summaryLimited: false });
       if (actor.file) input.onSessionFile?.(actor.file);
       let aborting: Promise<void> | undefined;
       const abort = () => { aborting ??= session.abort(); };

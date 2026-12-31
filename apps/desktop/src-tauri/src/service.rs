@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::VecDeque,
     env, fs,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{mpsc, Arc, Condvar, Mutex},
@@ -28,7 +28,7 @@ struct Ready {
 }
 
 pub struct ServicePaths {
-    data: PathBuf,
+    pub data: PathBuf,
     resources: Option<PathBuf>,
 }
 
@@ -57,14 +57,55 @@ impl ServicePaths {
 
 type ServiceStatus = (Mutex<Option<Result<Connection, String>>>, Condvar);
 
-pub struct Service {
-    status: Arc<ServiceStatus>,
-    stop: mpsc::Sender<()>,
-    supervisor: Mutex<Option<JoinHandle<()>>>,
+pub struct Service(Mutex<Managed>);
+
+type StopResult = Result<(), &'static str>;
+enum Request {
+    Quit,
+    Update(mpsc::Sender<StopResult>),
 }
 
 impl Service {
     pub fn start(paths: Result<ServicePaths, String>) -> Self {
+        Self(Mutex::new(Managed::start(paths)))
+    }
+
+    pub fn connection(&self) -> Result<Connection, String> {
+        let status = self.0.lock().unwrap().status.clone();
+        let response = status.1.wait_timeout_while(status.0.lock().unwrap(), STARTUP_TIMEOUT, |s| s.is_none()).unwrap().0;
+        response.clone().unwrap_or_else(|| Err("等待本地服务启动超时".into()))
+    }
+
+    pub fn stop(&self) {
+        self.0.lock().unwrap().stop();
+    }
+
+    pub fn stop_for_update(&self) -> StopResult {
+        let managed = self.0.lock().unwrap();
+        let (tx, rx) = mpsc::channel();
+        managed.stop.send(Request::Update(tx)).map_err(|_| "unknown")?;
+        rx.recv_timeout(Duration::from_secs(22)).map_err(|_| "stop")??;
+        managed.stop(); // join only after the supervisor observed clean exit and an empty process group
+        Ok(())
+    }
+
+    pub fn recover(&self, app: &AppHandle) {
+        let mut managed = self.0.lock().unwrap();
+        if managed.supervisor.lock().unwrap().is_none() {
+            *managed = Managed::start(ServicePaths::from_app(app));
+            if let Some(window) = app.get_webview_window("main") { let _ = window.reload(); }
+        }
+    }
+}
+
+struct Managed {
+    status: Arc<ServiceStatus>,
+    stop: mpsc::Sender<Request>,
+    supervisor: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Managed {
+    fn start(paths: Result<ServicePaths, String>) -> Self {
         let status = Arc::new((Mutex::new(None), Condvar::new()));
         let (stop, stop_requests) = mpsc::channel();
         let worker_status = status.clone();
@@ -81,23 +122,9 @@ impl Service {
         }
     }
 
-    pub fn connection(&self) -> Result<Connection, String> {
-        let response = self
-            .status
-            .1
-            .wait_timeout_while(self.status.0.lock().unwrap(), STARTUP_TIMEOUT, |state| {
-                state.is_none()
-            })
-            .unwrap()
-            .0;
-        response
-            .clone()
-            .unwrap_or_else(|| Err("等待本地服务启动超时".to_owned()))
-    }
-
-    pub fn stop(&self) {
+    fn stop(&self) {
         if let Some(supervisor) = self.supervisor.lock().unwrap().take() {
-            let _ = self.stop.send(());
+            let _ = self.stop.send(Request::Quit);
             let _ = supervisor.join();
         }
     }
@@ -126,7 +153,7 @@ fn packaged_service_entry(runtime: &Path, data: &Path) -> Result<PathBuf, String
 fn supervise(
     paths: ServicePaths,
     status: &ServiceStatus,
-    stop: mpsc::Receiver<()>,
+    stop: mpsc::Receiver<Request>,
 ) -> Result<(), String> {
     let mut data_directory = fs::DirBuilder::new();
     data_directory.recursive(true);
@@ -207,10 +234,13 @@ fn supervise(
         }
     });
     let (reports, readiness) = mpsc::channel();
+    let (responses, control) = mpsc::channel::<Reply>();
     thread::spawn(move || {
         let mut published = false;
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            if !published {
+            if published {
+                if let Ok(reply) = serde_json::from_str::<Reply>(&line) { let _ = responses.send(reply); }
+            } else {
                 if let Ok(Ready { ready: true, port }) = serde_json::from_str(&line) {
                     if port != 0 {
                         let _ = reports.send(port);
@@ -221,7 +251,7 @@ fn supervise(
         }
     });
 
-    let result = await_exit(&mut child, status, &stop, &readiness, &stderr_tail, token);
+    let result = await_exit(&mut child, status, &stop, &readiness, &control, &stderr_tail, token);
     terminate(&mut child);
     result
 }
@@ -229,8 +259,9 @@ fn supervise(
 fn await_exit(
     child: &mut Child,
     status: &ServiceStatus,
-    stop: &mpsc::Receiver<()>,
+    stop: &mpsc::Receiver<Request>,
     readiness: &mpsc::Receiver<u16>,
+    control: &mpsc::Receiver<Reply>,
     stderr_tail: &Arc<Mutex<VecDeque<String>>>,
     token: String,
 ) -> Result<(), String> {
@@ -266,13 +297,55 @@ fn await_exit(
                 return Err("本地服务启动超时".to_owned());
             }
         }
-        if !matches!(
-            stop.recv_timeout(POLL_INTERVAL),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        ) {
-            return Ok(());
+        match stop.recv_timeout(POLL_INTERVAL) {
+            Ok(Request::Update(reply)) => {
+                let result = if token.is_none() { graceful_stop(child, control) } else { Err("unknown") };
+                let _ = reply.send(result);
+                if result.is_ok() { return Ok(()); }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => (),
+            _ => return Ok(()),
         }
     }
+}
+
+#[derive(Deserialize)]
+struct Reply { update: String, status: String }
+
+fn graceful_stop(child: &mut Child, control: &mpsc::Receiver<Reply>) -> StopResult {
+    let mut nonce = [0u8; 16];
+    getrandom::fill(&mut nonce).map_err(|_| "unknown")?;
+    let id = format!("{:032x}", u128::from_ne_bytes(nonce));
+    let input = child.stdin.as_mut().ok_or("unknown")?;
+    let mut request = |verb: &str| -> Result<String, &'static str> {
+        writeln!(input, "{}", serde_json::json!({"update":verb,"id":id})).map_err(|_| "unknown")?;
+        let until = Instant::now() + Duration::from_secs(4);
+        loop {
+            let answer = control.recv_timeout(until.saturating_duration_since(Instant::now())).map_err(|_| "unknown")?;
+            if answer.update == id { return Ok(answer.status); }
+        }
+    };
+    for (verb, expected) in [("freeze", "idle"), ("stop", "stopping")] {
+        let response = request(verb);
+        if response.as_deref() != Ok(expected) {
+            let _ = writeln!(input, "{}", serde_json::json!({"update":"resume","id":id}));
+            return Err(if response.as_deref() == Ok("busy") { "busy" } else { "unknown" });
+        }
+    }
+    let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
+    while Instant::now() < deadline {
+        if let Some(exit) = child.try_wait().map_err(|_| "stop")? {
+            if !exit.success() { return Err("stop"); }
+            #[cfg(unix)]
+            if unsafe { libc::kill(-(child.id() as i32), 0) } == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH) {
+                thread::sleep(POLL_INTERVAL);
+                continue;
+            }
+            return Ok(());
+        }
+        thread::sleep(POLL_INTERVAL);
+    }
+    Err("stop")
 }
 
 fn terminate(child: &mut Child) {

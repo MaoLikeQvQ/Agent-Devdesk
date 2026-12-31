@@ -73,6 +73,21 @@ export class Store {
     return (rows as Entry[]).map(row => JSON.parse(row.body) as T);
   }
 
+  get hasUpdateActivity() {
+    // A queued chat left on disk after an error requires explicit resumption;
+    // automatic hand-off keeps its discussion job until the next one is installed.
+    if (this.localCommands.hasActivity) return true;
+    for (const task of this.tasks()) {
+      if (activeStates.has(task.status)) return true;
+      if (!["draft", "review", "ready", "delivered", "failed", "interrupted"].includes(task.status))
+        throw new Error("无法确认任务状态");
+    }
+    const run = this.db.prepare(`SELECT json_extract(body,'$.status') FROM records WHERE kind='run'
+      AND coalesce(json_extract(body,'$.status'),'') NOT IN ('completed','blocked','failed','interrupted') LIMIT 1`).pluck().get();
+    if (run !== undefined && run !== "running") throw new Error("无法确认 Agent 状态");
+    return run === "running";
+  }
+
   async importModelUsage(data: string, signal: AbortSignal) {
     if (this.get<boolean>("settings", "usage_history_imported")) return;
     await this.usage.restoreFromSessions(join(data, "sessions"), signal);

@@ -4,6 +4,7 @@ fn main() {
             "connection",
             "pick_directory",
             "dropped_directories",
+            "update_status", "update_preferences", "update_check", "update_download", "update_install",
         ]),
     ))
     .expect("failed to build the Tauri application");

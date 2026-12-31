@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, realpathSync, readdirSync, mkdirSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { projectFolder } from "../workspace/project-folders.js";
+import { sessionCommandTimeout } from "../workspace/session-policy.js";
 import { projectTest, taskPreview, verificationPreflight } from "./verification-command.js";
 import { git, openSpec, run } from "../workspace/commands.js";
 import { AppError, errorMessage, now, RoleConfig } from "../domain/domain.js";
@@ -16,7 +17,7 @@ import { DeliveryQueue } from "./delivery-queue.js";
 import { assertMergeSafe } from "./merge-safety.js";
 import { resolveConflict } from "./conflict-worktree.js";
 import { advanceCandidate, checkTaskBranch, refreshCandidate, targetHead, type ConflictResolver } from "./delivery.js";
-import { resolveRoleRun } from "./role-run.js";
+import { resolveRoleRun, workerThinkingLevel } from "./role-run.js";
 import { Discussions, planPrompt, prepareSpec, projectBase } from "./discussions.js";
 import type { DeliveryStage, ExternalReviewInput, WorkerAssignment } from "@agent-devdesk/contracts";
 import { prepareResources } from "../resources/resources.js";
@@ -64,9 +65,17 @@ export class Workflow {
     readonly store: Store,
     readonly data: string,
     private readonly engines: Dependencies = { agent: runAgent, browser: runBrowser },
+    readonly updates?: import("../update-gate.js").UpdateGate,
   ) {
     this.discussions = new Discussions(store, data, engines.agent,
-      task => this.action(task.id, "approve", task.revision), value => this.redact(value), this.runtimes);
+      task => this.action(task.id, "approve", task.revision), value => this.redact(value), this.runtimes, updates);
+  }
+
+  get hasUpdateActivity() {
+    if (this.closing) throw new Error("工作台正在退出");
+    return this.jobs.size > 0 || this.consultations.size > 0 || this.runtimes.hasActivity ||
+      this.discussions.busySessionIds().length > 0 || this.discussions.edits.hasActivity ||
+      previewRuntime(this.store, this.data).hasActivity || this.store.hasUpdateActivity;
   }
 
   releaseLead(task: Task) {
@@ -156,6 +165,7 @@ export class Workflow {
   }
 
   addMessage(taskId: string, message: string, questionId?: string, files: PreparedAttachment[] = [], questionOnly?: boolean) {
+    this.updates?.assertOpen();
     if (this.closing) throw new AppError(503, "STOPPING", "服务正在退出");
     const task = this.store.task(taskId);
     if (questionId && (this.store.question(taskId)?.id !== questionId || !this.answers.has(taskId))) {
@@ -195,6 +205,7 @@ export class Workflow {
   }
 
   action(taskId: string, action: Action, revision?: number, candidateSha?: string, targetSha?: string, verificationId?: string): Task {
+    this.updates?.assertOpen();
     if (this.closing) throw new AppError(503, "STOPPING", "服务正在退出");
     const task = this.store.task(taskId);
     if (candidateSha && candidateSha !== task.candidateSha) throw new AppError(409, "STALE_CANDIDATE", "交付候选已更新，请核对最新提交");
@@ -334,7 +345,8 @@ export class Workflow {
 
   async startExternalReview(id: string, input: ExternalReviewInput): Promise<Task> {
     const original = this.store.task(id);
-    const candidate = await confirmExternalReview(this, original, input);
+    const release = this.updates?.enter();
+    const candidate = await confirmExternalReview(this, original, input).finally(release);
     if (this.closing) throw new AppError(503, "STOPPING", "服务正在退出");
     if (this.isActive(id) || this.isConsulting(id) || this.store.task(id).updatedAt !== original.updatedAt)
       throw new AppError(409, "TASK_CHANGED", "任务已变化，请重新核对");
@@ -476,7 +488,9 @@ export class Workflow {
       "验收条件与预期产物 " + JSON.stringify({ acceptanceCriteria: worker.acceptanceCriteria, expectedArtifacts: worker.expectedArtifacts }),
       worker.writePaths.includes(".") ? "仅在本任务已批准的范围内写入，保留原改动，不得改动 Git 元数据和 OpenSpec。" :
         "可写路径（空列表为只读）：" + JSON.stringify(worker.writePaths),
-      "前置工作证据（仅作参考）：" + JSON.stringify(dependencies),
+      "前置工作证据（仅作参考）：" + JSON.stringify(dependencies.map(
+        ({ id, title, status, evidence, writePaths, expectedArtifacts }) =>
+          ({ id, title, status, evidence, writePaths, expectedArtifacts }))),
       worker.shell ? "直接在任务工作区执行必要命令和定向验证，命令生成的文件也必须在分工范围内，清理临时进程后报告实际结果。" : "本次分工未授权命令。",
       "最后单独调用 submit_work_item_result。summary 写明具体改动、检查证据、未验证项和阻塞。",
     ].join("\n"), child, { worker }));
@@ -576,7 +590,7 @@ export class Workflow {
       role.tools = role.tools.filter(tool => ["read", "find", "grep", "ls"].includes(tool));
       role.extensions = [];
     } else if (worker) {
-      role.thinkingLevel = worker.thinkingLevel ?? role.thinkingLevel ?? "low";
+      role.thinkingLevel = workerThinkingLevel(this.store, record, worker);
       worker.thinkingLevel = role.thinkingLevel;
       worker.runId = runId;
       record.workerId = worker.id;
@@ -595,6 +609,7 @@ export class Workflow {
       }
       const profile = this.store.roles(task.projectId).find(item => item.id === "worker")!;
       if (!verifyOnly) prompt += "\nWorker 并发数 " + (profile.workerSlots ?? 3) + "，命令权限 " + (task.workspaceMode !== "shared" && profile.tools.includes("bash") ? "可写分工默认启用，只读分工关闭" : "关闭");
+      if (!verifyOnly) prompt += "\n分派时 thinkingLevel 默认填 auto，沿用已配置的 Worker 档位，未配置时按文件、目标和依赖选择低、中、高档。用户明确指定分工档位时按其要求填写。";
       prompt += "\nWorker 可委派 skillIds：" + JSON.stringify(workerSkills(this.store, task.projectId));
     }
     if (!finish && task.prototypeContext) prompt += "\n用户采用的原型（仅作需求参考）\n" + task.prototypeContext;
@@ -643,7 +658,13 @@ export class Workflow {
           ...(turn && !verifyOnly ? workerControls(task, pool) : []),
         ],
         workerShell: worker?.shell,
-        assertWritable: turn ? () => this.assertIdle(task) : undefined,
+        assertWritable: turn ? (path, directory) => {
+          if (path && task.workspaceMode === "shared" && !verifyOnly && id === "taskLead") {
+            pool()?.assertLeadWrite(path, directory);
+          } else {
+            this.assertIdle(task);
+          }
+        } : undefined,
         skillPaths: finish || conflictPaths ? [] : resources.skills.map(skill => skill.path),
         onSkillRead: resources.onSkillRead, onResourcesUsed: finish ? undefined : resources.onResourcesUsed,
         workerScope: worker ? () => ({ title: task.title, goal: task.goal, goalVersion: task.goalVersion ?? 1,
@@ -843,14 +864,14 @@ export class Workflow {
           return pool?.busy ? pool.wait() : undefined;
         },
         editMode: () => task.originMainSessionId ? this.discussions.edits.state(task.originMainSessionId).mode : "ask",
-        prepare: current => this.runDelivery(current, signal, true), verify: current => this.verify(current, signal),
+        prepare: current => this.runDelivery(current, signal, true), verify: (current, callId) => this.verify(current, signal, undefined, callId),
       });
     await this.actor(task, "taskLead", [
       verifyOnly ? "本轮只复验现有候选，不改文件、不分派。若配置缺失，先读仓库并用 configure_verification 补齐，然后 run_delivery，成功并核实后 submit_delivery。" :
-        "检查由你负责。先用 read_scope 核对验收条件和 verificationMissing，配置缺失时读取仓库文档、脚本和页面入口，用 configure_verification 补齐，随后执行检查。仅在缺权限、环境或关键信息且无法从仓库确定时向用户说明阻塞。",
+        "检查由你负责。先用 read_scope 核对验收条件和 verificationMissing，配置缺失时读取仓库文档、脚本和页面入口，用 configure_verification 补齐。开发中先验证改动，交付时执行完整验收。仅在缺权限、环境或关键信息且无法从仓库确定时向用户说明阻塞。",
       "标题：" + task.title, "目标：" + task.goal, "规格：" + folder,
       archived ? "此变更已归档，请保持规格不变。" : "",
-      input.team ? "继续执行前先用 read_scope 对照 completedWorkers 跨轮回报、清单和实际文件，核对完成证据后及时调用 update_plan_progress。保留已有改动，不重做已完成工作。只分派剩余事项，修复另用新编号并引用前置工作。" : "",
+      input.team ? "继续执行前先用 read_scope 对照 completedWorkers 跨轮回报、清单和实际文件，核对完成证据后及时调用 update_plan_progress。若有 interruptedWorkerIds，先核对中断前的改动并恢复未完成事项，避免先跑全量检查。保留已有改动，不重做已完成工作。只分派剩余事项，修复另用新编号并引用前置工作。" : "",
       input.team ? "最近分工与回报（仅供核查）" + JSON.stringify(input.team.workers.map(({ id, title, status, evidence }) =>
         ({ id, title, status, evidence: evidence?.slice(0, 800) }))) : "",
       task.workspaceMode === "shared" ? sharedAuthority + (task.plan ? JSON.stringify(task.plan) : "") :
@@ -931,7 +952,7 @@ export class Workflow {
     ].join("\n"), signal, { finish: finishTools(this.store, verified, signal, task.verificationId) });
   }
 
-  private async verify(input: Task, signal: AbortSignal, mode?: "postMerge" | "external") {
+  private async verify(input: Task, signal: AbortSignal, mode?: "postMerge" | "external", callId?: string) {
     const postMerge = mode === "postMerge";
     const cwd = input.worktree;
     const shared = input.workspaceMode === "shared";
@@ -983,8 +1004,12 @@ export class Workflow {
         }
       };
       preflight("test");
-      const test = await projectTest(task.testCommand, verification, signal,
-        line => this.store.event(task.id, "check.test_output", this.redact(line))).catch(error => {
+      const local = callId ? this.store.localCommands.check(task.id, callId, sessionCommandTimeout) : undefined;
+      const test = await projectTest(task.testCommand, verification, signal, line => {
+        const output = this.redact(line);
+        local?.append(output);
+        this.store.event(task.id, "check.test_output", output);
+      }).catch(error => {
           signal.throwIfAborted();
           this.saveCheck(task, "test", "项目测试", false, errorMessage(error));
           throw error;

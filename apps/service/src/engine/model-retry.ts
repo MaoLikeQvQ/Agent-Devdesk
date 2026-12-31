@@ -10,8 +10,9 @@ export function modelRetryFetch(onAvailability?: (state: ModelAvailability) => v
     // Buffer the SDK's JSON payload once. Repeated Request.clone() tees a stream;
     // early server responses can cancel that stream and make later clones unusable.
     const request = new Request(input, init);
-    onRequest?.(request.headers);
     const signal = request.signal;
+    signal.throwIfAborted();
+    onRequest?.(request.headers);
     const body = request.body ? await request.arrayBuffer() : undefined;
     let attempt = 0;
     for (;;) {
@@ -21,9 +22,9 @@ export function modelRetryFetch(onAvailability?: (state: ModelAvailability) => v
       // request deadline independently to each network attempt instead.
       const timeout = new AbortController();
       const timer = setTimeout(() => timeout.abort(new DOMException("Request timed out", "TimeoutError")), timeoutMs);
+      const attemptSignal = AbortSignal.any([signal, timeout.signal]);
       let response: Response;
       try {
-        const attemptSignal = AbortSignal.any([signal, timeout.signal]);
         response = await fetcher(new Request(request.url, {
           method: request.method, headers: request.headers, body: body?.slice(0),
           redirect: request.redirect, signal: attemptSignal,
@@ -31,9 +32,9 @@ export function modelRetryFetch(onAvailability?: (state: ModelAvailability) => v
       } finally {
         clearTimeout(timer);
       }
-      if (signal.aborted) {
+      if (attemptSignal.aborted) {
         void response.body?.cancel().catch(() => {});
-        signal.throwIfAborted();
+        attemptSignal.throwIfAborted();
       }
       if (response.status !== 503) {
         if (response.ok) onProgress?.("response_headers");

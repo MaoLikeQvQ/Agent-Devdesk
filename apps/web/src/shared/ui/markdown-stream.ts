@@ -50,6 +50,15 @@ export function advanceMarkdown(source: string, previous?: MarkdownStream): Mark
   }
 }
 
+// 只放行不会触发 Markdown、GFM 自动链接或实体转换的单行正文。
+// 分块后的尾部可能带有前一段留下的换行。
+export function plainParagraph(text: string) {
+  const body = text.replace(/^(?:\r?\n)+/, '')
+  if (/^[\p{L}\p{N}，。！？、：；“”（）《》][\p{L}\p{N}\p{M} ，。！？、：；“”（）《》]*$/u.test(body)) {
+    return body.trimEnd()
+  }
+}
+
 // 大快照、重试和正常的小增量直接显示。仅将短时突发内容摊到几帧，
 // 即使持续积压也在截止时间追上最新文本，不能按固定打字速度拖延回答。
 export function nextVisibleText(shown: string, target: string, framesLeft: number) {
@@ -57,6 +66,8 @@ export function nextVisibleText(shown: string, target: string, framesLeft: numbe
   if (pending <= 4 || pending > 256 || framesLeft <= 1 || !target.startsWith(shown)) return target
   const count = Math.max(4, Math.ceil(pending / framesLeft))
   const rest = target.slice(shown.length)
+  // 不人为拆开表格行、围栏或多行增量，避免为中间状态重复解析整块。
+  if (/[\r\n|`~]/.test(rest)) return target
   for (const part of graphemes.segment(rest)) {
     const end = part.index + part.segment.length
     if (end >= count) return shown + rest.slice(0, end)

@@ -8,7 +8,7 @@ import type { LocalCommands } from "../local-commands.js";
 import { current, graph, live, passed, ready, snapshot, type Attempt, type Plan, type Step } from "./check-graph.js";
 import { checkInputs, commands, workspaceIdentity } from "./check-inputs.js";
 import { executeCheck, processState, savedReceipt, type ProcessReceipt } from "./check-process.js";
-import { CheckStore, conflict } from "./check-store.js";
+import { CheckStore, conflict, hasOutstandingChecks } from "./check-store.js";
 import { digest } from "./files.js";
 import { needsCommandApproval, sessionCommand, sessionCommandTimeout } from "./session-policy.js";
 import { checkout, WorkspaceWrites } from "./shared-workspace.js";
@@ -39,7 +39,10 @@ export class CheckPlans {
   private running = new Map<string, AbortController>();
   private tracking = new Map<string, NodeJS.Timeout>();
   private closed = false;
-  constructor(db: Database.Database, private local: LocalCommands, private access: (session: string) => Scope) {
+  get hasActivity() { return this.running.size > 0 || hasOutstandingChecks(this.store.db, this.local); }
+
+  constructor(db: Database.Database, private local: LocalCommands, private access: (session: string) => Scope,
+    private readonly updates?: import("../update-gate.js").UpdateGate) {
     this.store = new CheckStore(db);
     for (const id of this.store.unfinished()) {
       const plan = this.store.change(id, p => {
@@ -62,6 +65,7 @@ export class CheckPlans {
 
   // Invoked only by the real user-message transaction or its active Main tool.
   accept(session: string, messageId: string, input: unknown) {
+    this.updates?.assertOpen();
     const steps = graph(input);
     const { root, project } = this.authorized(session);
     const previous = this.store.find(project!, session, messageId);
@@ -75,7 +79,7 @@ export class CheckPlans {
         skip: plain && sessionCommand(commands[step.kind], "smart").git ? "notGit" : undefined })) };
     this.store.insert(plan);
     // Let the outer user-message transaction commit before any dispatch.
-    queueMicrotask(() => this.schedule(plan.id));
+    this.enqueue(plan.id);
     return plan.id;
   }
 
@@ -141,6 +145,7 @@ export class CheckPlans {
 
   control(session: string, action: CheckControl) {
     const { planId, operationId, version, step, action: verb } = action;
+    if (verb === "approve" || verb === "retry" || verb === "resume") this.updates?.assertOpen();
     let run = false, approved: Plan["approval"], cancel = false;
     const updated = this.store.change(planId, p => {
       const scope = this.access(session);
@@ -200,8 +205,18 @@ export class CheckPlans {
     });
   }
 
+  private enqueue(id: string) {
+    // Reserve before yielding, including the gap between dependent steps.
+    const release = this.updates?.enter();
+    queueMicrotask(() => {
+      try { this.schedule(id); } finally { release?.(); }
+    });
+  }
+
   private schedule(id: string, approval?: Plan["approval"]) {
-    if (this.closed || this.running.has(id)) return;
+    if (this.closed || this.updates?.frozen || this.running.has(id)) return;
+    // Input collection awaits filesystem and Git before a process is recorded.
+    const release = this.updates?.enter();
     void this.dispatch(id, approval).catch(error => {
       if (this.closed || !this.store.db.open) return;
       try {
@@ -211,7 +226,7 @@ export class CheckPlans {
             error instanceof AppError && error.code === "WORKSPACE_BUSY" ? "busy" : "workspace");
         });
       } catch { /* Storage failure: never continue on the strength of memory. */ }
-    });
+    }).finally(release);
   }
 
   private async dispatch(id: string, approval?: Plan["approval"]) {
@@ -238,7 +253,7 @@ export class CheckPlans {
         const input = proof(plan, step, inputs);
         if (!input) {
           step.blocked = "evidence"; delete plan.retry;
-          if (candidates.length > 1) queueMicrotask(() => this.schedule(id));
+          if (candidates.length > 1) this.enqueue(id);
           return;
         }
         const command = commands[step.kind];
@@ -289,7 +304,7 @@ export class CheckPlans {
         if (a.validity === "unknown") delete a.input;
         if (!after && plan.intent === "active") suspend(plan, "permission");
       });
-      if (next.intent === "active" && next.steps.some(s => !s.skip && !current(s) && ready(next, s))) queueMicrotask(() => this.schedule(id));
+      if (next.intent === "active" && next.steps.some(s => !s.skip && !current(s) && ready(next, s))) this.enqueue(id);
     } catch (error) {
       if (launch && !this.closed) this.reconcile(id);
       throw error;

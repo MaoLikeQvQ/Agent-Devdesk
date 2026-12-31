@@ -26,7 +26,8 @@ const single = z.strictObject({
   name: z.string().trim().min(1).max(80),
   objective: z.string().trim().min(1).max(500).regex(/^[^\r\n]+$/),
   assignment: z.string().max(30_000).refine(value => !!value.trim()),
-  thinkingLevel: RoleConfig.shape.thinkingLevel.unwrap(),
+  thinkingLevel: z.enum(["auto", ...RoleConfig.shape.thinkingLevel.unwrap().options])
+    .describe("默认填 auto，在 Worker 启动时按角色设置和分工选择档位。用户明确指定时填对应档位。"),
   skillIds: legacyWorker.shape.skillIds,
 });
 const item = single.extend({
@@ -56,13 +57,14 @@ function parseAssignments(input: unknown) {
     return result.data;
   }
   const { workItems: items } = prepareDelegation(input);
-  return items.map(({ id, name, objective, assignment, dependencies, ownedPaths, ...rest }) => ({
+  return items.map(({ id, name, objective, assignment, dependencies, ownedPaths, thinkingLevel, ...rest }) => ({
+    thinkingLevel: thinkingLevel === "auto" ? undefined : thinkingLevel,
     ...rest, id, title: name, goal: objective, assignment, dependsOn: dependencies, writePaths: ownedPaths,
   }));
 }
 
 const fold = (path: string) => path.normalize("NFC").toLowerCase();
-function overlaps(a: WorkerAssignment, b: WorkerAssignment) {
+function overlaps(a: Pick<WorkerAssignment, "writePaths">, b: Pick<WorkerAssignment, "writePaths">) {
   if (a.writePaths.includes(".") || b.writePaths.includes(".")) return true;
   return a.writePaths.some(left => b.writePaths.some(right => {
     const x = fold(left) + "/";
@@ -127,6 +129,41 @@ function validatePoolEntries(workers: Pick<WorkerAssignment, "id" | "shell" | "w
 
 type RunWorker = (worker: WorkerAssignment, dependencies: WorkerAssignment[], signal: AbortSignal) => Promise<string>;
 
+// Prefer the longest remaining chain when durations are unknown. Only move
+// a job ahead of independent writes, leaving the persisted team untouched.
+function schedulingOrder(workers: WorkerAssignment[]) {
+  const queued = workers.filter(worker => worker.status === "queued");
+  const dependents = new Map<string, WorkerAssignment[]>();
+  for (const worker of queued) {
+    for (const id of worker.dependsOn) {
+      const children = dependents.get(id) ?? [];
+      children.push(worker);
+      dependents.set(id, children);
+    }
+  }
+  const depths = new Map<string, number>();
+  function depth(worker: WorkerAssignment): number {
+    const known = depths.get(worker.id);
+    if (known !== undefined) return known;
+    // A malformed internal cycle is handled by the pool's dependency check.
+    depths.set(worker.id, 0);
+    let longest = 0;
+    for (const child of dependents.get(worker.id) ?? []) longest = Math.max(longest, 1 + depth(child));
+    depths.set(worker.id, longest);
+    return longest;
+  }
+  for (let i = 1; i < queued.length; i++) {
+    const job = queued[i];
+    let index = i;
+    while (index > 0 && depth(job) > depth(queued[index - 1]) && !overlaps(job, queued[index - 1])) {
+      queued[index] = queued[index - 1];
+      index--;
+    }
+    queued[index] = job;
+  }
+  return queued;
+}
+
 export class WorkerPool {
   private readonly shutdown = new AbortController();
   private settlement?: Promise<TaskTeam>;
@@ -145,6 +182,17 @@ export class WorkerPool {
 
   get busy() {
     return this.accepting || this.active.size > 0;
+  }
+
+  assertLeadWrite(path: string, directory = false) {
+    const conflict = this.team.workers.find(worker =>
+      (worker.status === "queued" || worker.status === "running" || this.active.has(worker.id)) &&
+      (directory
+        ? worker.writePaths.some(scope => scope === "." || (fold(path) + "/").startsWith(fold(scope) + "/"))
+        : overlaps(worker, { writePaths: [path] })));
+    if (conflict) {
+      throw new AppError(409, "WORKER_PATH_BUSY", "路径由分工 " + conflict.id + " 占用，请先处理独立文件或调用 wait_workers");
+    }
   }
 
   enqueue(workers: WorkerAssignment[]) {
@@ -206,8 +254,7 @@ export class WorkerPool {
         const byId = new Map([...this.completed, ...workers].map(item => [item.id, item]));
         this.wake = Promise.withResolvers<void>();
         let skipped = false;
-        for (const worker of workers) {
-          if (worker.status !== "queued") continue;
+        for (const worker of schedulingOrder(workers)) {
           const dependencies = worker.dependsOn.map(id => {
             const dependency = byId.get(id);
             if (!dependency) throw new AppError(409, "WORKER_DEPENDENCY", "前置工作已失效");

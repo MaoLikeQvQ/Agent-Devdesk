@@ -43,8 +43,10 @@ export class SummaryBudget {
     // and keep Pi's original context intact for retries and split detection.
     const target = Math.min(prefix ? 1024 : 2048, Math.max(1, Math.floor(maxTokens / 3)));
     const instruction = `Keep the complete summary under ${target} tokens. Prioritize current goals, constraints, decisions, changed files, verification and unresolved work. Merge repeated steps and omit raw logs and code dumps.`;
-    const messages = context.messages.map(message => {
-      if (message.role !== "user") return message;
+    // Only the final user prompt asks for a summary. Keep prior turns verbatim.
+    const prompt = context.messages.findLastIndex(message => message.role === "user");
+    const messages = context.messages.map((message, index) => {
+      if (index !== prompt || message.role !== "user") return message;
       const content = typeof message.content === "string"
         ? message.content + "\n\n" + instruction
         : [...message.content, { type: "text" as const, text: instruction }];

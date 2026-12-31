@@ -305,7 +305,7 @@ export class Runtime {
         project: "engine:" + (config.projectId ?? config.project),
         grants: config.workspacePolicy?.tools("main") ?? defaultRoles.find(role => role.id === "main")!.tools,
         planning: !!(session.pendingProposal || session.pendingQuestionId) };
-    }, store.localCommands);
+    }, store.localCommands, config.updates);
     this.memory = new MemoryService(join(config.dataDir, "memory.sqlite"), config.globalMemoryFile ?? join(config.dataDir, "memory.sqlite"), config.workspaceMemories);
     this.factory.memory = this.memory;
     this.prototypeFiles = new PrototypeFiles(config.dataDir);
@@ -367,6 +367,21 @@ export class Runtime {
       this.runner.hasActivity || this.previews.hasActivity ||
       [...this.taskLayer.scopes.values()].some(scope => !!scope.job || !!scope.leadPromise || scope.workerJobs.size > 0) ||
       this.store.listTasks().some(task => ["queued", "running", "pausing"].includes(task.status));
+  }
+  get hasUpdateActivity() {
+    if (this.closed) throw new Error("工程运行时正在关闭");
+    if (this.hasActivity || this.edits.hasActivity || this.store.localCommands.hasActivity ||
+        this.reviewCalls.size || this.reviewInputs.size || this.leadInputs.size || this.decidingReviews.size ||
+        this.candidateCleanup.size || this.questionWaiters.size ||
+        [...this.mainLayer.agents.values()].some(slot => this.pinned(slot)) ||
+        [...this.taskLayer.scopes.values()].some(scope => scope.workers.size || scope.leadTurn || scope.control ||
+          (scope.leadSlot && this.pinned(scope.leadSlot)))) return true;
+    if (this.store.raw.prepare(`SELECT 1 FROM tasks WHERE deletedAt IS NULL AND status NOT IN
+      ('pending_review','paused','failed','completed') LIMIT 1`).get()) throw new Error("无法确认工程任务状态");
+    const execution = this.store.raw.prepare(`SELECT status FROM executions WHERE status NOT IN
+      ('completed','paused','failed') LIMIT 1`).pluck().get();
+    if (execution !== undefined && execution !== "running") throw new Error("无法确认工程 Agent 状态");
+    return execution === "running";
   }
   /** HTTP controls which acknowledge acceptance before their operation has ended. */
   trackOperation<T>(operation: Promise<T>): Promise<T> {
@@ -465,6 +480,7 @@ export class Runtime {
   }
   async deliveryDecision(taskId: string, revision: number, input: { decision: "approve" } | { decision: "request_changes"; feedback: string },
     assertToken: () => void): Promise<DeliveryOperationAccepted> {
+    this.config.updates?.assertOpen();
     const record = this.reviewRecord(taskId, revision);
     if (this.reviewIsBusy(taskId)) throw reviewBusy();
     this.decidingReviews.add(taskId);
@@ -969,6 +985,7 @@ export class Runtime {
     action: "confirm" | "reject" = "confirm",
     approval?: DeliveryPolicy["approval"],
   ) {
+    this.config.updates?.assertOpen();
     const session = this.store.session(sessionId),
       proposal = session.pendingProposal;
     if (session.target !== "main" || !proposal || proposal.id !== proposalId)
@@ -1037,7 +1054,8 @@ export class Runtime {
     const { review } = proposal;
     if (!review)
       throw new AppError(409, "PROPOSAL_REVIEW_REQUIRED", "请在原 Main 会话确认 Explore 范围并审阅 OpenSpec 提案");
-    await this.requireProposalReview(sessionId, review);
+    const release = this.config.updates?.enter();
+    try { await this.requireProposalReview(sessionId, review); } finally { release?.(); }
     if (this.closed) throw new AppError(409, "TASK_CONFIRMATION_CANCELLED", "工作台正在关闭，请稍后重试");
     if (this.store.reviewedChangeWasCreated(review.changeName))
       throw new AppError(409, "PROPOSAL_ALREADY_CREATED", "这个 change 已交接给 Task");
@@ -1492,6 +1510,7 @@ export class Runtime {
   // Serialize only connection selection/cache binding, never SDK initialization
   // or model execution. Pending accepted messages reserve their original slot.
   private async prepareActor<T>(key: string, action: () => Promise<T>): Promise<T> {
+    this.config.updates?.assertOpen();
     const previous = this.actorPreparations.get(key) ?? Promise.resolve();
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
@@ -1696,6 +1715,7 @@ export class Runtime {
     inputs: AttachmentInput[] = [],
     references: ChatReference[] = [],
   ) {
+    this.config.updates?.assertOpen();
     const session = this.store.session(sessionId);
     if ([...this.conversations.get(sessionId) ?? []].some(call => call.compaction)) throw compactError("busy");
     if (session.taskId) {
@@ -1735,9 +1755,11 @@ export class Runtime {
       })();
       return { accepted: true, message };
     }
+    const release = this.config.updates?.enter();
     if (session.taskId) this.leadInputs.set(session.taskId, (this.leadInputs.get(session.taskId) ?? 0) + 1);
     try { return await this.sendNormal(session, content, inputs, references); }
     finally {
+      release?.();
       if (session.taskId) {
         const remaining = (this.leadInputs.get(session.taskId) ?? 1) - 1;
         if (remaining) this.leadInputs.set(session.taskId, remaining);
@@ -2238,6 +2260,7 @@ export class Runtime {
     ].join("\n");
   }
   async answer(sessionId: string, input: AnswerInput) {
+    this.config.updates?.assertOpen();
     const session = this.store.session(sessionId);
     if (this.closed)
       throw new DOMException("Server is closing", "AbortError");
@@ -2972,7 +2995,7 @@ export class Runtime {
     return promise;
   }
   private schedule() {
-    if (this.closed) return;
+    if (this.closed || this.config.updates?.frozen) return;
     for (const task of this.store.listTasks()) {
       const existing = this.taskLayer.scopes.get(task.id);
       if (this.removals.has(task.id) || task.status !== "queued" &&
@@ -4166,6 +4189,7 @@ export class Runtime {
     await this.actorPreparations.get(`lead:${taskId}`);
   }
   async resume(taskId: string, decision?: string) {
+    this.config.updates?.assertOpen();
     if (this.mutations.has(taskId))
       throw new AppError(
         409, "GOAL_UPDATE_IN_PROGRESS", "目标工件正在更新，完成后将按新目标继续执行",

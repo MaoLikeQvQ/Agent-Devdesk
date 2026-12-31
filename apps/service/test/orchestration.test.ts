@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { Store } from "../src/storage/store.js";
+import { resolveRoleRun, workerThinkingLevel } from "../src/workflow/role-run.js";
 import { changeGoal } from "../src/workflow/goals.js";
 import { Workflow } from "../src/workflow/workflow.js";
 import { git } from "../src/workspace/commands.js";
@@ -23,6 +24,33 @@ test("worker thinking levels accept role settings and reject unsupported levels 
   assert.deepEqual(workers.map(worker => worker.thinkingLevel), levels);
   await assert.rejects(validateAssignments(process.cwd(), [assignment("ok"), { ...assignment("bad"), thinkingLevel: "invalid" }]),
     { code: "INVALID_WORKERS" });
+});
+
+test("auto resolves at worker handoff without overriding explicitly saved levels", async t => {
+  const store = new Store(":memory:");
+  t.after(() => store.db.close());
+  store.setModel({ protocol: "openai-completions", baseUrl: "http://127.0.0.1:1/v1", modelId: "test", apiKey: "" });
+  const project = store.saveProject({ id: "project", name: "test", path: process.cwd(), branch: "main" });
+  const task = { id: "task", projectId: project.id, revision: 1 };
+  const [worker] = await validateAssignments(process.cwd(), { workItems: [{
+    id: "api", name: "实现接口", objective: "更新服务", assignment: "核对服务逻辑", thinkingLevel: "auto",
+    ownedPaths: ["src/api.ts"], dependencies: [], acceptanceCriteria: ["接口可用"], expectedArtifacts: ["src/api.ts"],
+  }] });
+  const resolve = (changes: Partial<typeof worker> = {}) =>
+    workerThinkingLevel(store, resolveRoleRun(store, task, "worker").record, { ...worker, ...changes });
+  assert.equal(resolve(), "medium");
+  assert.equal(resolve({ writePaths: ["docs/readme.md", "style.css"] }), "low");
+  assert.equal(resolve({ dependsOn: ["web", "service"] }), "high");
+  assert.equal(resolve({ goal: "修复并发竞态" }), "high");
+  assert.equal(resolve({ goal: "修复并发竞态", thinkingLevel: "off" }), "off");
+  store.setOverrides(project.id, [{ id: "worker", thinkingLevel: "low" }], store.projectRoles(project.id).version);
+  assert.equal(resolve({ goal: "处理并发" }), "low");
+  store.setOverrides(project.id, [], store.projectRoles(project.id).version);
+  store.setRoles(store.roles().map(role => role.id === "worker" ? { ...role, thinkingLevel: "low" } : role));
+  assert.equal(resolve({ goal: "处理并发" }), "low");
+  store.setRoles(store.roles().map(role => role.id === "worker" ? { ...role, thinkingLevel: "xhigh" } : role));
+  assert.equal(resolve(), "xhigh");
+  assert.equal(resolve({ thinkingLevel: "minimal" }), "minimal");
 });
 
 test("the scheduler rejects cycles and aliases before dispatch, including links out of the worktree", async () => {
@@ -205,6 +233,7 @@ test("same-project tasks execute in parallel, let the same lead choose rework fr
         return "写入 output.txt";
       }
       assert.ok(input.delegateWorkers);
+      assert.match(input.prompt, /thinkingLevel 默认填 auto/);
       leads.add(input.cwd);
       if (leads.size === 2) gate.resolve();
       await Promise.race([gate.promise, delay(8000, undefined, { signal, ref: false })]);

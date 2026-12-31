@@ -3,7 +3,26 @@ import { AppError, now } from "../domain/domain.js";
 import { permittedTools } from "../domain/roles.js";
 import type { Store } from "../storage/store.js";
 import { randomUUID } from "node:crypto";
-import type { SessionPreferences } from "@agent-devdesk/contracts";
+import type { SessionPreferences, WorkerAssignment } from "@agent-devdesk/contracts";
+
+export function workerThinkingLevel(store: Store, record: RoleRun, worker: WorkerAssignment): NonNullable<Role["thinkingLevel"]> {
+  if (worker.thinkingLevel) return worker.thinkingLevel;
+  const configured = record.config.thinkingLevel;
+  // Internal callers without an assignment keep the existing role fallback.
+  if (!worker.assignment) return configured ?? "low";
+  // Saved global role forms have no per-field provenance. Preserve a saved
+  // low just as we would an explicit project override.
+  if (configured && (configured !== "low" || record.fieldSources?.thinkingLevel === "project" ||
+      store.roles().find(role => role.id === "worker")?.version !== "initial")) return configured;
+
+  const objective = worker.title + " " + worker.goal;
+  if (worker.dependsOn.length >= 2 ||
+      /并发|竞态|死锁|数据迁移|一致性|鉴权|权限校验|验签|安全审查|\b(concurrency|deadlock|race condition|migration|authorization|security review)\b/i.test(objective)) {
+    return "high";
+  }
+  if (!worker.dependsOn.length && worker.writePaths.every(path => /\.(md|txt|css|scss)$/i.test(path))) return "low";
+  return "medium";
+}
 
 export function resolveRoleModel(store: Store, role: Role | undefined, preferences?: SessionPreferences) {
   if (!role) throw new AppError(409, "ROLE_MISSING", "缺少当前阶段的角色配置");

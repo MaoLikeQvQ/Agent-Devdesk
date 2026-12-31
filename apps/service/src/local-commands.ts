@@ -37,6 +37,8 @@ export class LocalCommands {
   private checks = new Map<string, string>();
   private lastCleanup = 0;
 
+  get hasActivity() { return this.live.size > 0; }
+
   constructor(private db: Database.Database) {
     db.exec(`CREATE TABLE IF NOT EXISTS local_commands (
       id TEXT PRIMARY KEY, owner TEXT NOT NULL, created INTEGER NOT NULL, detail TEXT NOT NULL
@@ -55,13 +57,13 @@ export class LocalCommands {
 
   start(owner: string, id: string, tool: string, callId: string, command?: string) {
     const detail: LocalCommandDetail = { command, output: "" };
-    const key = tool === "session_check" ? owner + "/" + callId : undefined;
-    const progress: Running["progress"] = key ? {} : { startedAt: Date.now() };
+    const key = tool === "session_check" || tool === "run_check" ? owner + "/" + callId : undefined;
+    const progress: Running["progress"] = tool === "session_check" ? {} : { startedAt: Date.now() };
     this.live.set(id, { owner, detail, progress });
     if (key) this.checks.set(key, id);
     return {
       snapshot(text: string) {
-        if (text && !key && text !== detail.output) {
+        if (text && tool !== "session_check" && text !== detail.output) {
           progress.lastOutputAt = Date.now();
           setOutput(detail, text);
         }
@@ -98,7 +100,8 @@ export class LocalCommands {
     const running = traceId && this.live.get(traceId);
     if (!traceId || !running) return;
     const { detail, progress } = running;
-    if (!progress.startedAt) Object.assign(progress, { startedAt: Date.now(), timeoutMs });
+    progress.startedAt ??= Date.now();
+    if (timeoutMs !== undefined) progress.timeoutMs = timeoutMs;
     return {
       traceId,
       append: (chunk: string) => {

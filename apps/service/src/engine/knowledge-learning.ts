@@ -38,6 +38,7 @@ export class KnowledgeLearning {
     private readonly hooks: LearningHooks,
     private readonly workspace?: import("./knowledge-events.js").WorkspaceMessage,
     private readonly reviews?: WorkReviews,
+    private readonly updates?: import("../update-gate.js").UpdateGate,
   ) {
     db.exec(`
       CREATE TABLE IF NOT EXISTS learning_cursor (
@@ -175,6 +176,9 @@ export class KnowledgeLearning {
 
   private async tick() {
     if (this.closed || this.paused || this.active || !this.db.open || !this.store.raw.open) return;
+    // Keep the durable cursor untouched while a desktop update is reserved.
+    if (this.updates?.frozen) return this.wake(1000);
+    const release = this.updates?.enter();
     const controller = (this.active = new AbortController());
     let delay: number | undefined;
     try {
@@ -215,6 +219,7 @@ export class KnowledgeLearning {
       this.failure = "无法读取学习队列，请重试";
     } finally {
       this.active = undefined;
+      release?.();
       if (controller.signal.aborted || delay !== undefined) this.wake(delay);
     }
   }

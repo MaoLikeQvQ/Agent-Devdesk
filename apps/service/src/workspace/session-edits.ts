@@ -41,7 +41,7 @@ export class SessionEditing {
   private files: SessionFiles;
   private active = new Map<string, Turn>();
   constructor(private db: Database.Database, private readonly protectedRoots: string[], private access: (id: string) => Access,
-    private commands: import("../local-commands.js").LocalCommands) {
+    private commands: import("../local-commands.js").LocalCommands, updates?: import("../update-gate.js").UpdateGate) {
     this.files = new SessionFiles(db, protectedRoots);
     db.exec(`CREATE TABLE IF NOT EXISTS session_edit_modes(
       root TEXT NOT NULL, session TEXT NOT NULL, mode TEXT NOT NULL, PRIMARY KEY(root,session));
@@ -59,8 +59,10 @@ export class SessionEditing {
     this.plans = new CheckPlans(db, commands, id => {
       const context = this.access(id);
       return { ...context, mode: this.mode(context.root, id), workspaceMode: this.workspaceMode(context.root, id) };
-    });
+    }, updates);
   }
+
+  get hasActivity() { return this.active.size > 0 || this.plans.hasActivity; }
 
   private mode(root: string, id: string) {
     const row = this.db.prepare("SELECT mode FROM session_edit_modes WHERE root=? AND session=?").get(root, id) as { mode: EditMode } | undefined;

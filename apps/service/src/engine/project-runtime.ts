@@ -2,6 +2,8 @@ import { mkdir, realpath, lstat, stat } from "node:fs/promises";
 import { lstatSync, realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import Database from "better-sqlite3";
+import { hasOutstandingChecks } from "../workspace/check-store.js";
+import { projectIdSchema } from "@agent-devdesk/contracts/engine/projects.js";
 import type { Project, RecentEngineSession } from "@agent-devdesk/contracts";
 import { projectConfig, loadSettings, type ServerConfig, type ServiceConfig } from "./config.js";
 import { ProjectRegistry, samePath, type ProjectRegistration } from "./project-registry.js";
@@ -108,6 +110,32 @@ export class ProjectRuntimeManager {
     private readonly createRuntime: (config: ServerConfig, store: Store) => Runtime = (config, store) => new Runtime(config, store),
     private readonly requireIdle?: (path: string) => void,
   ) {}
+
+  get hasUpdateActivity() {
+    if (this.closing) throw new Error("工程服务正在关闭");
+    for (const slot of this.slots.values()) {
+      if (slot.startJob || slot.stopJob || slot.inspection || [...slot.requests].some(request => request.mutating)) return true;
+      if (slot.runtime) {
+        if (slot.status !== "running" || slot.error !== null) throw new Error("无法确认工程运行状态");
+        if (slot.runtime.hasUpdateActivity) return true;
+      } else if (slot.status === "running") throw new Error("无法确认工程运行状态");
+    }
+    // Also inspect detached checks from previous lifetimes, even when no
+    // workspace tab is open. Never start a Runtime during the idle probe.
+    for (const id of this.registry.memoryBindings().scopes.values()) {
+      if (this.slots.get(id)?.runtime) continue;
+      const file = join(this.config.root, "projects", projectIdSchema.parse(id), "pidone.sqlite");
+      const info = lstatSync(file, { throwIfNoEntry: false });
+      if (!info) continue;
+      if (!info.isFile() || realpathSync.native(file) !== file) throw new Error("工程运行数据不可用");
+      const db = new Database(file, { readonly: true, fileMustExist: true, timeout: 0 });
+      try {
+        if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_check_attempts'").get() &&
+            hasOutstandingChecks(db)) return true;
+      } finally { db.close(); }
+    }
+    return false;
+  }
 
   owns(path: string) {
     return [...this.slots.values()].some(slot => samePath(slot.record.root, path) &&
@@ -218,6 +246,7 @@ export class ProjectRuntimeManager {
   }
 
   start(id: string): Promise<Runtime> {
+    this.config.updates?.assertOpen();
     this.ensureOpen();
     const slot = this.slot(this.registry.get(id));
     if (slot.status === "running") {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TaskTeam } from "@agent-devdesk/contracts";
@@ -39,13 +39,84 @@ test("shared source checks keep failure output and avoid identical failed reruns
   assert.ok(tools.some(tool => tool.name === "inspect_workspace"));
   assert.ok(tools.some(tool => tool.name === "run_targeted_check"));
   const check = () => tools.find(tool => tool.name === "run_check")!.execute("test", { phase: "source" }, signal, undefined, {} as never);
-  assert.match(JSON.stringify((await check()).details), /check-log/);
+  const local = store.localCommands.start(task.id, "trace", "run_check", "test", task.testCommand);
+  let liveOutput = "";
+  store.emit = event => {
+    if (event.kind === "check.test_output")
+      liveOutput = store.localCommands.read(task.id, "trace", "live")?.output ?? "";
+  };
+  const result = await check();
+  assert.match(liveOutput, /check-log/);
+  assert.match(JSON.stringify(result.details), /check-log/);
+  // Before tool_execution_end the expanded command already has its output.
+  const live = store.localCommands.read(task.id, "trace", "live");
+  assert.match(live?.output ?? "", /check-log/);
+  assert.ok(live?.progress?.lastOutputAt);
+  assert.equal(live.progress.timeoutMs, 30 * 60_000);
+  assert.equal(store.localCommands.read(task.id, "trace", "progress")?.output, "");
+  assert.equal(store.localCommands.read("other", "trace", "live"), null);
+  local.finish();
+  const resumed = new LeadTurn(store, task, signal, async t => t, text => text);
+  const scope = await resumed.readScope();
+  assert.match(scope.previousSourceFailure?.output ?? "", /check-log/);
+  assert.equal(scope.receipt, undefined);
+  store.update(task.id, { testCommand: "echo different" });
+  assert.equal((await resumed.readScope()).previousSourceFailure, undefined);
+  store.update(task.id, { testCommand: task.testCommand });
   await assert.rejects(lead.finish(), /来源检查未通过/);
   await assert.rejects(check(), /相同输入/);
   await writeFile(join(root, "ready"), "ok");
   assert.match(JSON.stringify((await check()).details), /"exitCode":0/);
   assert.equal((await lead.readScope()).lastFailure, undefined);
   await assert.rejects(lead.finish(), /尚未提交有效交付报告/);
+  assert.equal(store.checks(task.id).length, 0);
+  assert.equal((await resumed.readScope()).previousSourceFailure, undefined);
+
+  await mkdir(join(root, "scripts"));
+  const wrapper = join(root, "scripts/check-project.mjs");
+  await writeFile(wrapper, "run('node', ['scripts/missing.mjs'])");
+  store.update(task.id, { testCommand: "node scripts/check-project.mjs" });
+  await assert.rejects(check(), /scripts\/missing.mjs/);
+  await writeFile(wrapper, "console.log('baseline')");
+  store.update(task.id, { testCommand: "node scripts/check-project.mjs", progress: { total: 2, remaining: 1, complete: 1 } });
+  await assert.rejects(check(), /run_targeted_check/);
+  const baseline = await tools.find(tool => tool.name === "run_check")!.execute("baseline",
+    { phase: "source", reason: "对比修复前的基线" }, signal, undefined, {} as never);
+  assert.match(JSON.stringify(baseline.details), /baseline/);
+  assert.equal(store.checks(task.id).length, 0);
+});
+
+test("shared resume identifies prior interrupted work before starting a configured project check", async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "check-interrupted-")));
+  const store = new Store(":memory:");
+  t.after(async () => { store.db.close(); await rm(root, { recursive: true, force: true }); });
+  await git(root, ["init", "-b", "main"]);
+  await git(root, ["-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-m", "base"]);
+  const project = store.saveProject({ id: "project", path: root, name: "test", branch: "main" });
+  const worker = { title: "test", goal: "test", writePaths: ["src"], dependsOn: [], goalRevision: 2 };
+  const task = store.saveTask({ id: "task", title: "test", goal: "test", projectId: project.id, workspaceMode: "shared",
+    worktree: root, targetBranch: "main", baseSha: await git(root, ["rev-parse", "HEAD"]), revision: 1, goalVersion: 2,
+    status: "implementing", createdAt: "", updatedAt: "", testCommand: "echo suite",
+    team: { round: 1, workers: [
+      { ...worker, id: "api", status: "cancelled" },
+      { ...worker, id: "ui", status: "completed" },
+      { ...worker, id: "old", status: "cancelled", goalRevision: 1 },
+    ] } });
+  store.saveProposal(task.id, { revision: 1, files: [], approvedAt: "ok" });
+  const signal = new AbortController().signal;
+  const lead = new LeadTurn(store, task, signal, async t => t, text => text,
+    { data: root, editMode: () => "full", prepare: async t => t, verify: async t => t });
+  const check = (reason?: string) => lead.tools().find(tool => tool.name === "run_check")!
+    .execute("test", { phase: "source", reason }, signal, undefined, {} as never);
+  assert.equal((await lead.readScope()).interruptedWorkerIds, undefined);
+  store.update(task.id, { team: task.team });
+  assert.deepEqual((await lead.readScope()).interruptedWorkerIds, ["api"]);
+  await assert.rejects(check(), /上轮中断的分工有 api/);
+  assert.equal(store.events(task.id).some(event => event.kind === "check.test_output"), false);
+  assert.match(JSON.stringify((await check("核对接口基线")).details), /suite/);
+  store.update(task.id, { team: { round: 2, workers: [{ ...worker, id: "api2", status: "completed" }] } });
+  assert.equal((await lead.readScope()).interruptedWorkerIds, undefined);
+  assert.match(JSON.stringify((await check()).details), /suite/);
   assert.equal(store.checks(task.id).length, 0);
 });
 

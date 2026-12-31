@@ -123,6 +123,7 @@ export function createApi(workflow: Workflow, token?: string, logger: false | Wr
     return reply.code(500).send({ code: "INTERNAL", error: "服务无法完成操作", message: "服务无法完成操作" });
   });
 
+  workflow.updates?.bind(app, () => workflow.hasUpdateActivity || projectEngine.hasUpdateActivity);
   const previews = registerPreviewRoutes(app, workflow);
   const projectEngine = registerProjectEngine(app, workflow, previews, localOrigin, requireGit, !!token);
   registerResourceRoutes(app, store, data);
@@ -149,7 +150,8 @@ export function createApi(workflow: Workflow, token?: string, logger: false | Wr
   app.post("/api/projects", async request => {
     const { path, name } = z.object({ path: FolderPath, name: z.string().trim().max(120).optional() }).parse(request.body);
     const project = await workflow.registerProject(path, name || undefined);
-    void store.externalSkills.refresh(project).catch(() => app.log.warn("项目技能发现未完成，请在设置中刷新"));
+    const release = workflow.updates?.enter();
+    void store.externalSkills.refresh(project).catch(() => app.log.warn("项目技能发现未完成，请在设置中刷新")).finally(release);
     return project;
   });
   app.post("/api/projects/:id/remove", async request => {

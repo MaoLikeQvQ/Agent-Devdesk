@@ -73,3 +73,27 @@ test("managed desktop rediscovers a new pnpm bin without changing the environmen
   assert.deepEqual(verificationPreflight({ testCommand: "pnpm test" }, root, signal, env), []);
   assert.equal(env.PATH, root);
 });
+
+test("preflight checks literal entries without executing wrappers or inferring shell fallbacks", t => {
+  const { root, signal } = fixture(t);
+  const inspect = (testCommand: string) => verificationPreflight({ testCommand }, root, signal);
+  mkdirSync(join(root, "scripts"));
+  const manifest = join(root, "package.json");
+  writeFileSync(manifest, "{}");
+  assert.ok(inspect("node scripts/check-release.mjs").some(i => i.code === "CHECK_ENTRY_MISSING" && i.blocking));
+  assert.ok(inspect("pnpm run test:update-release").some(i => i.code === "CHECK_ENTRY_MISSING" && i.blocking));
+  assert.deepEqual(inspect("node scripts/check-release.mjs || echo fallback"), []);
+  writeFileSync(join(root, "scripts/check-release.mjs"), [
+    "throw Error('never execute')",
+    "run('pnpm', ['test'])",
+    "run('pnpm', ['test:update-release'])",
+    "run('node', ['scripts/smoke.mjs'])",
+  ].join("\n"));
+  const entries = () => inspect("node scripts/check-release.mjs").find(i => i.code === "CHECK_STEP_MISSING");
+  assert.equal(entries()?.blocking, false);
+  assert.match(entries()!.message, /test:update-release.*smoke.mjs/);
+  writeFileSync(manifest, JSON.stringify({ scripts: { "test:update-release": "node --test scripts/update.test.mjs" } }));
+  assert.match(entries()!.message, /update.test.mjs/);
+  for (const file of ["update.test.mjs", "smoke.mjs"]) writeFileSync(join(root, "scripts", file), "");
+  assert.equal(entries(), undefined);
+});
