@@ -1,6 +1,6 @@
 [package]
 name = "agent-devdesk"
-version = "0.1.1"
+version = "0.1.2"
 description = "Agent-Devdesk desktop host"
 edition = "2021"
 
