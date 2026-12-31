@@ -31,7 +31,7 @@ export function desktopUpdates() {
     status: () => invoke<UpdateSnapshot>('update_status'),
     preferences: (preferences: UpdatePreferences) => invoke<UpdateSnapshot>('update_preferences', preferences),
     check: () => invoke<UpdateSnapshot>('update_check'),
-    download: () => invoke<UpdateSnapshot>('update_download'),
+    download: (revision: number) => invoke<UpdateSnapshot>('update_download', { revision }),
     install: (candidate: string) => invoke<UpdateSnapshot>('update_install', { candidate }),
   }
 }

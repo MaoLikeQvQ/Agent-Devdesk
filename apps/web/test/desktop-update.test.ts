@@ -81,7 +81,7 @@ test('网页、子窗口和嵌入页无更新桥；主窗口只使用受限命�
   await p.actions.confirm(ready)
   assert.deepEqual(calls, [
     ['update_status', {}], ['update_preferences', { autoCheck: false, autoDownload: true }], ['update_check', {}],
-    ['update_download', {}], ['update_install', { candidate: 'verified-a' }],
+    ['update_download', { revision: 4 }], ['update_install', { candidate: 'verified-a' }],
   ])
   p.actions.dispose()
   await Promise.resolve()
@@ -114,6 +114,7 @@ test('两个开关各自保存，重开读取桌面偏好；手动检查和下�
   assert.equal(checks, 1)
   assert.match(p.html(), /新版本 1\.1\.0[\s\S]*&lt;img[^\n]+\n\[link\]/)
   assert.doesNotMatch(p.html(), /<img|<a /)
+  assert.match(p.html(), /下载并安装重启|下载、安装并重启/)
   const download = p.button(labels.download)
   await Promise.all([download.onClick(), download.onClick()])
   assert.equal(downloads, 1)

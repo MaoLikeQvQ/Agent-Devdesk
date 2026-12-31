@@ -76,7 +76,7 @@ export function updateSession(bridge: UpdateBridge, publish: (state: UpdateState
       if (active(snapshot) && canCheck(snapshot)) return run(bridge.check)
     },
     download(snapshot: UpdateSnapshot) {
-      if (active(snapshot) && snapshot.phase === 'available') return run(bridge.download)
+      if (active(snapshot) && snapshot.phase === 'available') return run(() => bridge.download(snapshot.revision))
     },
     preference(snapshot: UpdateSnapshot, key: keyof UpdatePreferences, value: boolean) {
       if (!active(snapshot) || snapshot.phase === 'installing') return

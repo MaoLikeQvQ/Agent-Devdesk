@@ -367,7 +367,7 @@ export const copy = {
     title: '应用更新', current: '当前版本', check: '检查更新', recheck: '再次检查',
     autoCheck: '自动检查更新', schedule: '启动约 10 秒后检查，此后每 6 小时检查一次。',
     autoDownload: '自动下载更新', downloadHint: '发现新版本时自动下载，只有在你确认后才会安装并重启。',
-    download: '下载更新', install: '安装并重启', later: '稍后再说', confirm: '确认安装并重启',
+    download: '下载、安装并重启', install: '安装并重启', later: '稍后再说', confirm: '确认安装并重启',
     confirmTitle: (version: string) => `安装 ${version} 并重启应用？`,
     confirmHint: '请先保存正在编辑的内容。确认后会检查所有项目中的 Agent、任务和检查是否已结束。若仍在运行或无法确认状态，将暂缓安装，稍后需要你重新确认。',
     version: (version: string) => `新版本 ${version}`, notes: '更新日志', noNotes: '此版本未提供更新日志。',
@@ -376,7 +376,7 @@ export const copy = {
     disconnected: '无法获取桌面更新状态，请重试。', failure: '更新失败，请再次检查。',
     phase: {
       idle: '从 GitHub Releases 检查稳定版。', checking: '正在检查更新…', unpublished: '暂无稳定发布。',
-      current: '无可用更新。', available: '有可用更新。', downloading: '正在下载更新…', verifying: '正在验证更新包…',
+      current: '无可用更新。', available: '请先保存编辑内容。手动下载后，验证通过且没有任务运行时会自动安装并重启。', downloading: '正在下载更新…', verifying: '正在验证更新包…',
       ready: '更新包已验证，等待你确认安装。', installing: '正在准备安装并重启，请勿退出应用。',
       deferred: '已暂缓安装。', error: '更新失败。',
     },

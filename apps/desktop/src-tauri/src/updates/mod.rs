@@ -72,7 +72,7 @@ struct State {
 type Controller = Mutex<State>;
 
 #[derive(Clone)]
-enum Action { Check, Scheduled, Download, Install(String) }
+enum Action { Check, Scheduled, DownloadAndInstall(u64), Install(String) }
 const PERIOD: Duration = Duration::from_secs(6 * 3600);
 const START: Duration = Duration::from_secs(10);
 impl State {
@@ -96,7 +96,7 @@ impl State {
         if matches!(v.phase, "checking" | "downloading" | "verifying" | "installing") { return false; }
         v.phase = match action {
             Action::Check | Action::Scheduled => "checking",
-            Action::Download if v.phase == "available" && self.release.is_some() => "downloading",
+            Action::DownloadAndInstall(revision) if *revision == v.revision && v.phase == "available" && self.release.is_some() => "downloading",
             Action::Install(id) if matches!(v.phase, "ready" | "deferred") && v.candidate.as_ref() == Some(id) => "installing",
             _ => return false,
         };
@@ -104,6 +104,13 @@ impl State {
         v.error = None;
         v.retry_after = None;
         true
+    }
+    fn after_verification(&mut self, action: &Action) {
+        if matches!(action, Action::DownloadAndInstall(_)) {
+            self.view.phase = "installing";
+        } else {
+            self.ready(None);
+        }
     }
     fn ready(&mut self, reason: Option<&'static str>) {
         self.view.phase = if reason.is_some() { "deferred" } else { "ready" };
@@ -169,8 +176,12 @@ fn launch(app: &AppHandle, action: Action) -> Snapshot {
         let handle = app.clone();
         thread::spawn(move || {
             let result = match action {
-                Action::Install(_) => install(&handle),
-                _ => tauri::async_runtime::block_on(check(&handle, action)),
+                Action::Install(_) => install(&handle, None),
+                _ => tauri::async_runtime::block_on(check(&handle, action))
+                    .and_then(|size| match size {
+                        Some(size) => install(&handle, Some(size)),
+                        None => Ok(()),
+                    }),
             };
             if let Err(err) = result {
                 change(&handle, |s| {
@@ -189,15 +200,15 @@ fn launch(app: &AppHandle, action: Action) -> Snapshot {
     state.view.clone()
 }
 
-async fn check(app: &AppHandle, action: Action) -> Result<(), Failure> {
+async fn check(app: &AppHandle, action: Action) -> Result<Option<u64>, Failure> {
     let current = snapshot(app).current;
-    let next = if matches!(action, Action::Download) {
+    let next = if matches!(action, Action::DownloadAndInstall(_)) {
         app.state::<Controller>().lock().unwrap().release.clone()
     } else {
         let result = source::discover(&current).await?;
         change(app, |s| s.discovered(result))
     };
-    let Some(release) = next else { return Ok(()); };
+    let Some(release) = next else { return Ok(None); };
     let update = source::bind(app, &release).await?;
     let mut progress = 0u64;
     let mut last = Instant::now() - Duration::from_secs(1);
@@ -222,14 +233,20 @@ async fn check(app: &AppHandle, action: Action) -> Result<(), Failure> {
     };
     let package = Verified { release, update, bytes };
     change(app, |s| s.view.downloaded = package.bytes.len() as u64);
-    package::verify(&package, &current)?;
-    change(app, |s| { s.verified = Some(Arc::new(package)); s.ready(None); });
-    Ok(())
+    let size = package::verify(&package, &current)?;
+    change(app, |s| {
+        s.verified = Some(Arc::new(package));
+        s.after_verification(&action);
+    });
+    Ok(matches!(action, Action::DownloadAndInstall(_)).then_some(size))
 }
 
-fn install(app: &AppHandle) -> Result<(), Failure> {
+fn install(app: &AppHandle, verified_size: Option<u64>) -> Result<(), Failure> {
     let pkg = app.state::<Controller>().lock().unwrap().verified.clone().ok_or("package")?;
-    let size = package::verify(&pkg, &snapshot(app).current)?;
+    let size = match verified_size {
+        Some(size) => size,
+        None => package::verify(&pkg, &snapshot(app).current)?,
+    };
     let backup = Backup::create(size)?;
     let service = app.state::<Service>();
     service.stop_for_update()?;
@@ -262,7 +279,7 @@ pub fn update_preferences(window: WebviewWindow, auto_check: bool, auto_download
 #[tauri::command]
 pub fn update_check(window: WebviewWindow) -> Result<Snapshot, ()> { Ok(launch(main_window(&window)?, Action::Check)) }
 #[tauri::command]
-pub fn update_download(window: WebviewWindow) -> Result<Snapshot, ()> { Ok(launch(main_window(&window)?, Action::Download)) }
+pub fn update_download(window: WebviewWindow, revision: u64) -> Result<Snapshot, ()> { Ok(launch(main_window(&window)?, Action::DownloadAndInstall(revision))) }
 #[tauri::command]
 pub fn update_install(window: WebviewWindow, candidate: String) -> Result<Snapshot, ()> {
     Ok(launch(main_window(&window)?, Action::Install(candidate)))
@@ -295,9 +312,20 @@ mod tests {
             if !auto_check { assert!(s.begin(&Action::Check, now)); }
             let r = Release { version: "2.0.0".into(), notes: String::new(), signature: "test".into(), url: String::new() };
             assert_eq!(s.discovered(Discovery::New(r)).is_some(), auto_download);
-            assert_eq!(s.begin(&Action::Download, now), !auto_download);
-            assert!(!s.begin(&Action::Download, now));
-            s.ready(None);
+            let manual = Action::DownloadAndInstall(s.view.revision);
+            assert!(!s.begin(&Action::DownloadAndInstall(s.view.revision + 1), now));
+            assert_eq!(s.begin(&manual, now), !auto_download);
+            assert!(!s.begin(&manual, now));
+            if auto_download {
+                s.after_verification(if auto_check { &Action::Scheduled } else { &Action::Check });
+                assert_eq!(s.view.phase, "ready");
+            } else {
+                s.after_verification(&manual);
+                assert_eq!(s.view.phase, "installing");
+                assert!(s.view.candidate.is_none());
+                s.ready(Some("busy"));
+                assert_eq!(s.view.phase, "deferred");
+            }
             assert!(!s.begin(&Action::Install("stale".into()), now));
             let confirm = Action::Install(s.view.candidate.clone().unwrap());
             assert!(s.begin(&confirm, now));
